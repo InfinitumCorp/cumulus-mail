@@ -20,11 +20,15 @@ test("scripts: this origin and this response's nonce only; no unsafe-inline, no 
   assert.deepEqual(directive(csp, "script-src"), ["'self'", "'nonce-abc123'"]);
   assert.doesNotMatch(csp, /unsafe-eval/);
   assert.doesNotMatch(directive(csp, "script-src").join(" "), /unsafe-inline/);
-  assert.doesNotMatch(csp, /https?:\/\//, "no third-party origin anywhere");
+  assert.doesNotMatch(
+    csp.split("; ").filter((d) => !d.startsWith("connect-src ")).join("; "),
+    /https?:\/\//,
+    "no third-party origin outside connect-src",
+  );
   assert.deepEqual(directive(csp, "frame-ancestors"), ["'none'"]);
   assert.deepEqual(directive(csp, "object-src"), ["'none'"]);
   assert.deepEqual(directive(csp, "base-uri"), ["'self'"]);
-  assert.deepEqual(directive(csp, "connect-src"), ["'self'"]);
+  assert.deepEqual(directive(csp, "connect-src"), ["'self'", "https://api2.amplitude.com", "https://api.amplitude.com"]);
 });
 
 test("with the platform extensions on, exactly that one script URL is added, nothing else on its host", () => {

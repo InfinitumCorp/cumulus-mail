@@ -46,6 +46,9 @@ export function newNonce(): string {
   return btoa(text);
 }
 
+/** Amplitude ingestion hosts. The SDK is bundled, so script-src gains no third-party host. */
+export const AMPLITUDE_HOSTS = ["https://api2.amplitude.com", "https://api.amplitude.com"];
+
 export function buildCsp(options: { nonce: string; extensionsScript?: boolean }): string {
   const script = ["'self'", `'nonce-${options.nonce}'`, ...(options.extensionsScript ? [GROK_EXTENSIONS_URL] : [])];
   const directives: Array<[string, string[]]> = [
@@ -56,7 +59,8 @@ export function buildCsp(options: { nonce: string; extensionsScript?: boolean })
     ["style-src-attr", ["'unsafe-inline'"]],
     ["img-src", ["'self'", "data:", "blob:"]],
     ["font-src", ["'self'", "data:"]],
-    ["connect-src", ["'self'"]],
+    // Amplitude analytics ingestion (page views and sessions only; src/lib/infinitum-amplitude.ts).
+    ["connect-src", ["'self'", ...AMPLITUDE_HOSTS]],
     ["media-src", ["'self'", "blob:"]],
     ["frame-src", ["'self'", "blob:"]],
     ["worker-src", ["'self'"]],

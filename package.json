@@ -52,6 +52,7 @@
     "dkim:record": "node --experimental-strip-types --no-warnings scripts/dkim-record.mjs"
   },
   "dependencies": {
+    "@amplitude/analytics-browser": "2.49.2",
     "@aws-sdk/client-s3": "^3.1164.0",
     "@electric-sql/pglite": "^0.5.4",
     "@hookform/resolvers": "^5.7.0",
