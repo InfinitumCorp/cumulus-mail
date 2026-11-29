@@ -1,6 +1,7 @@
 import { defaultSettings } from "./settings.ts";
 import { limitsFor, newMailboxPlan, planLabel } from "./plans.ts";
 import { assertTenantId } from "../storage/adapter.ts";
+import { assertFounderAddressAvailable } from "./founder.ts";
 import { mailboxAddress } from "./domain.ts";
 import { addressBlind, claimOwnAddress, publishAddress } from "./directory.ts";
 import { sealText } from "./field-crypto.ts";
@@ -106,6 +107,7 @@ export async function provisionMailbox(
   assertTenantId(tenantId);
   const email = profile.email.trim().toLowerCase();
   if (!validEmail(email)) throw new Error("Mailbox address is invalid");
+  assertFounderAddressAvailable(tenantId, email);
   const startPlan = newMailboxPlan();
   await db.query(
     `insert into cumulus_mail.mailboxes (

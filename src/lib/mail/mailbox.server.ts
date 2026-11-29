@@ -23,6 +23,7 @@ import { assertTenantId } from "@/lib/storage/adapter";
 import { mailAppHost, mailboxAddress, mailDomain } from "./domain.ts";
 import { handleCidEvent, parseCidEvent, verifyCidEventSignature } from "./cid-events.ts";
 import { applyWorkerBindings } from "@/lib/cloudflare-env";
+import { founderProfile, isFounderTenant } from "./founder.ts";
 import {
   BILLING_OFF,
   billingStatus,
@@ -141,6 +142,10 @@ async function sessionMailbox(
         profile: { name: "Alex Reid", email: mailboxAddress("alex"), cid: "cid:alex", plan: "Free", quotaGb: 15 },
       };
     }
+  }
+  if (isFounderTenant(resolved.tenantId)) {
+    const fixed = founderProfile(resolved.profile);
+    resolved = { ...resolved, profile: { ...resolved.profile, name: fixed.name, email: fixed.email, cid: fixed.cid } };
   }
   const { factorBlocks, factorSessionKey } = await import("./factors.ts");
   const factorSession = await factorSessionKey(sessionRef || `dev:${resolved.tenantId}`);

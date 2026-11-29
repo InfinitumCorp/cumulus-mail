@@ -25,6 +25,7 @@ import { fileName, type MailboxSnapshot } from "./snapshot.ts";
 import { applyDelta, type MailboxDelta } from "./delta.ts";
 import { asSaveTag, claimSave, StaleSaveError, type SaveTag } from "./save-seq.ts";
 import { assertId } from "./snapshot.ts";
+import { ensureFounderMailbox, founderAliases, isFounderAddress, isFounderTenant } from "./founder.ts";
 import { provisionMailbox } from "./seed.ts";
 import type { MailProfile } from "./snapshot.ts";
 
@@ -36,6 +37,7 @@ export const MAX_BODY = 1_000_000;
 export async function openMailbox(db: MailQuery, tenantId: string, profile: MailProfile): Promise<MailboxSnapshot> {
   assertTenantId(tenantId);
   await provisionMailbox(db, tenantId, profile);
+  if (isFounderTenant(tenantId)) await ensureFounderMailbox(db);
   return readSnapshot(db, tenantId);
 }
 
@@ -79,11 +81,19 @@ export function aliasAllowed(email: string, current: MailboxSnapshot): boolean {
 
 /**
  * Why this mailbox can't add the alias, or null. On the platform domain every local part may be a Cumulus://ID
- * username, so a new alias there must be the owner's name, "+" and a word, or Mail's random form (alias.ts).
+ * username, so a new alias there must be the owner's name, "+" and a word, or Mail's random form (alias.ts). The
+ * founder's mailbox is the exception: it may take any platform address that is not a reserved service name, and
+ * its own addresses belong to no other mailbox.
  */
 function aliasRefusal(email: string, current: MailboxSnapshot): string | null {
   if (current.aliases.some((alias) => alias.toLowerCase() === email)) return null;
   const verified = (current.settings?.domains ?? []).filter((item) => item.verified).map((item) => item.domain);
+  const at = email.lastIndexOf("@");
+  if (at > 0 && email.slice(at + 1) === mailDomain()) {
+    const founder = isFounderTenant(current.me.cid.replace(/^cid:/, ""));
+    if (isFounderAddress(email) && !founder) return "That address belongs to another mailbox.";
+    if (founder && !RESERVED_LOCAL_PARTS.has(email.slice(0, at).split("+")[0]!)) return null;
+  }
   return aliasProblem(email, current.me.email, verified, mailDomain());
 }
 
@@ -115,10 +125,23 @@ export async function checkedAliases(
     }
     aliases.push(email);
   }
-  const allowed = Math.max(limits.aliases, current.aliases.length);
+  const sticky = isFounderTenant(tenantId)
+    ? founderAliases().filter((alias) => alias !== current.me.email.toLowerCase())
+    : [];
+  for (const alias of sticky) {
+    if (aliases.includes(alias)) continue;
+    if (await addressOwnedByOther(db, alias, tenantId)) continue;
+    aliases.push(alias);
+  }
+  const counted = aliases.filter((alias) => !sticky.includes(alias));
+  const already = current.aliases.filter((alias) => !sticky.includes(alias.toLowerCase())).length;
+  const allowed = Math.max(limits.aliases, already);
   // An import restores what the plan allows and leaves the rest out; a save says no.
-  if (aliases.length > allowed && ownedByOther === "skip") return aliases.slice(0, allowed);
-  if (aliases.length > allowed) {
+  // The admin aliases stay either way: they are how this mailbox receives its other addresses.
+  if (counted.length > allowed && ownedByOther === "skip") {
+    return [...counted.slice(0, allowed), ...aliases.filter((alias) => sticky.includes(alias))];
+  }
+  if (counted.length > allowed) {
     throw new Error(`You can have up to ${limits.aliases} addresses.`);
   }
   return aliases;
@@ -293,12 +316,14 @@ async function storeSnapshot(
     messages,
     aliases,
     signature: snapshot.signature.slice(0, 4000),
+    geoRouting: snapshot.geoRouting === true,
     rules: snapshot.rules.filter((rule) => rule.action === "star" || rule.action === "archive" || rule.action === "label"),
   };
   const before = await blobIds(db, tenantId);
   try {
     // Checked again under the row lock: a newer save from this tab may have landed while this one ran.
     await replaceMailboxContents(db, tenantId, next, storedFiles, keptRaw, serverRevs, tag, current.messages);
+    if (isFounderTenant(tenantId)) await ensureFounderMailbox(db);
   } catch (error) {
     // Overtaken by a newer save from this tab: nothing is written, and the caller reads what stands.
     if (error instanceof StaleSaveError) return;

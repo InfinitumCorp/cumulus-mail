@@ -207,12 +207,14 @@ export function AccountPanel({
   quotaLabel,
   signature,
   rules,
+  geoRouting = false,
   settings,
   onClose,
   onAddAlias,
   onSignature,
   onAddRule,
   onRemoveRule,
+  onGeoRouting,
   onSettings,
   onExport,
   onImport,
@@ -234,12 +236,14 @@ export function AccountPanel({
   quotaLabel: string;
   signature: string;
   rules: MailRule[];
+  geoRouting?: boolean;
   settings: MailSettings;
   onClose: () => void;
   onAddAlias: (alias: string) => void;
   onSignature: (signature: string) => void;
   onAddRule: (rule: MailRule) => void;
   onRemoveRule: (id: string) => void;
+  onGeoRouting: (enabled: boolean) => void;
   onSettings: (settings: MailSettings) => void;
   onExport: () => void;
   onImport: (text: string) => void;
@@ -363,6 +367,23 @@ export function AccountPanel({
                   aria-label="Signature"
                   className="min-h-24 w-full border border-line bg-transparent px-3 py-2 text-sm outline-none"
                 />
+              </dd>
+            </div>
+            <div className="grid grid-cols-[120px_1fr] gap-3 border-b border-line py-4">
+              <dt className="text-muted">Routing</dt>
+              <dd>
+                <button
+                  type="button"
+                  aria-pressed={geoRouting}
+                  aria-label="Geo routing"
+                  className="inline-flex h-11 items-center border border-line px-3 text-sm hover:border-ink"
+                  onClick={() => onGeoRouting(!geoRouting)}
+                >
+                  {geoRouting ? "On" : "Off"}
+                </button>
+                <p className="mt-2 text-sm text-muted">
+                  Annotates inbound mail with country and site category when the server flag is on. Off leaves delivery unchanged.
+                </p>
               </dd>
             </div>
             <div className="border-b border-line py-4">
