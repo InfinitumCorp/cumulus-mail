@@ -5,6 +5,8 @@ import { validEmail } from "./logic.ts";
 import { cleanDomain } from "./routing.ts";
 import { DEFAULT_THEME, THEMES, type Theme } from "../theme-names.ts";
 import { aliasProblem } from "./alias.ts";
+import { sanitizeDocs, type SuiteDoc } from "../suite/docs.ts";
+import { sanitizeSheets, type SuiteSheet } from "../suite/sheets.ts";
 
 export type CustomDomain = {
   domain: string;
@@ -46,6 +48,10 @@ export type MailSettings = {
   /** User folders shown in the sidebar under the system folders. */
   folders: CustomFolder[];
   events: CalEvent[];
+  /** Cumulus Docs: the mailbox's documents, sealed with the settings (suite/docs.ts). */
+  docs: SuiteDoc[];
+  /** Cumulus Sheets: the mailbox's spreadsheets, sealed with the settings (suite/sheets.ts). */
+  sheets: SuiteSheet[];
   audit: AuditEvent[];
   /** Lists the owner unsubscribed from, newest last. */
   unsubscribed: Unsubscribed[];
@@ -114,6 +120,8 @@ export function defaultSettings(): MailSettings {
     sieve: "",
     folders: [],
     events: [],
+    docs: [],
+    sheets: [],
     audit: [],
     unsubscribed: [],
     setupPending: false,
@@ -236,6 +244,8 @@ export function sanitizeSettings(value: unknown, platformDomain = "cumuluscloud.
     sieve: text(row.sieve, 8000),
     folders: sanitizeFolders(row.folders),
     events: Array.isArray(row.events) ? row.events.map(asEvent).filter((event): event is CalEvent => Boolean(event)).slice(0, 50) : [],
+    docs: sanitizeDocs(row.docs),
+    sheets: sanitizeSheets(row.sheets),
     audit: Array.isArray(row.audit)
       ? row.audit
           .filter((item): item is AuditEvent => Boolean(item) && typeof item === "object" && typeof (item as AuditEvent).action === "string")
