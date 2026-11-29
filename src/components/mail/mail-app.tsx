@@ -70,6 +70,10 @@ const AccountPanel = onFirstUse(() => import("./panels").then((m) => m.AccountPa
 const CalendarPanel = onFirstUse(() => import("./panels").then((m) => m.CalendarPanel));
 const ContactsPanel = onFirstUse(() => import("./panels").then((m) => m.ContactsPanel));
 const TasksPanel = onFirstUse(() => import("./panels").then((m) => m.TasksPanel));
+const DrivePanel = onFirstUse(() => import("./suite-panels").then((m) => m.DrivePanel));
+const DocsPanel = onFirstUse(() => import("./suite-panels").then((m) => m.DocsPanel));
+const SheetsPanel = onFirstUse(() => import("./suite-panels").then((m) => m.SheetsPanel));
+const MeetPanel = onFirstUse(() => import("./suite-panels").then((m) => m.MeetPanel));
 import { Reader } from "./reader";
 import { Sidebar } from "./sidebar";
 import { CumulusBar } from "@/components/cumulus-bar";
@@ -1242,6 +1246,14 @@ export function MailApp() {
           <ContactsPanel contacts={contacts} query={query} onWrite={(contact) => writeNew(peopleToField([contact]))} onSave={saveContact} onReplace={replaceContacts} />
         ) : null}
         {view === "tasks" ? <TasksPanel tasks={tasks} onToggle={toggleTask} /> : null}
+        {view === "drive" ? <DrivePanel /> : null}
+        {view === "docs" && settings ? (
+          <DocsPanel docs={settings.docs ?? []} onChange={(docs) => setSettings({ ...settings, docs })} />
+        ) : null}
+        {view === "sheets" && settings ? (
+          <SheetsPanel sheets={settings.sheets ?? []} onChange={(sheets) => setSettings({ ...settings, sheets })} />
+        ) : null}
+        {view === "meet" ? <MeetPanel displayName={me.name} /> : null}
       </div>
       {modal ? (
         <div className="scrim fixed inset-0 z-40 flex items-end md:items-center md:justify-center md:p-6" role="presentation">
