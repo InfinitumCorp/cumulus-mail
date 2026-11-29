@@ -1,14 +1,30 @@
 import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
 import type { MailboxBackup } from "./backup.ts";
+import type { FactorRequest } from "./mailbox.server.ts";
 import { rejectCallerTenant, type MailboxSnapshot } from "./snapshot.ts";
+import { asSaveTag } from "./save-seq.ts";
 
 function asSnapshot(input: unknown): MailboxSnapshot {
   rejectCallerTenant(input);
   if (!input || typeof input !== "object" || !Array.isArray((input as MailboxSnapshot).messages)) {
     throw new Error("Missing mailbox");
   }
-  return input as MailboxSnapshot;
+  const known = (input as MailboxSnapshot).knownIds;
+  if (known !== undefined && (!Array.isArray(known) || known.length > 100_000 || known.some((id) => typeof id !== "string"))) {
+    throw new Error("Invalid knownIds");
+  }
+  const knownRevs = (input as MailboxSnapshot).knownRevs;
+  if (
+    knownRevs !== undefined &&
+    (!knownRevs || typeof knownRevs !== "object" || Array.isArray(knownRevs) || Object.keys(knownRevs).length > 100_000 ||
+      Object.values(knownRevs).some((rev) => !Number.isSafeInteger(rev) || rev < 0))
+  ) {
+    throw new Error("Invalid knownRevs");
+  }
+  const snapshot = input as MailboxSnapshot;
+  asSaveTag(snapshot.saveTab, snapshot.saveSeq);
+  return snapshot;
 }
 
 function asBackup(input: unknown): MailboxBackup {
@@ -59,6 +75,144 @@ export const exportMailboxBackup = createServerFn({ method: "GET" })
     return exportMailboxForSession(context.userId, context.bearerToken);
   });
 
+/** "Report spam" / "Not spam": trains this mailbox's lists and votes on the sender domain's reputation. */
+export const reportSpamMessage = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown): { messageId: string; verdict: "spam" | "ham" | "block" } => {
+    const value = (input ?? {}) as { messageId?: unknown; verdict?: unknown };
+    if (typeof value.messageId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,200}$/.test(value.messageId)) throw new Error("Invalid message id");
+    if (value.verdict !== "spam" && value.verdict !== "ham" && value.verdict !== "block") throw new Error("Unknown verdict");
+    return { messageId: value.messageId, verdict: value.verdict };
+  })
+  .handler(async ({ context, data }) => {
+    const { reportSpamForSession } = await import("./mailbox.server");
+    return reportSpamForSession(context.userId, data.messageId, data.verdict, context.bearerToken);
+  });
+
+const FACTOR_ACTIONS = new Set([
+  "status",
+  "totp-begin",
+  "totp-confirm",
+  "totp-verify",
+  "totp-disable",
+  "webauthn-register-options",
+  "webauthn-register",
+  "webauthn-assert-options",
+  "webauthn-assert",
+  "webauthn-remove",
+]);
+
+function webauthnField(value: unknown, max: number): string {
+  if (typeof value !== "string" || value.length < 1 || value.length > max || !/^[A-Za-z0-9_-]+$/.test(value)) {
+    throw new Error("Bad security-key field");
+  }
+  return value;
+}
+
+/** Mailbox authenticator and security keys. */
+export const secondFactor = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    const value = (input ?? {}) as Record<string, unknown>;
+    const action = value.action;
+    if (typeof action !== "string" || !FACTOR_ACTIONS.has(action)) throw new Error("Unknown factor action");
+    if (action === "totp-confirm" || action === "totp-verify" || action === "totp-disable") {
+      if (typeof value.code !== "string" || value.code.length > 40) throw new Error("Missing code");
+      return { action, code: value.code };
+    }
+    if (action === "webauthn-register") {
+      return {
+        action,
+        name: typeof value.name === "string" ? value.name.slice(0, 80) : "",
+        id: webauthnField(value.id, 512),
+        clientDataJSON: webauthnField(value.clientDataJSON, 4096),
+        attestationObject: webauthnField(value.attestationObject, 16_000),
+      };
+    }
+    if (action === "webauthn-assert") {
+      return {
+        action,
+        id: webauthnField(value.id, 512),
+        clientDataJSON: webauthnField(value.clientDataJSON, 4096),
+        authenticatorData: webauthnField(value.authenticatorData, 1024),
+        signature: webauthnField(value.signature, 512),
+      };
+    }
+    if (action === "webauthn-remove") return { action, id: webauthnField(value.id, 512) };
+    return { action };
+  })
+  .handler(async ({ context, data }) => {
+    const { secondFactorForSession } = await import("./mailbox.server");
+    return secondFactorForSession(context.userId, data as FactorRequest, context.bearerToken);
+  });
+
+/** OpenPGP keys published for these addresses, from this server or the recipient's WKD. */
+export const lookupPgpKeys = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown): { emails: string[] } => {
+    const emails = (input as { emails?: unknown } | null)?.emails;
+    if (!Array.isArray(emails) || emails.length > 10 || emails.some((email) => typeof email !== "string" || email.length > 320)) {
+      throw new Error("Missing addresses");
+    }
+    return { emails };
+  })
+  .handler(async ({ context, data }) => {
+    const { lookupPgpKeysForSession } = await import("./mailbox.server");
+    return lookupPgpKeysForSession(context.userId, data.emails, context.bearerToken);
+  });
+
+/** Start Gmail or Outlook import. The provider client id is env-gated. */
+export const startEasySwitch = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown): { provider: "google" | "microsoft" } => {
+    const provider = (input as { provider?: unknown } | null)?.provider;
+    if (provider !== "google" && provider !== "microsoft") throw new Error("Unknown provider");
+    return { provider };
+  })
+  .handler(async ({ context, data }) => {
+    const { easySwitchForSession } = await import("./mailbox.server");
+    return easySwitchForSession(context.userId, data.provider, context.bearerToken);
+  });
+
+/** Account deletion: "status", "request" (starts a 7-day grace period) or "cancel". */
+export const accountDeletion = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown): { action: "status" | "request" | "cancel" } => {
+    const action = (input as { action?: unknown } | null)?.action;
+    if (action !== "status" && action !== "request" && action !== "cancel") throw new Error("Unknown action");
+    return { action };
+  })
+  .handler(async ({ context, data }) => {
+    const { accountDeletionForSession } = await import("./mailbox.server");
+    return accountDeletionForSession(context.userId, data.action, context.bearerToken);
+  });
+
+/** "Download my data": a short-lived link to one part (mbox or json), or when it is next available. */
+export const requestDataExport = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown): { part: "mbox" | "json" } => {
+    const part = (input as { part?: unknown } | null)?.part;
+    if (part !== "mbox" && part !== "json") throw new Error("Unknown export part");
+    return { part };
+  })
+  .handler(async ({ context, data }) => {
+    const { requestDataExportForSession } = await import("./mailbox.server");
+    return requestDataExportForSession(context.userId, data.part, context.bearerToken);
+  });
+
+/** Calendar subscription feed: "status", "rotate" (makes or replaces it; the URL is returned once) or "disable". */
+export const calendarFeed = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown): { action: "status" | "rotate" | "disable" } => {
+    const action = (input as { action?: unknown } | null)?.action;
+    if (action !== "status" && action !== "rotate" && action !== "disable") throw new Error("Unknown action");
+    return { action };
+  })
+  .handler(async ({ context, data }) => {
+    const { calendarFeedForSession } = await import("./mailbox.server");
+    return calendarFeedForSession(context.userId, data.action, context.bearerToken);
+  });
+
 export const importMailboxBackup = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator(asBackup)
@@ -80,6 +234,21 @@ export const submitAbuseReport = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     const { submitAbuseForSession } = await import("./mailbox.server");
     return submitAbuseForSession(context.userId, data, context.bearerToken);
+  });
+
+export const unsubscribeList = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    rejectCallerTenant(input);
+    const value = input as { messageId?: unknown };
+    if (typeof value?.messageId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,200}$/.test(value.messageId)) {
+      throw new Error("Missing message");
+    }
+    return { messageId: value.messageId };
+  })
+  .handler(async ({ context, data }) => {
+    const { unsubscribeForSession } = await import("./mailbox.server");
+    return unsubscribeForSession(context.userId, data.messageId, context.bearerToken);
   });
 
 export const createShareLink = createServerFn({ method: "POST" })
@@ -137,4 +306,85 @@ export const acceptDeliveryStatus = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     const { acceptDsnForSession } = await import("./mailbox.server");
     return acceptDsnForSession(context.userId, data.raw, context.bearerToken);
+  });
+
+export const checkCustomDomain = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    rejectCallerTenant(input);
+    const value = input as { domain?: unknown };
+    if (typeof value?.domain !== "string" || !/^[a-z0-9.-]+$/.test(value.domain)) throw new Error("Missing domain");
+    return { domain: value.domain };
+  })
+  .handler(async ({ context, data }) => {
+    const { checkDomainForSession } = await import("./mailbox.server");
+    return checkDomainForSession(context.userId, data.domain, context.bearerToken);
+  });
+
+export const fetchProtectedLink = createServerFn({ method: "POST" })
+  .validator((input: unknown) => {
+    rejectCallerTenant(input);
+    const value = input as { token?: unknown };
+    if (typeof value?.token !== "string" || !/^[a-f0-9]{48}$/.test(value.token)) throw new Error("Missing link");
+    return { token: value.token };
+  })
+  .handler(async ({ data }) => {
+    const { readProtectedForToken } = await import("./mailbox.server");
+    return readProtectedForToken(data.token);
+  });
+
+export const burnProtectedLink = createServerFn({ method: "POST" })
+  .validator((input: unknown) => {
+    rejectCallerTenant(input);
+    const value = input as { token?: unknown };
+    if (typeof value?.token !== "string" || !/^[a-f0-9]{48}$/.test(value.token)) throw new Error("Missing link");
+    return { token: value.token };
+  })
+  .handler(async ({ data }) => {
+    const { burnProtectedForToken } = await import("./mailbox.server");
+    return burnProtectedForToken(data.token);
+  });
+
+/** Stripe Checkout for a paid plan, by price lookup key (`plus_monthly`, ...). Returns the URL to open. */
+export const startCheckout = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    const lookupKey = (input as { lookupKey?: unknown } | null)?.lookupKey;
+    if (typeof lookupKey !== "string") throw new Error("Choose a plan");
+    return { lookupKey };
+  })
+  .handler(async ({ context, data }) => {
+    const { startCheckoutForSession } = await import("./mailbox.server");
+    return startCheckoutForSession(context.userId, data.lookupKey, context.bearerToken);
+  });
+
+/** Stripe Customer Portal for this mailbox (change plan, card, cancel, invoices). */
+export const openBillingPortal = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }) => {
+    const { openBillingPortalForSession } = await import("./mailbox.server");
+    return openBillingPortalForSession(context.userId, context.bearerToken);
+  });
+
+/** Whether Stripe is configured, so the account dialog shows billing controls only when they work. */
+export const getBillingStatus = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }) => {
+    const { billingStatusForSession } = await import("./mailbox.server");
+    return billingStatusForSession(context.userId, context.bearerToken);
+  });
+
+/** Server-side search: ranked message ids, 25 per page, with a cursor for the next page. */
+export const searchMail = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    const data = (input ?? {}) as { query?: unknown; cursor?: unknown; folders?: unknown };
+    if (typeof data.query !== "string" || data.query.length > 500) throw new Error("Enter a search");
+    const cursor = typeof data.cursor === "string" && data.cursor.length <= 400 ? data.cursor : null;
+    const folders = Array.isArray(data.folders) ? data.folders.filter((f): f is string => typeof f === "string").slice(0, 10) : undefined;
+    return { query: data.query, cursor, folders };
+  })
+  .handler(async ({ context, data }) => {
+    const { searchMailForSession } = await import("./mailbox.server");
+    return searchMailForSession(context.userId, data, context.bearerToken);
   });

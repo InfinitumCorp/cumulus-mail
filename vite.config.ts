@@ -1,3 +1,4 @@
+import { execSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Plugin } from "vite";
@@ -11,6 +12,8 @@ import { grokPwaPlugin } from "./scripts/grok-pwa-plugin.mjs";
 // @ts-expect-error JS plugin alongside the TS vite config
 import { appEnvPlugin } from "./scripts/app-env-plugin.mjs";
 import { isMigrationFile } from "./scripts/migration-plan.mjs";
+// @ts-expect-error JS plugin alongside the TS vite config
+import { nitroPreset, workersApiCloudflareOptions } from "./scripts/nitro-preset.mjs";
 
 /** The files `src/lib/db.ts` globs — same directory, same non-recursive scope. */
 function hasGlobbedMigrations(root: string): boolean {
@@ -145,7 +148,19 @@ function authPopupPlugin(): Plugin {
 // `0.0.0.0:8080` is the live-preview contract — don't change host/port.
 // The dev server starts once `src/router.tsx` and `src/routes/` exist — see
 // AGENTS.md § "First scaffold".
+/** Short commit for `/api/health`: `APP_COMMIT` when the builder sets it (Docker, CI), else git. */
+function buildCommit(): string {
+  const fromEnv = process.env.APP_COMMIT?.trim();
+  if (fromEnv) return fromEnv;
+  try {
+    return execSync("git rev-parse --short=12 HEAD", { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+  } catch {
+    return "unknown";
+  }
+}
+
 export default defineConfig(({ command, isPreview }) => ({
+  define: { __APP_COMMIT__: JSON.stringify(buildCommit()) },
   server: {
     host: "0.0.0.0",
     port: 8080,
@@ -170,11 +185,25 @@ export default defineConfig(({ command, isPreview }) => ({
     ...(command === "build" || isPreview
       ? [
           nitro({
-            preset: "vercel",
+            // Default remains the Vercel preset. NITRO_PRESET=cloudflare-module
+            // builds the API worker (`cumulus-mail-api`) with no custom domain.
+            preset: nitroPreset(),
             // Auto-registers server/middleware/* (the PWA install page +
             // manifest + head-tag middleware). Nitro v3 defaults serverDir to
             // false, so removing this silently unwires /?install=1 on deploys.
             serverDir: "./server",
+            ...(nitroPreset() === "cloudflare-module"
+              ? { cloudflare: workersApiCloudflareOptions() }
+              : {}),
+            // Node server (Russia copy): keep PGLite out of the bundle so its
+            // wasm/data files load from node_modules (the local-mode fallback
+            // when DATABASE_URL is unset; production uses Postgres).
+            // Also precompress the static assets (gzip and brotli) and serve the smaller file when the
+            // browser accepts it: nothing in front of the Russia copy compresses for us, unlike
+            // Cloudflare's edge for the US copy. About 540 KiB less on a first visit to /.
+            ...(nitroPreset() === "node-server"
+              ? { rollupConfig: { external: [/^@electric-sql\/pglite/] }, compressPublicAssets: { gzip: true, brotli: true } }
+              : {}),
           }),
         ]
       : []),

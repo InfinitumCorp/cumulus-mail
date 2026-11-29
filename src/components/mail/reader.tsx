@@ -1,7 +1,9 @@
+import { Fragment } from "react";
 import { Archive, ChevronLeft, Clock, Forward, ListTodo, Lock, Paperclip, Reply, ReplyAll, Shield, Sparkles, Star, Trash2 } from "lucide-react";
-import type { Attachment, MailMessage } from "@/lib/mail/model";
+import type { Attachment, CalEvent, CustomFolder, FolderId, MailMessage } from "@/lib/mail/model";
 import { ME } from "@/lib/mail/model";
-import { formatSize, formatWhen, initials, isE2E } from "@/lib/mail/logic";
+import { formatSize, formatWhen, initials, isE2E, SYSTEM_LABEL_NAMES, zoneLabel } from "@/lib/mail/logic";
+import { useViewerTimeZone } from "@/lib/viewer-time-zone";
 import { Composer, type DraftForm } from "./composer";
 
 type Props = {
@@ -19,10 +21,15 @@ type Props = {
   onArchive: (id: string) => void;
   onTrash: (id: string) => void;
   onSnooze: () => void;
+  onSnoozeUntil?: (choice: "tomorrow" | "weekend" | "next-week") => void;
+  onBlock?: () => void;
   onUnread: () => void;
   onMute: () => void;
   onRestore: (id: string) => void;
   onRemove: (id: string) => void;
+  /** Custom folders offered by "Move to". The control is hidden when there are none. */
+  folders?: CustomFolder[];
+  onMoveTo?: (id: string, folder: FolderId) => void;
   onReply: () => void;
   onReplyAll: () => void;
   onForward: () => void;
@@ -37,6 +44,21 @@ type Props = {
   onSaveContact: () => void;
   meEmail?: string;
   onOpenAttachment?: (file: Attachment, messageId: string) => void;
+  openedBody?: string;
+  unlockError?: string;
+  onUnlock?: (password: string) => void;
+  warnings?: string[];
+  links?: { href: string; reason?: string }[];
+  onOpenLink?: (href: string) => void;
+  invite?: CalEvent | null;
+  onAcceptInvite?: () => void;
+  /** Answer the invite (adds it to the calendar and sends an iTIP REPLY when it has an organizer). */
+  onRsvp?: (answer: "accepted" | "tentative" | "declined") => void;
+  inviteRsvp?: "accepted" | "tentative" | "declined";
+  onReceipt?: (accept: boolean) => void;
+  onReport?: () => void;
+  /** "Report spam" (moves to Quarantine) or, in Quarantine, "Not spam" (back to the Inbox). */
+  onSpam?: (verdict: "spam" | "ham") => void;
 };
 
 export function Reader(props: Props) {
@@ -74,10 +96,14 @@ function Opened({
   onArchive,
   onTrash,
   onSnooze,
+  onSnoozeUntil,
+  onBlock,
   onUnread,
   onMute,
   onRestore,
   onRemove,
+  folders = [],
+  onMoveTo,
   onReply,
   onReplyAll,
   onForward,
@@ -92,12 +118,27 @@ function Opened({
   onSaveContact,
   meEmail = ME.email,
   onOpenAttachment,
+  openedBody,
+  unlockError,
+  onUnlock,
+  warnings = [],
+  links = [],
+  onOpenLink,
+  invite,
+  onAcceptInvite,
+  onRsvp,
+  inviteRsvp,
+  onReceipt,
+  onReport,
+  onSpam,
 }: Props & { message: MailMessage }) {
+  const timeZone = useViewerTimeZone();
   const e2e = isE2E(message);
   const inline = composer?.placement === "inline" ? composer : null;
   return (
     <>
-      <div className="flex flex-wrap items-center gap-1 border-b border-line px-2 py-1">
+      {/* Phones: one row that scrolls sideways, so the message starts near the top instead of under four rows of buttons. */}
+      <div className="flex items-center gap-1 overflow-x-auto border-b border-line px-2 py-1 [scrollbar-width:none] *:shrink-0 md:flex-wrap md:overflow-visible">
         <button type="button" className="grid size-11 place-items-center lg:hidden" onClick={onBack} aria-label="Back to list">
           <ChevronLeft className="size-5" />
         </button>
@@ -136,6 +177,43 @@ function Opened({
             <button type="button" className="grid size-11 place-items-center" onClick={onSnooze} aria-label="Snooze until tomorrow morning">
               <Clock className="size-4" />
             </button>
+            {onSnoozeUntil ? (
+              <select
+                className="h-11 bg-transparent px-2 text-sm hover:text-accent"
+                aria-label="Snooze until"
+                value=""
+                onChange={(event) => {
+                  const choice = event.target.value as "tomorrow" | "weekend" | "next-week";
+                  if (choice) onSnoozeUntil(choice);
+                }}
+              >
+                <option value="">Snooze until…</option>
+                <option value="tomorrow">Tomorrow morning</option>
+                <option value="weekend">This weekend</option>
+                <option value="next-week">Next week</option>
+              </select>
+            ) : null}
+            {onMoveTo && folders.length > 0 && message.folder !== "drafts" && message.folder !== "sent" ? (
+              <select
+                className="h-11 bg-transparent px-2 text-sm hover:text-accent"
+                aria-label="Move to folder"
+                value=""
+                onChange={(event) => {
+                  const target = event.target.value as FolderId;
+                  if (target) onMoveTo(message.id, target);
+                }}
+              >
+                <option value="">Move to…</option>
+                {message.folder !== "inbox" ? <option value="inbox">Inbox</option> : null}
+                {folders
+                  .filter((folder) => folder.id !== message.folder)
+                  .map((folder) => (
+                    <option key={folder.id} value={folder.id}>
+                      {folder.name}
+                    </option>
+                  ))}
+              </select>
+            ) : null}
           </>
         )}
         <button type="button" className="inline-flex h-11 items-center px-3 text-sm hover:text-accent" onClick={onUnread}>
@@ -146,15 +224,45 @@ function Opened({
             Mute
           </button>
         ) : null}
+        {onBlock && message.from.email.toLowerCase() !== meEmail.toLowerCase() ? (
+          <button type="button" className="inline-flex h-11 items-center px-3 text-sm hover:text-accent" onClick={onBlock}>
+            Block sender
+          </button>
+        ) : null}
         <button type="button" className="inline-flex h-11 items-center gap-2 px-3 text-sm hover:text-accent" onClick={onTask}>
           <ListTodo className="size-4" />
           Architect
         </button>
+        {onSpam && message.from.email.toLowerCase() !== meEmail.toLowerCase() ? (
+          message.folder === "quarantine" ? (
+            <button type="button" className="inline-flex h-11 items-center px-3 text-sm hover:text-accent" onClick={() => onSpam("ham")}>
+              Not spam
+            </button>
+          ) : (
+            <button type="button" className="inline-flex h-11 items-center px-3 text-sm hover:text-accent" onClick={() => onSpam("spam")}>
+              Report spam
+            </button>
+          )
+        ) : null}
+        {onReport ? (
+          <button type="button" className="inline-flex h-11 items-center px-3 text-sm hover:text-accent" onClick={onReport}>
+            Report
+          </button>
+        ) : null}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-3xl px-5 py-6 md:px-8">
-          <p className="font-mono text-xs uppercase tracking-wide text-muted">{message.labels.join(" · ") || "Mail"}</p>
-          <h2 className="mt-3 text-3xl leading-tight tracking-tight md:text-4xl">{message.subject}</h2>
+          <p className="font-mono text-xs uppercase tracking-wide text-muted">
+            {message.labels.length
+              ? message.labels.map((label, index) => (
+                  <Fragment key={label}>
+                    {index ? " · " : null}
+                    {SYSTEM_LABEL_NAMES[label] ? SYSTEM_LABEL_NAMES[label] : <span translate="no">{label}</span>}
+                  </Fragment>
+                ))
+              : "Mail"}
+          </p>
+          <h2 translate="no" className="mt-3 text-2xl leading-tight tracking-tight [overflow-wrap:anywhere] sm:text-3xl md:text-4xl">{message.subject}</h2>
           <p className={`mt-4 inline-flex items-center gap-2 text-sm ${e2e ? "text-accent" : "text-muted"}`}>
             {e2e ? <Lock className="size-4" /> : <Shield className="size-4" />}
             {e2e ? "End-to-end · Cumulus to Cumulus" : "Encrypted at rest · leaves Cumulus when it is delivered"}
@@ -164,6 +272,64 @@ function Opened({
               Geo {message.geo.country ?? "unknown"}
               {message.geo.categories.length ? ` · ${message.geo.categories.join(", ")}` : ""}
             </p>
+          ) : null}
+          {warnings.map((warning) => (
+            <p key={warning} className="mt-2 text-sm text-accent">
+              {warning}
+            </p>
+          ))}
+          {message.extra?.protection && onUnlock ? (
+            <form
+              className="mt-4 flex flex-wrap items-center gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const data = new FormData(event.currentTarget);
+                onUnlock(String(data.get("password") ?? ""));
+              }}
+            >
+              <input name="password" type="password" aria-label="Unlock password" className="h-11 w-48 border border-line bg-transparent px-3 text-sm outline-none" />
+              <button type="submit" className="inline-flex h-11 items-center border border-line px-3 text-sm hover:border-ink">
+                Unlock
+              </button>
+              {unlockError ? <span className="text-sm">{unlockError}</span> : null}
+            </form>
+          ) : null}
+          {message.extra?.readReceipt === "requested" && message.from.email.toLowerCase() !== meEmail.toLowerCase() && onReceipt ? (
+            <div className="mt-3 flex gap-3 text-sm">
+              <button type="button" className="text-accent" onClick={() => onReceipt(true)}>
+                Send read receipt
+              </button>
+              <button type="button" className="text-muted" onClick={() => onReceipt(false)}>
+                Ignore
+              </button>
+            </div>
+          ) : null}
+          {invite && onAcceptInvite ? (
+            <div className="mt-4 border-t border-line pt-4">
+              <p className="font-mono text-xs uppercase tracking-wide text-accent">Invite</p>
+              <p className="mt-2 text-lg tracking-tight">{invite.title}</p>
+              <p className="mt-1 text-sm text-muted">{invite.whenLabel}</p>
+              {onRsvp ? (
+                <div className="mt-3 flex flex-wrap items-center gap-2" role="group" aria-label="Answer this invite">
+                  {(["accepted", "tentative", "declined"] as const).map((answer) => (
+                    <button
+                      key={answer}
+                      type="button"
+                      aria-pressed={inviteRsvp === answer}
+                      className={`inline-flex h-11 items-center border px-3 text-sm ${inviteRsvp === answer ? "border-accent text-accent" : "border-line hover:border-ink"}`}
+                      onClick={() => onRsvp(answer)}
+                    >
+                      {answer === "accepted" ? "Accept" : answer === "tentative" ? "Maybe" : "Decline"}
+                    </button>
+                  ))}
+                  {!invite.organizer ? <span className="text-xs text-muted">No organizer to answer. It is saved here only.</span> : null}
+                </div>
+              ) : (
+                <button type="button" className="mt-3 inline-flex h-11 items-center border border-line px-3 text-sm hover:border-ink" onClick={onAcceptInvite}>
+                  Add to calendar
+                </button>
+              )}
+            </div>
           ) : null}
           {message.delivery?.length ? (
             <ul className="mt-3 space-y-1">
@@ -177,7 +343,7 @@ function Opened({
           {brief ? (
             <div className="mt-6 border-t border-line pt-4">
               <p className="font-mono text-xs uppercase tracking-wide text-accent">SCALVS brief</p>
-              <p className="mt-2 whitespace-pre-wrap text-sm leading-normal">{brief}</p>
+              <p translate="no" className="mt-2 whitespace-pre-wrap text-sm leading-normal">{brief}</p>
             </div>
           ) : null}
           {briefError ? <p className="mt-3 text-sm">{briefError}</p> : null}
@@ -204,7 +370,7 @@ function Opened({
                         {item.from.name} <span className="text-muted">{`<${item.from.email}>`}</span>
                       </p>
                       <time className="font-mono text-xs text-muted" dateTime={item.at}>
-                        {formatWhen(item.at)} UTC
+                        {formatWhen(item.at, timeZone)} {zoneLabel(item.at, timeZone)}
                       </time>
                     </div>
                     <p className="mt-1 text-sm text-muted">
@@ -213,7 +379,30 @@ function Opened({
                     </p>
                   </div>
                 </div>
-                <p className="mt-4 whitespace-pre-wrap text-base leading-normal">{item.body}</p>
+                <p translate="no" className="mt-4 whitespace-pre-wrap text-base leading-normal">{item.id === message.id && openedBody ? openedBody : item.body}</p>
+                {item.id === message.id && links.length ? (
+                  <ul className="mt-3 space-y-1">
+                    {links.map((link) => (
+                      <li key={link.href}>
+                        <button type="button" className="text-left font-mono text-xs text-accent" onClick={() => onOpenLink?.(link.href)}>
+                          {link.href}
+                        </button>
+                        {link.reason ? <span className="ml-2 text-xs text-muted">{link.reason}</span> : null}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+                {item.extra?.cloudLinks?.length ? (
+                  <ul className="mt-3 space-y-1">
+                    {item.extra.cloudLinks.map((link) => (
+                      <li key={link.href}>
+                        <button type="button" className="font-mono text-xs text-accent" onClick={() => onOpenLink?.(link.href)}>
+                          {link.name} · Cumulus://Cloud
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
                 {item.attachments?.length ? (
                   <ul className="mt-4 flex flex-wrap gap-2">
                     {item.attachments.map((file) => (

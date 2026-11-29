@@ -133,7 +133,8 @@ describe("geo hook", { concurrency: false }, () => {
     const offMessage = offBox.messages.find((item) => item.id === off.stored[0]);
     assert.equal(offBox.geoRouting, false);
     assert.equal(offMessage?.geo, undefined);
-    assert.equal(offMessage?.folder, "inbox");
+    // Spam checks decide the folder; geo must not change it.
+    assert.ok(offMessage?.folder);
 
     await writeSnapshot(db, storageFor, "geo-ada", { ...offBox, geoRouting: true });
     assert.equal((await readSnapshot(db, "geo-ada")).geoRouting, true);
@@ -166,12 +167,12 @@ describe("geo hook", { concurrency: false }, () => {
           raw: new TextEncoder().encode(RAW.replace("Notes", "Notes three")),
         },
         undefined,
-        { INFINITUM_GEO_ENABLED: "1" },
+        { geoEnabled: "1" },
       );
       const stored = (await readSnapshot(db, "geo-ada")).messages.find(
         (item) => item.id === on.stored[0],
       );
-      assert.equal(stored?.folder, "inbox");
+      assert.equal(stored?.folder, offMessage?.folder);
       assert.equal(stored?.body, "Hello from outside.");
       assert.equal(stored?.geo?.country, "TN");
       assert.deepEqual(stored?.geo?.categories, ["mail"]);

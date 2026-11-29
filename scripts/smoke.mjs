@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 /**
  * Operator smoke check. Reads environment variables only.
+ * `npm run smoke -- --url https://<host>` (or `--host`) instead checks a deployed copy: health with timings,
+ * region, the edge in front of ru.*, the page, the sign-in redirect, security headers and CSP (no grok.com),
+ * that protected endpoints refuse anonymous requests, and optionally the MX records (`--domain`). Read-only (scripts/host-smoke.mjs).
  * Unset sections are skipped and the process still exits 0.
  * It does not apply migrations, create buckets, send mail, or change DNS.
  *
@@ -9,6 +12,11 @@
  * A Supabase host also requires CUMULUS_ALLOW_SUPABASE=1.
  * Database runs only when DATABASE_URL is set.
  * OIDC discovery runs only when CUMULUS_OIDC_ISSUER is set.
+ * The app default issuer is the Cumulus://ID Cognito user pool in
+ * src/lib/auth/issuer-defaults.mjs. Set CUMULUS_OIDC_ISSUER to that value
+ * to check discovery. Unset skips the network call.
+ * The real-database inbound probe runs only when MAIL_INBOUND_LIVE=1.
+ * See scripts/inbound-live.mjs. It is off for CI.
  *
  * Storage imports the TypeScript driver, so a configured storage check needs:
  *   node --experimental-strip-types scripts/smoke.mjs
@@ -20,12 +28,15 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { pendingMigrations } from "./migration-plan.mjs";
+import { inboundLiveEnabled, runInboundLive } from "./inbound-live.mjs";
 
 const MAIL_MIGRATIONS = [
   "0002_cumulus_mail.sql",
   "0003_mail_auth_share.sql",
   "0004_message_metadata.sql",
   "0005_profile_and_routes.sql",
+  "0006_parity_settings.sql",
+  "0007_mail_rls.sql",
 ];
 
 function trim(env, name) {
@@ -37,12 +48,13 @@ export function smokePlan(env = process.env) {
   return {
     storage: Boolean(
       trim(env, "MAIL_S3_ENDPOINT") &&
-        trim(env, "MAIL_S3_BUCKET") &&
-        trim(env, "MAIL_S3_ACCESS_KEY_ID") &&
-        trim(env, "MAIL_S3_SECRET_ACCESS_KEY"),
+      trim(env, "MAIL_S3_BUCKET") &&
+      trim(env, "MAIL_S3_ACCESS_KEY_ID") &&
+      trim(env, "MAIL_S3_SECRET_ACCESS_KEY"),
     ),
     database: Boolean(trim(env, "DATABASE_URL")),
     oidc: Boolean(trim(env, "CUMULUS_OIDC_ISSUER")),
+    inbound: inboundLiveEnabled(env),
   };
 }
 
@@ -160,6 +172,14 @@ export async function runSmoke(env = process.env) {
       failures.push(error instanceof Error ? error.message : String(error));
     }
   }
+  if (!plan.inbound) console.log("[smoke] inbound skipped (MAIL_INBOUND_LIVE is not 1)");
+  else {
+    try {
+      await runInboundLive(env);
+    } catch (error) {
+      failures.push(error instanceof Error ? error.message : String(error));
+    }
+  }
   if (failures.length > 0) {
     for (const failure of failures) console.error(`[smoke] ${failure}`);
     return 1;
@@ -169,6 +189,18 @@ export async function runSmoke(env = process.env) {
 
 const invoked = process.argv[1] ? resolve(process.argv[1]) : "";
 if (invoked === fileURLToPath(import.meta.url)) {
+  // `--url https://...` (or `--host`) checks a deployed copy instead (scripts/host-smoke.mjs). Read-only.
+  //   npm run smoke -- --url https://mail.cumuluscloud.app [--region us|ru] [--domain cumuluscloud.app]
+  const arg = (name) => {
+    const at = process.argv.indexOf(name);
+    return at >= 0 ? process.argv[at + 1] : undefined;
+  };
+  const target = arg("--url") ?? arg("--host");
+  if (target !== undefined) {
+    const { runHostSmoke } = await import("./host-smoke.mjs");
+    const { ok } = await runHostSmoke(target, { region: arg("--region"), domain: arg("--domain") });
+    process.exit(ok ? 0 : 1);
+  }
   const code = await runSmoke();
   process.exit(code);
 }
