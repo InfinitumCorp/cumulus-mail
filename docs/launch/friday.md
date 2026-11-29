@@ -20,7 +20,7 @@ been cut over yet:** on 27 Nov `mail.` and `ru.mail.` still serve the old page (
 #214 is already on `main` through #217 and can be closed.
 
 Migrations to apply at cutover (US): the dedicated database already has `0001`–`0021` (checked 26 Nov), so
-`0022`, `0023` and `0024` are pending: 3 files. A new RU database applies every file.
+`0022`, `0023`, `0024` and `0025` are pending: 4 files. A new RU database applies every file.
 
 **Decide before go:** `MAIL_SPAM_FEEDS`. Unset, inbound mail checks the sender's domain against the URLhaus host
 lists (#189). Those list *websites* that served malware, often compromised small-business sites, so a legitimate
@@ -63,8 +63,8 @@ Tick every line, or move the launch.
       It runs preflight (secrets, repo settings, DNS), then lists pending migrations in apply order (and
       fails if one was skipped in the middle), checks that `anon` is refused on `public.session`, and checks
       the token issuer answers and names itself. **The day before, expect exactly this and nothing else:**
-      - US (the dedicated database, `0001`–`0021` applied): `WARN 3 migration(s) to apply, in this order:
-        0022_factor_sessions.sql, 0023_outbound_queue_created.sql, 0024_save_sequences.sql`, and `anon is refused
+      - US (the dedicated database, `0001`–`0021` applied): `WARN 4 migration(s) to apply, in this order:
+        0022_factor_sessions.sql, 0023_outbound_queue_created.sql, 0024_save_sequences.sql, 0025_geo_routing.sql`, and `anon is refused
         on public.session` as ok;
       - a new RU database: every file in `migrations/` listed, `0001_auth.sql` first, and, on Yandex Managed
         PostgreSQL, `ok No anon role in this database (not Supabase): nothing to lock down` (on a new Supabase
@@ -148,7 +148,7 @@ npm run db:status        # expect: nothing pending, exit 0
 RU: the same three commands with the RU database's `DATABASE_URL` (if D1 gave Russia its own database).
 
 **Expected:** checked 2026-11-26, the dedicated database already has `0001`–`0021`. The first `db:status` lists
-`0022_factor_sessions.sql`, `0023_outbound_queue_created.sql` and `0024_save_sequences.sql` and exits 3. A new
+`0022_factor_sessions.sql`, `0023_outbound_queue_created.sql`, `0024_save_sequences.sql` and `0025_geo_routing.sql` and exits 3. A new
 RU database lists every file.
 `db:migrate` prints `applied …` for each, in that order, and `done — N migration(s) applied`. The second
 `db:status` says `up to date` and exits 0.

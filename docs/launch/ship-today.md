@@ -28,6 +28,7 @@ the workflow pins: `npx --yes wrangler@4.157.0`.
 | Supabase `percackrrhhreusasspr`: database password (session pooler, port 5432) and a Storage S3 key pair | migrations, the workers, the inbound probe | |
 | Yandex Cloud (RU): folder, Container Registry, runtime service account, Lockbox secret, deploy service-account key, certificate for `ru.mail.cumuluscloud.app`, an API Gateway | steps 7–8 | `docs/deploy/yandex-ru.md` "What the owner must supply" |
 | Cumulus ID: the `cumulus-mail` client lists `https://mail.cumuluscloud.app`, `https://ru.mail.cumuluscloud.app` and, for step 4, `https://cumulus-mail-api.<subdomain>.workers.dev` | sign-in returns codes only to listed origins | without the workers.dev entry, skip step 4's browser sign-in and do it in step 5 |
+| **Which Supabase project is US production** | `docs/deploy/supabase.md` (#130) calls `percackrrhhreusasspr` the integration-test project; every page here, the handoff and Hyperdrive `d07a82ac…` use it as US production | Settle it before step 2. If it is production: no integration tests against it, and with its password run `select count(*) from cumulus_mail.mailboxes` (expect 0) and `select tableowner, count(*) from pg_tables where schemaname = 'cumulus_mail' group by 1` (if the owner is not the role `db:migrate` connects as, migrations can fail). If it is not: **STOP**, the docs and Hyperdrive point at the wrong project |
 | A password manager open | every new key is written there **first** | |
 | An SMTP relay account and a DKIM key | outside mail (step 9) and SPF/DKIM (step 6). Without them, outside mail waits in the Outbox and step 6 waits too | `docs/deploy/outbound-smtp.md` |
 | Someone in Russia without a VPN | step 8 | |
@@ -38,7 +39,7 @@ the workflow pins: `npx --yes wrangler@4.157.0`.
 - The old page worker's data (`docs/deploy/cutover.md`, Decisions 1). Step 5.1 moves the catch-all for every address.
 - Stripe prices, or billing left off, and the grandfathering choice (launch checklist §4–§5).
 - A lawyer's review of the Russian legal pages, or accepting that they show as drafts.
-- RU outside mail stays in the Outbox at launch: `deploy/yandex/deploy.sh` cannot mount `MAIL_SMTP_PASSWORD` or `MAIL_DKIM_PRIVATE_KEY` yet.
+- RU outside mail: off at launch unless you choose otherwise. Since #223 `deploy/yandex/deploy.sh` can mount `MAIL_SMTP_PASSWORD` and `MAIL_DKIM_PRIVATE_KEY` from Lockbox (`docs/deploy/yandex-ru.md` step 4); with `YC_LOCKBOX_OPTIONAL_KEYS=MAIL_BLIND_KEY` alone, Russian outside mail waits in the Outbox.
 
 ### Names to set (values only in the platforms)
 
@@ -85,7 +86,7 @@ npm run cutover:check -- --region ru --no-dns
 ```
 
 **Expected, US:**
-- `WARN 3 migration(s) to apply, in this order: 0022_factor_sessions.sql, 0023_outbound_queue_created.sql, 0024_save_sequences.sql`;
+- `WARN 4 migration(s) to apply, in this order: 0022_factor_sessions.sql, 0023_outbound_queue_created.sql, 0024_save_sequences.sql, 0025_geo_routing.sql`;
 - `ok anon is refused on public.session (permission denied)`;
 - `WARN MAIL_AUTH_DNS is not live` and `WARN MAIL_SMTP_HOST is not set`;
 - SPF, DKIM and DMARC **MISSING** (step 6 publishes them), MTA-STS and TLS-RPT WARN;
@@ -106,8 +107,8 @@ From the deploy commit, before deploying it. US shell:
 
 ```sh
 export DATABASE_URL="postgresql://postgres.percackrrhhreusasspr:<database-password>@aws-1-us-east-1.pooler.supabase.com:5432/postgres?sslmode=require"
-npm run db:status      # "[migrate] pending 0022_…", "… 0023_…", "… 0024_…", "[migrate] 3 pending.", exit 3 (npm adds an error footer: expected)
-npm run db:migrate     # "[migrate] applied …" for each, then "[migrate] done — 3 migration(s) applied."
+npm run db:status      # "[migrate] pending 0022_…", "… 0023_…", "… 0024_…", "… 0025_…", "[migrate] 4 pending.", exit 3 (npm adds an error footer: expected)
+npm run db:migrate     # "[migrate] applied …" for each, then "[migrate] done — 4 migration(s) applied."
 npm run db:status      # "[migrate] up to date.", exit 0
 npm run cutover:check -- --region us      # still: ok anon is refused on public.session
 ```
