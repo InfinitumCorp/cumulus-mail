@@ -1,3 +1,4 @@
+import { applyGeoHook, domainOf } from "../geo/hook.ts";
 import { sha256Hex, type TenantBlobs } from "../storage/index.ts";
 import { newId } from "./bytes.ts";
 import { findTenantByAddress } from "./directory.ts";
@@ -67,18 +68,17 @@ async function copyInto(
   if (await alreadyStored(db, destTenant, id)) return;
   const rules = await rulesFor(db, destTenant);
   const settings = await readSettings(db, destTenant);
+  const copied = {
+    ...message,
+    id,
+    folder: "inbox" as const,
+    unread: true,
+    starred: false,
+    delivery: [{ email: message.from.email, status: "inside" as const, detail: "Delivered inside Cumulus." }],
+  };
+  const routed = await applyGeoHook(db, destTenant, copied, { domain: domainOf(message.from.email) });
   const delivered = applySieve(
-    applyRules(
-      {
-        ...message,
-        id,
-        folder: "inbox",
-        unread: true,
-        starred: false,
-        delivery: [{ email: message.from.email, status: "inside", detail: "Delivered inside Cumulus." }],
-      },
-      rules,
-    ),
+    applyRules(routed, rules),
     settings.sieve,
     settings.folders,
   );
