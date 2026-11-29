@@ -1,5 +1,5 @@
 import { assertStillNewest, type SaveTag } from "./save-seq.ts";
-import type { ArchitectTask, Attachment, Contact, MailMessage, MailRule, MessageExtra, Person } from "./model.ts";
+import type { ArchitectTask, Attachment, Contact, GeoAnnotation, MailMessage, MailRule, MessageExtra, Person } from "./model.ts";
 import { assertTenantId } from "../storage/adapter.ts";
 import { syncUidsForMailbox } from "./bridge/uids.ts";
 import { mailDomain } from "./domain.ts";
@@ -38,6 +38,7 @@ type MessageRow = {
   auth_json: string | null;
   snippet_enc: string | null;
   headers_enc: string | null;
+  geo_json: string | null;
   extras_enc: string | null;
 };
 
@@ -65,9 +66,27 @@ function storedText(tenantId: string, value: string | null): string {
   return openText(tenantId, value);
 }
 
+function asGeo(value: unknown): GeoAnnotation | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const row = value as { country?: unknown; categories?: unknown };
+  const country = typeof row.country === "string" && row.country.trim() ? row.country.trim().slice(0, 32) : null;
+  const categories = Array.isArray(row.categories)
+    ? [
+        ...new Set(
+          row.categories
+            .filter((item): item is string => typeof item === "string")
+            .map((item) => item.trim().slice(0, 64))
+            .filter(Boolean),
+        ),
+      ].slice(0, 32)
+    : [];
+  return { country, categories };
+}
+
 export function rowToMessage(row: MessageRow, attachments: Attachment[], tenantId: string): MailMessage {
   const headersRaw = row.headers_enc ? storedText(tenantId, row.headers_enc) : "";
   const headers = headersRaw ? parseJson<Record<string, string>>(headersRaw, {}) : undefined;
+  const geo = row.geo_json ? asGeo(parseJson(openText(tenantId, row.geo_json), null)) : undefined;
   const extraRaw = row.extras_enc ? storedText(tenantId, row.extras_enc) : "";
   const extra = extraRaw ? sanitizeExtra(parseJson<MessageExtra>(extraRaw, {})) : undefined;
   return {
@@ -88,6 +107,7 @@ export function rowToMessage(row: MessageRow, attachments: Attachment[], tenantI
     snoozeUntil: row.snooze_until ?? undefined,
     auth: row.auth_json ? parseJson(openText(tenantId, row.auth_json), undefined) : undefined,
     headers,
+    ...(geo ? { geo } : {}),
     extra,
   };
 }
@@ -129,6 +149,7 @@ export async function storageUsedBytes(db: MailQuery, tenantId: string): Promise
        (select coalesce(sum(
           octet_length(subject) + octet_length(body) + octet_length(to_json) + octet_length(cc_json)
           + coalesce(octet_length(headers_enc), 0) + coalesce(octet_length(extras_enc), 0)
+          + coalesce(octet_length(geo_json), 0)
           + coalesce(octet_length(snippet_enc), 0)
         ), 0) from cumulus_mail.messages where tenant_id = $1) as text`,
     [tenantId],
@@ -149,8 +170,9 @@ export async function readSnapshot(db: MailQuery, tenantId: string): Promise<Mai
     settings_enc: string | null;
     plan_id: string;
     plan_status: string;
+    geo_routing: boolean;
   }>(
-    `select address, display_name, cid, plan, quota_gb, signature, settings_enc, plan_id, plan_status
+    `select address, display_name, cid, plan, quota_gb, signature, settings_enc, plan_id, plan_status, geo_routing
      from cumulus_mail.mailboxes where tenant_id = $1`,
     [tenantId],
   );
@@ -160,7 +182,7 @@ export async function readSnapshot(db: MailQuery, tenantId: string): Promise<Mai
   const messages = await db.query<MessageRow>(
     `select id, thread_id, folder, from_name, from_email, to_json, cc_json, subject, body, sent_at,
             unread, starred, labels_json, snooze_until, delivery_json, raw_key, auth_json,
-            snippet_enc, headers_enc, extras_enc
+            snippet_enc, headers_enc, extras_enc, geo_json
      from cumulus_mail.messages where tenant_id = $1`,
     [tenantId],
   );
@@ -215,6 +237,7 @@ export async function readSnapshot(db: MailQuery, tenantId: string): Promise<Mai
       messageId: task.message_id ?? undefined,
     })),
     signature: openText(tenantId, box.signature),
+    geoRouting: box.geo_routing === true,
     rules: rules
       .filter((rule) => rule.action === "star" || rule.action === "archive" || rule.action === "label")
       .map((rule) => ({
@@ -318,9 +341,9 @@ export async function insertMessage(
     `insert into cumulus_mail.messages (
        tenant_id, id, thread_id, folder, from_name, from_email, to_json, cc_json, subject, body,
        sent_at, unread, starred, labels_json, snooze_until, delivery_json, raw_key, auth_json,
-       snippet_enc, headers_enc, extras_enc, due_at, server_rev
+       snippet_enc, headers_enc, extras_enc, due_at, server_rev, geo_json
      ) values (
-       $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23
+       $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24
      )
      on conflict (tenant_id, id) do update set
        thread_id = excluded.thread_id,
@@ -342,6 +365,7 @@ export async function insertMessage(
        snippet_enc = excluded.snippet_enc,
        headers_enc = excluded.headers_enc,
        extras_enc = excluded.extras_enc,
+       geo_json = excluded.geo_json,
        due_at = excluded.due_at,
        server_rev = greatest(cumulus_mail.messages.server_rev, excluded.server_rev)`,
     [
@@ -368,6 +392,15 @@ export async function insertMessage(
       plain.extra ? sealText(tenantId, plain.extra) : null,
       plain.due,
       Math.max(0, Math.trunc(serverRev)),
+      message.geo
+        ? sealText(
+            tenantId,
+            JSON.stringify({
+              country: message.geo.country,
+              categories: message.geo.categories,
+            }),
+          )
+        : null,
     ],
   );
   await db.query(`delete from cumulus_mail.message_blind where tenant_id = $1 and message_id = $2`, [
@@ -400,7 +433,7 @@ export async function readMessages(db: MailQuery, tenantId: string): Promise<Mai
   const messages = await db.query<MessageRow>(
     `select id, thread_id, folder, from_name, from_email, to_json, cc_json, subject, body, sent_at,
             unread, starred, labels_json, snooze_until, delivery_json, raw_key, auth_json,
-            snippet_enc, headers_enc, extras_enc
+            snippet_enc, headers_enc, extras_enc, geo_json
      from cumulus_mail.messages where tenant_id = $1`,
     [tenantId],
   );
@@ -517,13 +550,14 @@ export async function replaceMailboxContents(
     const displayName = (snapshot.me?.name ?? "").replace(/[\r\n\t"<>]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
     await db.query(
       `update cumulus_mail.mailboxes
-          set signature = $2, settings_enc = $3, display_name = coalesce($4, display_name)
+          set signature = $2, settings_enc = $3, display_name = coalesce($4, display_name), geo_routing = $5
         where tenant_id = $1`,
       [
         tenantId,
         sealText(tenantId, snapshot.signature.slice(0, 4000)),
         sealText(tenantId, JSON.stringify(settings)),
         displayName ? sealText(tenantId, displayName) : null,
+        snapshot.geoRouting === true,
       ],
     );
     // One save's word values (search.ts), for this tenant only; dropped when the save ends.

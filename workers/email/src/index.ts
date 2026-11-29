@@ -42,6 +42,11 @@ export type EmailEnv = WorkerBindings & {
   MAIL_AUTH_DNS?: string;
   /** Fixture resolver for tests. Production leaves this unset. */
   resolver?: DNSResolver;
+  /**
+   * Opt-in geo annotation. Unset leaves mail unchanged.
+   * Accepted values that turn it on: 1, true, on, yes.
+   */
+  INFINITUM_GEO_ENABLED?: string;
   /** Test double for Hyperdrive and S3. Production leaves this unset. */
   ingestHooks?: Partial<IngestHooks>;
   /** Outbound SMTP settings (see docs/deploy/outbound-smtp.md). Unset = outside mail stays held. */
@@ -118,7 +123,7 @@ export async function handleEmail(
       ingest.storageFor,
       inbound,
       env.resolver ?? resolverFromEnv(env),
-      { enforceStorage: storageEnforced(env.MAIL_ENFORCE_STORAGE) },
+      { enforceStorage: storageEnforced(env.MAIL_ENFORCE_STORAGE), geoEnabled: env.INFINITUM_GEO_ENABLED },
     );
     if (stored.rejected === "mailbox_full") {
       message.setReject?.("552 5.2.2 Mailbox full");
