@@ -334,7 +334,7 @@ export function createCrawler({ fetch: fetchImpl, timeoutMs = 7_000, robots = tr
     try {
       const r = await timed(doFetch, `${origin}/robots.txt`, { headers: { "user-agent": userAgent }, redirect: "follow" }, 2_500, signal);
       if (r.ok && /text\/plain/i.test(r.headers.get("content-type") || "text/plain")) rules = parseRobots((await r.text()).slice(0, 200_000));
-    } catch {}
+    } catch { /* robots.txt unreachable: no rules, as if it were absent */ }
     if (robotsCache.size > 500) robotsCache.clear();
     robotsCache.set(origin, rules);
     return rules;
@@ -569,7 +569,7 @@ export function createSearch({ engines = [], chat = null, crawl, fetch: fetchImp
         try {
           const out = checkCitations(await chat(buildPrompt(query, sources, context), { signal }), sources.length);
           if (out.text) ({ text: answer, used } = out);
-        } catch {}
+        } catch { /* model answer failed: return the sources without one */ }
       }
       return {
         query,
