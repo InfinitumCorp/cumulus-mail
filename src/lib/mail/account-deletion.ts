@@ -94,6 +94,7 @@ async function blobKeys(db: MailQuery, tenantId: string): Promise<string[]> {
   const rows = await db.query<{ key: string | null }>(
     `select raw_key as key from cumulus_mail.messages where tenant_id = $1 and raw_key is not null
      union select object_key from cumulus_mail.attachments where tenant_id = $1
+     union select object_key from cumulus_mail.drive_files where tenant_id = $1
      union select blob_id from cumulus_mail.share_grants where tenant_id = $1`,
     [tenantId],
   );

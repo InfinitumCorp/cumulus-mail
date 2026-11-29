@@ -30,6 +30,9 @@ export const ACTION_LIMITS = {
   pgpLookup: [60, 3600],
   /** Small saves sent by a closing tab (src/routes/api/mailbox/delta.ts): at most one per tab close. */
   delta: [120, 3600],
+  /** Cumulus Meet signalling (src/routes/api/rtc.ts): roster polls and WebRTC signals while in a meeting. */
+  meetPoll: [600, 60],
+  meetSignal: [1200, 60],
 } as const satisfies Record<string, readonly [number, number]>;
 
 export type LimitedAction = keyof typeof ACTION_LIMITS;

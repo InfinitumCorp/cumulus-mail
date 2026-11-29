@@ -36,6 +36,9 @@ const TABLES = [
   "wkd_keys",
   "second_factors",
   "save_sequences",
+  "drive_files",
+  "rtc_peers",
+  "rtc_signals",
 ];
 
 test("row level security is enabled on every mail table and no policies are added", async () => {

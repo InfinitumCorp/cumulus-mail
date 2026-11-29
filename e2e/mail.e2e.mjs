@@ -62,7 +62,9 @@ test("a change is saved on the server and survives a reload", async () => {
 
 test("keyboard: j opens, Esc returns focus to the row, ? opens a focus-trapped help sheet", async () => {
   const { page } = await open();
-  await page.locator("body").click({ position: { x: 5, y: 5 } });
+  // Take focus out of anything focusable without clicking a coordinate: a corner click can land on
+  // a sidebar control (which one depends on how far the pane is scrolled) and change the list.
+  await page.evaluate(() => document.activeElement?.blur());
   await page.keyboard.press("j");
   const firstId = await page.locator("[data-row-id]").first().getAttribute("data-row-id");
   await page.locator(`[data-row-id="${firstId}"][aria-current="true"]`).waitFor();
@@ -92,7 +94,9 @@ test("folders: create, move a conversation in, open, rename and delete (mail goe
 
   const row = page.locator("[data-row-id]").first();
   const subject = (await row.innerText()).split("\n").find((line) => line.trim().length > 12)?.trim() ?? "";
-  await page.locator("body").click({ position: { x: 5, y: 5 } });
+  // Blur instead of a corner click: after the folder dialog closes the sidebar is scrolled to the
+  // folders, and the top-left corner sits on a folder button that would switch the list away.
+  await page.evaluate(() => document.activeElement?.blur());
   await page.keyboard.press("j");
   await page.getByLabel("Move to folder").selectOption({ label: "E2E Receipts" });
   await settle(page);

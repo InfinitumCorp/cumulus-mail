@@ -706,3 +706,120 @@ export async function easySwitchForSession(
   if (!secret) throw new Error("MAIL_BLOB_KEY is not set");
   return { configured: true, url: authorizeUrl(provider, mailAppHost(), importState(provider, tenantId, secret)) };
 }
+
+// ---------------------------------------------------------------------------
+// Cumulus Drive (src/lib/suite/drive-store.ts): files this mailbox stores in
+// the shared blob storage. Every call runs through the mailbox session, so a
+// file is only ever read or written by the tenant that owns it.
+// ---------------------------------------------------------------------------
+
+export async function driveListForSession(contextUserId: string, bearerToken?: string) {
+  const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
+  const db = await database();
+  await openMailbox(db, tenantId, profile);
+  const { listDriveFiles } = await import("../suite/drive-store.ts");
+  return listDriveFiles(db, tenantId);
+}
+
+export async function driveUploadForSession(
+  contextUserId: string,
+  upload: { name?: unknown; folder?: unknown; contentType?: unknown; dataBase64?: unknown },
+  bearerToken?: string,
+) {
+  const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
+  const db = await database();
+  await openMailbox(db, tenantId, profile);
+  const { putDriveFile } = await import("../suite/drive-store.ts");
+  return putDriveFile(db, storageFor(tenantId), tenantId, upload ?? {});
+}
+
+export async function driveDownloadForSession(
+  contextUserId: string,
+  fileId: string,
+  bearerToken?: string,
+): Promise<{ name: string; contentType: string; dataBase64: string }> {
+  const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
+  const db = await database();
+  await openMailbox(db, tenantId, profile);
+  const { readDriveFile } = await import("../suite/drive-store.ts");
+  const file = await readDriveFile(db, storageFor(tenantId), tenantId, fileId);
+  return { name: file.name, contentType: file.contentType, dataBase64: bytesToBase64(file.bytes) };
+}
+
+export async function driveUpdateForSession(
+  contextUserId: string,
+  fileId: string,
+  patch: { name?: unknown; folder?: unknown; starred?: unknown; trashed?: unknown },
+  bearerToken?: string,
+) {
+  const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
+  const db = await database();
+  await openMailbox(db, tenantId, profile);
+  const { updateDriveFile } = await import("../suite/drive-store.ts");
+  return updateDriveFile(db, tenantId, fileId, patch ?? {});
+}
+
+export async function driveDeleteForSession(contextUserId: string, fileId: string, bearerToken?: string): Promise<{ ok: true }> {
+  const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
+  const db = await database();
+  await openMailbox(db, tenantId, profile);
+  const { deleteDriveFile } = await import("../suite/drive-store.ts");
+  await deleteDriveFile(db, storageFor(tenantId), tenantId, fileId);
+  return { ok: true };
+}
+
+export async function driveEmptyTrashForSession(contextUserId: string, bearerToken?: string): Promise<{ deleted: number }> {
+  const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
+  const db = await database();
+  await openMailbox(db, tenantId, profile);
+  const { emptyDriveTrash } = await import("../suite/drive-store.ts");
+  return { deleted: await emptyDriveTrash(db, storageFor(tenantId), tenantId) };
+}
+
+// ---------------------------------------------------------------------------
+// Cumulus Meet signalling (src/lib/meet/signaling.ts): the roster and WebRTC
+// signals for a full-mesh meeting. Media never passes through here.
+// ---------------------------------------------------------------------------
+
+export async function meetPollForSession(
+  contextUserId: string,
+  query: { room?: unknown; peer?: unknown; name?: unknown; since?: unknown },
+  bearerToken?: string,
+) {
+  const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
+  takeAction(tenantId, "meetPoll");
+  const db = await database();
+  await openMailbox(db, tenantId, profile);
+  const { cleanPeer, cleanRoom, pollRoom } = await import("../meet/signaling.ts");
+  const room = cleanRoom(query?.room);
+  const peer = cleanPeer(query?.peer);
+  if (!room || !peer) throw new Error("Bad meeting request");
+  const since = Number(query?.since);
+  return pollRoom(db, tenantId, room, peer, String(query?.name ?? ""), Number.isFinite(since) ? since : 0);
+}
+
+export async function meetSignalForSession(contextUserId: string, body: unknown, bearerToken?: string): Promise<{ ok: true }> {
+  const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
+  takeAction(tenantId, "meetSignal");
+  const db = await database();
+  await openMailbox(db, tenantId, profile);
+  const { cleanSignal, postSignal } = await import("../meet/signaling.ts");
+  const signal = cleanSignal(body);
+  if (!signal) throw new Error("Bad signal");
+  await postSignal(db, signal);
+  return { ok: true };
+}
+
+export async function meetLeaveForSession(
+  contextUserId: string,
+  body: { room?: unknown; peer?: unknown },
+  bearerToken?: string,
+): Promise<{ ok: true }> {
+  await sessionMailbox(contextUserId, bearerToken);
+  const db = await database();
+  const { cleanPeer, cleanRoom, leaveRoom } = await import("../meet/signaling.ts");
+  const room = cleanRoom(body?.room);
+  const peer = cleanPeer(body?.peer);
+  if (room && peer) await leaveRoom(db, room, peer);
+  return { ok: true };
+}

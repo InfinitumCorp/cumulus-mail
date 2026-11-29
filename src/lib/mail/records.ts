@@ -146,7 +146,8 @@ export async function storageUsedBytes(db: MailQuery, tenantId: string): Promise
   assertTenantId(tenantId);
   const rows = await db.query<{ files: string | number | null; text: string | number | null }>(
     `select
-       (select coalesce(sum(size), 0) from cumulus_mail.attachments where tenant_id = $1) as files,
+       ((select coalesce(sum(size), 0) from cumulus_mail.attachments where tenant_id = $1)
+        + (select coalesce(sum(size), 0) from cumulus_mail.drive_files where tenant_id = $1)) as files,
        (select coalesce(sum(
           octet_length(subject) + octet_length(body) + octet_length(to_json) + octet_length(cc_json)
           + coalesce(octet_length(headers_enc), 0) + coalesce(octet_length(extras_enc), 0)

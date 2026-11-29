@@ -9,14 +9,17 @@ import {
   FileText,
   Folder,
   FolderPlus,
+  HardDrive,
   Inbox,
   Pencil,
   ListTodo,
   Send,
   ShieldAlert,
   Star,
+  Table2,
   Trash2,
   Users,
+  Video,
   X,
 } from "lucide-react";
 import { ME, BOXES, type BoxId, type CustomFolder, type CustomFolderId, type SystemFolderId, type ViewId } from "@/lib/mail/model";
@@ -129,7 +132,21 @@ export function Sidebar({
     { id: "calendar", label: "Calendar" },
     { id: "contacts", label: "Contacts" },
     { id: "tasks", label: "Architect", count: openTasks },
+    { id: "drive", label: "Drive" },
+    { id: "docs", label: "Docs" },
+    { id: "sheets", label: "Sheets" },
+    { id: "meet", label: "Meet" },
   ];
+  const VIEW_ICONS: Record<ViewId, typeof Inbox> = {
+    mail: Inbox,
+    calendar: CalendarDays,
+    contacts: Users,
+    tasks: ListTodo,
+    drive: HardDrive,
+    docs: FileText,
+    sheets: Table2,
+    meet: Video,
+  };
 
   return (
     <aside className="nav-pane" data-open={open ? "true" : "false"} aria-label="Mailbox">
@@ -141,7 +158,7 @@ export function Sidebar({
       </div>
       <nav className="flex flex-col border-b border-line" aria-label="Cumulus">
         {views.map((item) => {
-          const Icon = item.id === "calendar" ? CalendarDays : item.id === "contacts" ? Users : item.id === "tasks" ? ListTodo : Inbox;
+          const Icon = VIEW_ICONS[item.id];
           const selected = view === item.id;
           return (
             <button
@@ -242,7 +259,15 @@ export function Sidebar({
             ? "Holds that belong to this CID. Spectre can read titles only while you allow it."
             : view === "contacts"
               ? "People already in this mailbox. External addresses leave the encrypted channel."
-              : "Architect keeps the task. It does not send the mail."}
+              : view === "tasks"
+                ? "Architect keeps the task. It does not send the mail."
+                : view === "drive"
+                  ? "Files stored with this mailbox, sealed like attachments and counted in the same quota."
+                  : view === "docs"
+                    ? "Documents sealed with this mailbox. The server stores them and cannot read them."
+                    : view === "sheets"
+                      ? "Spreadsheets sealed with this mailbox. Formulas run on this device only."
+                      : "Meetings run device to device. The server matches the devices and never sees the call."}
         </p>
       )}
       <div className="mt-auto px-4 pb-4">

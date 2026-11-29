@@ -160,7 +160,7 @@ export type CalEvent = {
   rsvp?: "accepted" | "tentative" | "declined";
 };
 
-export type ViewId = "mail" | "calendar" | "contacts" | "tasks";
+export type ViewId = "mail" | "calendar" | "contacts" | "tasks" | "drive" | "docs" | "sheets" | "meet";
 
 const alex: Person = { name: ME.name, email: ME.email };
 

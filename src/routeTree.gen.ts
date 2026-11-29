@@ -15,6 +15,7 @@ import { Route as LogoutRouteImport } from './routes/logout'
 import { Route as ApiCidEventsRouteImport } from './routes/api/cid-events'
 import { Route as ApiCspReportRouteImport } from './routes/api/csp-report'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
+import { Route as ApiRtcRouteImport } from './routes/api/rtc'
 import { Route as LegalDocRouteImport } from './routes/legal/$doc'
 import { Route as PTokenRouteImport } from './routes/p.$token'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
@@ -56,6 +57,11 @@ const ApiCspReportRoute = ApiCspReportRouteImport.update({
 const ApiHealthRoute = ApiHealthRouteImport.update({
   id: '/api/health',
   path: '/api/health',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiRtcRoute = ApiRtcRouteImport.update({
+  id: '/api/rtc',
+  path: '/api/rtc',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LegalDocRoute = LegalDocRouteImport.update({
@@ -126,6 +132,7 @@ export interface FileRoutesByFullPath {
   '/api/cid-events': typeof ApiCidEventsRoute
   '/api/csp-report': typeof ApiCspReportRoute
   '/api/health': typeof ApiHealthRoute
+  '/api/rtc': typeof ApiRtcRoute
   '/legal/$doc': typeof LegalDocRoute
   '/p/$token': typeof PTokenRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -146,6 +153,7 @@ export interface FileRoutesByTo {
   '/api/cid-events': typeof ApiCidEventsRoute
   '/api/csp-report': typeof ApiCspReportRoute
   '/api/health': typeof ApiHealthRoute
+  '/api/rtc': typeof ApiRtcRoute
   '/legal/$doc': typeof LegalDocRoute
   '/p/$token': typeof PTokenRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -167,6 +175,7 @@ export interface FileRoutesById {
   '/api/cid-events': typeof ApiCidEventsRoute
   '/api/csp-report': typeof ApiCspReportRoute
   '/api/health': typeof ApiHealthRoute
+  '/api/rtc': typeof ApiRtcRoute
   '/legal/$doc': typeof LegalDocRoute
   '/p/$token': typeof PTokenRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -189,6 +198,7 @@ export interface FileRouteTypes {
     | '/api/cid-events'
     | '/api/csp-report'
     | '/api/health'
+    | '/api/rtc'
     | '/legal/$doc'
     | '/p/$token'
     | '/api/auth/$'
@@ -209,6 +219,7 @@ export interface FileRouteTypes {
     | '/api/cid-events'
     | '/api/csp-report'
     | '/api/health'
+    | '/api/rtc'
     | '/legal/$doc'
     | '/p/$token'
     | '/api/auth/$'
@@ -229,6 +240,7 @@ export interface FileRouteTypes {
     | '/api/cid-events'
     | '/api/csp-report'
     | '/api/health'
+    | '/api/rtc'
     | '/legal/$doc'
     | '/p/$token'
     | '/api/auth/$'
@@ -250,6 +262,7 @@ export interface RootRouteChildren {
   ApiCidEventsRoute: typeof ApiCidEventsRoute
   ApiCspReportRoute: typeof ApiCspReportRoute
   ApiHealthRoute: typeof ApiHealthRoute
+  ApiRtcRoute: typeof ApiRtcRoute
   LegalDocRoute: typeof LegalDocRoute
   PTokenRoute: typeof PTokenRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
@@ -306,6 +319,13 @@ declare module '@tanstack/react-router' {
       path: '/api/health'
       fullPath: '/api/health'
       preLoaderRoute: typeof ApiHealthRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/rtc': {
+      id: '/api/rtc'
+      path: '/api/rtc'
+      fullPath: '/api/rtc'
+      preLoaderRoute: typeof ApiRtcRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/legal/$doc': {
@@ -402,6 +422,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiCidEventsRoute: ApiCidEventsRoute,
   ApiCspReportRoute: ApiCspReportRoute,
   ApiHealthRoute: ApiHealthRoute,
+  ApiRtcRoute: ApiRtcRoute,
   LegalDocRoute: LegalDocRoute,
   PTokenRoute: PTokenRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,

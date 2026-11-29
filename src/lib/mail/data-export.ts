@@ -5,7 +5,8 @@
  *   - `messages.mbox` — every message, in mboxrd (RFC 4155). Mail that arrived from outside is the
  *     original RFC 822 bytes as stored; mail written in the app is rebuilt, with its attachments as
  *     MIME parts. Streamed one message at a time, so the response is never one huge string.
- *   - `data.json` — account, contacts, calendar, folders, aliases, rules, tasks, settings, signature.
+ *   - `data.json` — account, contacts, calendar, folders, aliases, rules, tasks, settings, signature,
+ *     and the Drive list (metadata; a Drive file's bytes stay downloadable one at a time from the view).
  *
  * Each file can be downloaded once a day per mailbox. The limit is claimed atomically in the database
  * when the download starts, so a replayed link or two tabs cannot get around it.
@@ -17,6 +18,7 @@ import type { MailMessage } from "./model.ts";
 import type { MailQuery } from "./query.ts";
 import { loadAttachmentMap, previousRawKeys, readSnapshot, type StoredAttachment } from "./records.ts";
 import type { MailboxSnapshot } from "./snapshot.ts";
+import type { DriveFile } from "../suite/drive.ts";
 
 export type ExportPart = "mbox" | "json";
 export const EXPORT_PARTS: readonly ExportPart[] = ["mbox", "json"];
@@ -99,7 +101,7 @@ export function verifyExportToken(
 
 /* ---------------- data.json ---------------- */
 
-export function dataJson(snapshot: MailboxSnapshot, exportedAt = new Date()): Record<string, unknown> {
+export function dataJson(snapshot: MailboxSnapshot, exportedAt = new Date(), driveFiles: DriveFile[] = []): Record<string, unknown> {
   const settings = snapshot.settings;
   return {
     format: "cumulus-mail/data-export",
@@ -115,6 +117,9 @@ export function dataJson(snapshot: MailboxSnapshot, exportedAt = new Date()): Re
     tasks: snapshot.tasks,
     signature: snapshot.signature,
     settings: settings ?? null,
+    // The Drive list (metadata; the bytes stay downloadable one file at a time from the Drive view),
+    // and with the settings the documents and spreadsheets sealed inside them.
+    drive: { count: driveFiles.length, files: driveFiles },
     messages: { count: snapshot.messages.length, file: "messages.mbox" },
   };
 }
@@ -233,5 +238,7 @@ export async function mboxStream(db: MailQuery, storage: TenantBlobs, tenantId: 
 
 export async function dataJsonText(db: MailQuery, tenantId: string, now = new Date()): Promise<string> {
   assertTenantId(tenantId);
-  return `${JSON.stringify(dataJson(await readSnapshot(db, tenantId), now), null, 2)}\n`;
+  const { listDriveFiles } = await import("../suite/drive-store.ts");
+  const [snapshot, driveFiles] = await Promise.all([readSnapshot(db, tenantId), listDriveFiles(db, tenantId)]);
+  return `${JSON.stringify(dataJson(snapshot, now, driveFiles), null, 2)}\n`;
 }

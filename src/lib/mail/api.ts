@@ -388,3 +388,97 @@ export const searchMail = createServerFn({ method: "POST" })
     const { searchMailForSession } = await import("./mailbox.server");
     return searchMailForSession(context.userId, data, context.bearerToken);
   });
+
+// ---------------------------------------------------------------------------
+// Cumulus Drive: this mailbox's files in the shared blob storage.
+// ---------------------------------------------------------------------------
+
+/** The Drive list: every file, including trashed ones (the view filters). */
+export const driveList = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }) => {
+    const { driveListForSession } = await import("./mailbox.server");
+    return driveListForSession(context.userId, context.bearerToken);
+  });
+
+/** Upload one file: the bytes ride along as base64, like a composed attachment. */
+export const driveUpload = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    rejectCallerTenant(input);
+    const value = (input ?? {}) as { name?: unknown; folder?: unknown; contentType?: unknown; dataBase64?: unknown };
+    if (typeof value.dataBase64 !== "string" || !value.dataBase64) throw new Error("Missing file");
+    if (value.dataBase64.length > 34 * 1024 * 1024) throw new Error("File is too large");
+    return {
+      name: typeof value.name === "string" ? value.name : "",
+      folder: typeof value.folder === "string" ? value.folder : "",
+      contentType: typeof value.contentType === "string" ? value.contentType : "",
+      dataBase64: value.dataBase64,
+    };
+  })
+  .handler(async ({ context, data }) => {
+    const { driveUploadForSession } = await import("./mailbox.server");
+    return driveUploadForSession(context.userId, data, context.bearerToken);
+  });
+
+/** One file's bytes, for download or preview. */
+export const driveDownload = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    rejectCallerTenant(input);
+    const value = input as { fileId?: unknown };
+    if (typeof value?.fileId !== "string") throw new Error("Missing file");
+    return { fileId: value.fileId };
+  })
+  .handler(async ({ context, data }) => {
+    const { driveDownloadForSession } = await import("./mailbox.server");
+    return driveDownloadForSession(context.userId, data.fileId, context.bearerToken);
+  });
+
+/** Rename, move, star or trash one file. */
+export const driveUpdate = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    rejectCallerTenant(input);
+    const value = (input ?? {}) as { fileId?: unknown; name?: unknown; folder?: unknown; starred?: unknown; trashed?: unknown };
+    if (typeof value.fileId !== "string") throw new Error("Missing file");
+    return {
+      fileId: value.fileId,
+      ...(typeof value.name === "string" ? { name: value.name } : {}),
+      ...(typeof value.folder === "string" ? { folder: value.folder } : {}),
+      ...(typeof value.starred === "boolean" ? { starred: value.starred } : {}),
+      ...(typeof value.trashed === "boolean" ? { trashed: value.trashed } : {}),
+    };
+  })
+  .handler(async ({ context, data }) => {
+    const { driveUpdateForSession } = await import("./mailbox.server");
+    const { fileId, ...patch } = data;
+    return driveUpdateForSession(context.userId, fileId, patch, context.bearerToken);
+  });
+
+/** Delete a file for good (from the trash view). */
+export const driveDelete = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    rejectCallerTenant(input);
+    const value = input as { fileId?: unknown };
+    if (typeof value?.fileId !== "string") throw new Error("Missing file");
+    return { fileId: value.fileId };
+  })
+  .handler(async ({ context, data }) => {
+    const { driveDeleteForSession } = await import("./mailbox.server");
+    return driveDeleteForSession(context.userId, data.fileId, context.bearerToken);
+  });
+
+/** Empty the trash: delete every trashed file and its bytes. */
+export const driveEmptyTrash = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }) => {
+    const { driveEmptyTrashForSession } = await import("./mailbox.server");
+    return driveEmptyTrashForSession(context.userId, context.bearerToken);
+  });
+
+// Cumulus Meet signalling has no server functions: the meeting room polls the
+// plain route src/routes/api/rtc.ts, because the requests must stay ordinary
+// fetches on a strict poll cadence (src/lib/multiplayer/p2p.ts). The session
+// wrappers it uses live in mailbox.server.ts (meetPollForSession and friends).
