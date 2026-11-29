@@ -1,13 +1,23 @@
 import { sha256Hex, type TenantBlobs } from "../storage/index.ts";
 import { authenticateInbound, emptyResolver, type DNSResolver } from "./authenticate.ts";
+import { metric } from "../observability/metrics.ts";
+import { inboundVerdict, type ResolveA } from "./spam.ts";
 import type { TenantStorage } from "./delivery.ts";
 import { findTenantByAddress } from "./directory.ts";
 import { createBounceHandler } from "./dsn.ts";
 import { applyRules } from "./logic.ts";
+import { noteNewMessage } from "./bridge/uids.ts";
 import { parseMime } from "./mime.ts";
+import { fileName } from "./snapshot.ts";
+import { sanitizeContentType } from "../storage/adapter.ts";
 import type { MailMessage, MailRule } from "./model.ts";
 import type { MailQuery } from "./query.ts";
-import { insertAttachment, insertMessage } from "./records.ts";
+import { limitsFor } from "./plans.ts";
+import { insertAttachment, insertMessage, readSettings, storageUsedBytes } from "./records.ts";
+import { encryptFor } from "./openpgp.ts";
+import { sealHybridText } from "./pqc.ts";
+import { attachmentForSealed, headersForSealed } from "./zero-access.ts";
+import { feedsEnabled, loadFeeds } from "./spam-feed.ts";
 
 export type InboundEmail = {
   from: string;
@@ -24,10 +34,14 @@ export async function ingestInboundEmail(
   storageFor: TenantStorage,
   message: InboundEmail,
   resolver: DNSResolver = emptyResolver,
-): Promise<{ stored: string[] }> {
+  options: { enforceStorage?: boolean; spam?: { env?: Record<string, string | undefined>; resolve?: ResolveA } } = {},
+): Promise<{ stored: string[]; rejected?: "mailbox_full" }> {
   const recipient = message.to.trim().toLowerCase();
   const tenantId = await findTenantByAddress(db, recipient);
-  if (!tenantId) return { stored: [] };
+  if (!tenantId) {
+    metric("mail.inbound.result", { outcome: "no_mailbox" });
+    return { stored: [] };
+  }
 
   const digest = await sha256Hex(message.raw);
   const id = `in-${digest.slice(0, 32)}`;
@@ -35,12 +49,29 @@ export async function ingestInboundEmail(
     `select id from cumulus_mail.messages where tenant_id = $1 and id = $2 limit 1`,
     [tenantId, id],
   );
-  if (existing.length > 0) return { stored: [id] };
+  if (existing.length > 0) {
+    metric("mail.inbound.result", { outcome: "duplicate" });
+    return { stored: [id] };
+  }
+
+  // Storage enforcement (docs/plans.md step 7) is off unless the operator turns it on. When on, a
+  // message that would take the mailbox over its plan's quota is refused before anything is stored,
+  // so the sender gets a "mailbox full" bounce instead of the mail being lost silently.
+  if (options.enforceStorage && (await overQuotaWith(db, tenantId, message.raw.byteLength))) {
+    metric("mail.inbound.result", { outcome: "rejected", reason: "mailbox_full" });
+    return { stored: [], rejected: "mailbox_full" };
+  }
 
   const parsed = parseMime(message.raw);
   const storage: TenantBlobs = storageFor(tenantId);
-  const rawSaved = await storage.put(message.raw);
-  const rawKey = rawSaved.blobId;
+  const mailboxSettings = await readSettings(db, tenantId);
+  const hybrid = mailboxSettings.mailboxKey?.hybrid;
+  const mailboxKey = mailboxSettings.mailboxKey?.publicKey;
+  // A mailbox with a key is zero-access: the original MIME (which holds the subject, body and every
+  // file in the clear) is not kept beside the sealed copy. Its only reader is the "original .eml" in a
+  // data export, which such a mailbox goes without.
+  const sealing = Boolean(hybrid || mailboxKey);
+  const rawKey = sealing ? null : (await storage.put(message.raw)).blobId;
 
   const headerType = `${parsed.headers["content-type"] ?? ""} ${parsed.contentType}`;
   if (/multipart\/report|message\/delivery-status/i.test(headerType)) {
@@ -48,14 +79,17 @@ export async function ingestInboundEmail(
   }
 
   const attachments = [];
+  let plainFiles = 0;
   for (const [index, file] of parsed.attachments.entries()) {
     const attachmentId = `a-${id}-${index}`;
-    const saved = await storage.put(file.bytes);
+    const { bytes, contentType, sealed } = await attachmentForSealed(file.bytes, sanitizeContentType(file.contentType), hybrid);
+    if (!sealed) plainFiles += 1;
+    const saved = await storage.put(bytes);
     attachments.push({
       id: attachmentId,
-      name: file.name,
-      size: file.bytes.byteLength,
-      contentType: file.contentType || "application/octet-stream",
+      name: fileName(file.name),
+      size: bytes.byteLength,
+      contentType,
       sha256: saved.sha256,
       objectKey: saved.blobId,
     });
@@ -69,10 +103,14 @@ export async function ingestInboundEmail(
     { sender: message.from, ip: "192.0.2.10", helo: "inbound.example.test" },
     resolver,
   );
+  metric("mail.inbound.auth", { spf: auth.spf, dkim: auth.dkim, dmarc: auth.dmarc, disposition: auth.disposition });
+  // Lists, shared reputation, RBL (off unless configured) and the sender's own DMARC policy.
+  const feedDomains = feedsEnabled() ? await loadFeeds() : undefined;
+  const verdict = await inboundVerdict(db, tenantId, from.email, auth, { ...options.spam, feedDomains });
   const draft: MailMessage = {
     id,
     threadId: id,
-    folder: auth.disposition === "quarantine" ? "quarantine" : "inbox",
+    folder: verdict.folder,
     from,
     to: parsed.to.length ? parsed.to : [{ name: recipient.split("@")[0] || recipient, email: recipient }],
     cc: parsed.cc,
@@ -86,6 +124,25 @@ export async function ingestInboundEmail(
     auth,
     headers: parsed.headers,
   };
+  if (sealing && !draft.body.includes("-----BEGIN PGP MESSAGE-----") && !draft.body.startsWith("cmh1.")) {
+    try {
+      if (hybrid) {
+        draft.subject = await sealHybridText(draft.subject, hybrid);
+        draft.body = await sealHybridText(draft.body, hybrid);
+      } else if (mailboxKey) {
+        draft.body = await encryptFor(draft.body, [mailboxKey]);
+      }
+      draft.headers = headersForSealed(draft.headers);
+      // Zero-access only when nothing readable is left: with an OpenPGP-only key the subject and any
+      // files stay as they arrived (the reader cannot open sealed files without a hybrid key).
+      const whole = Boolean(hybrid) && plainFiles === 0;
+      draft.extra = { ...draft.extra, pgp: true, ...(whole ? { zeroAccess: true } : {}) };
+    } catch (error) {
+      // A key that cannot encrypt must not drop the message: it is stored as it arrived. Said out loud,
+      // so an operator sees a mailbox whose key does not work (docs/ops/alerts.md).
+      metric("mail.inbound.seal_failed", { kind: hybrid ? "hybrid" : "openpgp", error: error instanceof Error ? error.name : "Error" });
+    }
+  }
   const ruleRows = await db.query<{ id: string; from_match: string; action: string; label: string | null }>(
     `select id, from_match, action, label from cumulus_mail.rules where tenant_id = $1`,
     [tenantId],
@@ -98,7 +155,29 @@ export async function ingestInboundEmail(
       action: row.action as MailRule["action"],
       label: row.label ?? undefined,
     }));
-  await insertMessage(db, tenantId, applyRules(draft, rules), rawKey);
+  const filed = applyRules(draft, rules);
+  await insertMessage(db, tenantId, filed, rawKey);
   for (const file of attachments) await insertAttachment(db, tenantId, id, file);
+  metric("mail.inbound.result", { outcome: "stored", folder: filed.folder === "quarantine" ? "quarantine" : "mailbox" });
+  // New mail gets its IMAP UID now, so a bridge sees it (and an IDLE wakes) without waiting for the
+  // next snapshot write. A no-op unless MAIL_BRIDGE=on.
+  await noteNewMessage(db, tenantId, filed.folder, id);
   return { stored: [id] };
+}
+
+/** True when storing `incoming` more bytes would take the mailbox over its plan's storage quota. */
+export async function overQuotaWith(db: MailQuery, tenantId: string, incoming: number): Promise<boolean> {
+  const rows = await db.query<{ plan_id: string; plan_status: string }>(
+    `select plan_id, plan_status from cumulus_mail.mailboxes where tenant_id = $1`,
+    [tenantId],
+  );
+  const row = rows[0];
+  if (!row) return false;
+  const quotaBytes = limitsFor(row.plan_id, row.plan_status).quotaGb * 1e9;
+  return (await storageUsedBytes(db, tenantId)) + incoming > quotaBytes;
+}
+
+/** `MAIL_ENFORCE_STORAGE=1` (or `true`) turns storage enforcement on. Anything else leaves it off. */
+export function storageEnforced(value: string | undefined): boolean {
+  return value === "1" || value?.toLowerCase() === "true";
 }
