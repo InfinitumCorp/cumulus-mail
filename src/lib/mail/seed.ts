@@ -1,9 +1,11 @@
+import { defaultSettings } from "./settings.ts";
+import { limitsFor, newMailboxPlan, planLabel } from "./plans.ts";
 import { assertTenantId } from "../storage/adapter.ts";
 import { mailboxAddress } from "./domain.ts";
 import { addressBlind, publishAddress } from "./directory.ts";
 import { sealText } from "./field-crypto.ts";
 import { validEmail } from "./logic.ts";
-import { SEED_CONTACTS, SEED_MESSAGES, SEED_TASKS } from "./model.ts";
+import { EVENTS, SEED_CONTACTS, SEED_MESSAGES, SEED_TASKS } from "./model.ts";
 import type { MailQuery } from "./query.ts";
 import { insertMessage } from "./records.ts";
 
@@ -78,6 +80,12 @@ export async function seedPreviewContents(db: MailQuery, tenantId: string): Prom
     tenantId,
     sealText(tenantId, "Alex Reid\nalex@cumuluscloud.app"),
   ]);
+  // The sample calendar belongs to the preview mailbox like the sample mail does. (It used to be added
+  // by the client to every mailbox's calendar, so real users saw demo meetings.)
+  await db.query(`update cumulus_mail.mailboxes set settings_enc = $2 where tenant_id = $1 and settings_enc is null`, [
+    tenantId,
+    sealText(tenantId, JSON.stringify({ ...defaultSettings(), events: EVENTS })),
+  ]);
 }
 
 export async function provisionMailbox(
@@ -88,10 +96,11 @@ export async function provisionMailbox(
   assertTenantId(tenantId);
   const email = profile.email.trim().toLowerCase();
   if (!validEmail(email)) throw new Error("Mailbox address is invalid");
+  const startPlan = newMailboxPlan();
   await db.query(
     `insert into cumulus_mail.mailboxes (
-       tenant_id, address, address_bidx, display_name, cid, plan, quota_gb, signature, seeded
-     ) values ($1,$2,$3,$4,$5,$6,$7,$8,false)
+       tenant_id, address, address_bidx, display_name, cid, plan, quota_gb, signature, seeded, plan_id
+     ) values ($1,$2,$3,$4,$5,$6,$7,$8,false,$9)
      on conflict (tenant_id) do nothing`,
     [
       tenantId,
@@ -99,9 +108,10 @@ export async function provisionMailbox(
       addressBlind(tenantId, email),
       sealText(tenantId, profile.name.slice(0, 200)),
       profile.cid.slice(0, 200),
-      profile.plan.slice(0, 40),
-      profile.quotaGb,
+      planLabel(startPlan),
+      limitsFor(startPlan).quotaGb,
       sealText(tenantId, `${profile.name}\n${email}`),
+      startPlan,
     ],
   );
   await publishAddress(db, tenantId, email);
@@ -111,5 +121,13 @@ export async function provisionMailbox(
     [tenantId],
   );
   if (claimed.length === 0) return;
-  if (email === previewAddress()) await seedPreviewContents(db, tenantId);
+  if (email === previewAddress()) {
+    await seedPreviewContents(db, tenantId);
+    return;
+  }
+  // A real new mailbox: show "Finish setting up" (display name, signature, contacts) once.
+  await db.query(`update cumulus_mail.mailboxes set settings_enc = $2 where tenant_id = $1 and settings_enc is null`, [
+    tenantId,
+    sealText(tenantId, JSON.stringify({ ...defaultSettings(), setupPending: true })),
+  ]);
 }

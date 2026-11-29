@@ -7,6 +7,7 @@ import {
   type MailRule,
   type Person,
 } from "./model.ts";
+import { isCustomFolderId } from "./folders.ts";
 
 export function isCumulus(email: string, domain = mailDomain()): boolean {
   return email.toLowerCase().endsWith(`@${domain}`);
@@ -66,7 +67,9 @@ export function withSignature(body: string, signature: string): string {
 export function archiveThreads(messages: MailMessage[], threadIds: string[]): MailMessage[] {
   const ids = new Set(threadIds);
   return messages.map((message) =>
-    ids.has(message.threadId) && message.folder === "inbox" ? { ...message, folder: "archive", unread: false } : message,
+    ids.has(message.threadId) && (message.folder === "inbox" || isCustomFolderId(message.folder))
+      ? { ...message, folder: "archive", unread: false }
+      : message,
   );
 }
 
@@ -100,9 +103,14 @@ export function tomorrowMorning(now = new Date()): string {
   return until.toISOString();
 }
 
-export function formatWhen(iso: string): string {
+/**
+ * Dates are written in English ("Tue 03 Nov, 16:48"; the interface translator turns them into Russian)
+ * in `timeZone`: UTC on the server and in the first render, so the hydrated page matches; the viewer's
+ * own zone after that (src/lib/viewer-time-zone.ts).
+ */
+export function formatWhen(iso: string, timeZone = "UTC"): string {
   return new Intl.DateTimeFormat("en-GB", {
-    timeZone: "UTC",
+    timeZone,
     weekday: "short",
     day: "2-digit",
     month: "short",
@@ -112,12 +120,40 @@ export function formatWhen(iso: string): string {
   }).format(new Date(iso));
 }
 
-export function formatShort(iso: string): string {
+export function formatShort(iso: string, timeZone = "UTC"): string {
   return new Intl.DateTimeFormat("en-GB", {
-    timeZone: "UTC",
+    timeZone,
     day: "2-digit",
     month: "short",
   }).format(new Date(iso));
+}
+
+/** The zone after a time: "UTC", or the offset at that moment ("GMT+3", "GMT-5"), which needs no translation. */
+export function zoneLabel(iso: string, timeZone = "UTC"): string {
+  if (timeZone === "UTC") return "UTC";
+  const part = new Intl.DateTimeFormat("en-GB", { timeZone, timeZoneName: "shortOffset" })
+    .formatToParts(new Date(iso))
+    .find((p) => p.type === "timeZoneName")?.value;
+  return !part || /^GMT([+-]0)?$/.test(part) ? "UTC" : part;
+}
+
+/**
+ * A calendar label that starts with its own start time in UTC ("2026-11-26 17:00 UTC · Every week"),
+ * with that time in `timeZone` instead ("2026-11-26 20:00 GMT+3 · Every week"). Labels written any other
+ * way (an invite's own text) are left as they are.
+ */
+export function localWhenLabel(label: string, sortIso: string, timeZone = "UTC"): string {
+  const ms = Date.parse(sortIso);
+  if (timeZone === "UTC" || !Number.isFinite(ms)) return label;
+  const iso = new Date(ms).toISOString();
+  const utcPrefix = `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+  if (!label.startsWith(utcPrefix)) return label;
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-GB", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+      .formatToParts(new Date(ms))
+      .map((p) => [p.type, p.value]),
+  );
+  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute} ${zoneLabel(iso, timeZone)}${label.slice(utcPrefix.length)}`;
 }
 
 export function initials(name: string): string {
@@ -126,17 +162,20 @@ export function initials(name: string): string {
   return letters.toUpperCase() || "•";
 }
 
-export function planDelivery(people: Person[]): DeliveryHop[] {
+export function planDelivery(people: Person[], options?: { password?: boolean }): DeliveryHop[] {
   const seen = new Set<string>();
   const hops: DeliveryHop[] = [];
   for (const person of people) {
     const email = person.email.toLowerCase();
     if (seen.has(email)) continue;
     seen.add(email);
+    const outside = options?.password
+      ? "Password-protected. External delivery stays in the outbox until a mail transport is configured."
+      : "Held in the outbox. This preview does not send outside Cumulus.";
     hops.push(
       isCumulus(email)
         ? { email, status: "inside", detail: "Delivered inside Cumulus. End-to-end." }
-        : { email, status: "outbound", detail: "Held in the outbox. This preview does not send outside Cumulus." },
+        : { email, status: "outbound", detail: outside },
     );
   }
   return hops;
@@ -148,9 +187,28 @@ export function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-/** The one-line preview the message list renders. */
+/** The one-line preview the message list renders. Armored mail does not leak the body into the preview. */
 export function messageSnippet(body: string): string {
+  if (body.startsWith("cmh1.") || body.includes("-----BEGIN PGP MESSAGE-----")) return "Encrypted message";
   return body.replace(/\s+/g, " ").trim();
+}
+
+/** Snooze targets, all at 08:00 UTC. `weekend` is the next Saturday, including today before 08:00. */
+export function snoozeChoice(choice: "tomorrow" | "weekend" | "next-week", now = new Date()): string {
+  if (choice === "tomorrow") return tomorrowMorning(now);
+  if (choice === "next-week") {
+    const until = new Date(now);
+    until.setUTCDate(until.getUTCDate() + 7);
+    until.setUTCHours(8, 0, 0, 0);
+    return until.toISOString();
+  }
+  const day = now.getUTCDay();
+  let add = (6 - day + 7) % 7;
+  const todayAtEight = Date.parse(`${now.toISOString().slice(0, 10)}T08:00:00.000Z`);
+  if (add === 0 && now.getTime() >= todayAtEight) add = 7;
+  const until = new Date(Date.parse(`${now.toISOString().slice(0, 10)}T00:00:00.000Z`) + add * 86_400_000);
+  until.setUTCHours(8, 0, 0, 0);
+  return until.toISOString();
 }
 
 function haystack(message: MailMessage): string {
@@ -186,6 +244,15 @@ function tokenMatches(message: MailMessage, token: string): boolean {
   if (token === "is:unread") return message.unread;
   if (token === "is:starred") return message.starred;
   if (token === "has:file") return Boolean(message.attachments?.length);
+  if (token === "is:encrypted") return Boolean(message.extra?.protection || message.extra?.pgp);
+  if (token.startsWith("label:")) {
+    const needle = token.slice(6);
+    return !needle || message.labels.some((label) => label.toLowerCase().includes(needle));
+  }
+  if (token.startsWith("in:")) {
+    const needle = token.slice(3);
+    return !needle || message.folder === needle;
+  }
   return haystack(message).includes(token);
 }
 
@@ -201,8 +268,11 @@ export function listThreads(
   box: BoxId,
   query: string,
   unreadOnly: boolean,
+  // One clock for the whole list: `inBox` is called many times here, and reading Date.now() in each
+  // call lets a snooze that expires mid-list put a message in two boxes at once (or neither).
+  now = Date.now(),
 ): MailMessage[] {
-  const inView = messages.filter((m) => inBox(m, box));
+  const inView = messages.filter((m) => inBox(m, box, now));
   const latest = new Map<string, MailMessage>();
   for (const message of inView) {
     const prev = latest.get(message.threadId);
@@ -212,7 +282,7 @@ export function listThreads(
   if (query.trim()) rows = rows.filter((row) => threadMatches(messages, row, query));
   if (unreadOnly) {
     rows = rows.filter((row) =>
-      messages.some((m) => m.threadId === row.threadId && m.unread && inBox(m, box)),
+      messages.some((m) => m.threadId === row.threadId && m.unread && inBox(m, box, now)),
     );
   }
   rows.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
@@ -237,22 +307,58 @@ export function draftCount(messages: MailMessage[]): number {
 }
 
 export function rowTitle(message: MailMessage, meEmail: string = ME.email): string {
-  if (message.from.email.toLowerCase() === meEmail.toLowerCase()) {
-    const to = message.to[0]?.name || message.to[0]?.email || "someone";
-    return `To ${to}`;
-  }
-  return message.from.name;
+  const parts = rowTitleParts(message, meEmail);
+  return parts.to ? `To ${parts.name}` : parts.name;
 }
 
-export function quota(messages: MailMessage[], quotaGb: number = ME.quotaGb): { label: string; pct: number } {
-  const extra = messages.reduce((n, message) => {
-    const files = (message.attachments ?? []).reduce((sum, file) => sum + file.size, 0);
-    return n + message.subject.length + message.body.length + files;
-  }, 0);
-  const bytes = 2.41e9 + extra;
+/** The row title in pieces, so the list can render "To" as its own (translatable) text and the name as data. */
+export function rowTitleParts(message: MailMessage, meEmail: string = ME.email): { to: boolean; name: string } {
+  if (message.from.email.toLowerCase() === meEmail.toLowerCase()) {
+    return { to: true, name: message.to[0]?.name || message.to[0]?.email || "—" };
+  }
+  return { to: false, name: message.from.name };
+}
+
+/** System labels shown by their folder's name (which the interface translates); anything else is the owner's own label. */
+export const SYSTEM_LABEL_NAMES: Record<string, string> = {
+  inbox: "Inbox",
+  outbox: "Outbox",
+  sent: "Sent",
+  drafts: "Drafts",
+  archive: "Archive",
+  trash: "Trash",
+  quarantine: "Quarantine",
+  snoozed: "Snoozed",
+  starred: "Starred",
+};
+
+export type QuotaWarning = "near" | "over" | null;
+
+/**
+ * Storage shown in the sidebar. With `usedBytes` from the server it is the real count; without it
+ * (sample data, profiles built outside the database) it is the old estimate. Never enforced here:
+ * `warning` is a soft notice at 90% and above.
+ */
+export function quota(
+  messages: MailMessage[],
+  quotaGb: number = ME.quotaGb,
+  usedBytes?: number,
+): { label: string; pct: number; warning: QuotaWarning; measured: boolean } {
+  const measured = typeof usedBytes === "number" && Number.isFinite(usedBytes) && usedBytes >= 0;
+  const bytes = measured
+    ? usedBytes
+    : 2.41e9 +
+      messages.reduce((n, message) => {
+        const files = (message.attachments ?? []).reduce((sum, file) => sum + file.size, 0);
+        return n + message.subject.length + message.body.length + files;
+      }, 0);
   const gb = bytes / 1e9;
-  const pct = Math.min(100, (gb / quotaGb) * 100);
-  return { label: `${gb.toFixed(2)} GB of ${quotaGb} GB`, pct };
+  const ratio = quotaGb > 0 ? gb / quotaGb : 1;
+  const pct = Math.min(100, ratio * 100);
+  const warning: QuotaWarning = ratio >= 1 ? "over" : ratio >= 0.9 ? "near" : null;
+  const shown = gb > 0 && gb < 0.01 ? "<0.01" : gb.toFixed(2);
+  // "2.41 / 15 GB" reads the same in every language (the catalog translates "GB").
+  return { label: `${shown} / ${quotaGb} GB`, pct, warning, measured };
 }
 
 export function parsePeople(value: string): Person[] {
@@ -299,4 +405,12 @@ export function quote(message: MailMessage): string {
 
 export function briefKey(messages: MailMessage[]): string {
   return messages.map((m) => m.id).join(":");
+}
+
+/**
+ * A message whose subject is still sealed (hybrid `cmh1.` or OpenPGP armor): the interface shows a
+ * placeholder or the decrypted text, and must never save either back over the stored message.
+ */
+export function isSealedMessage(message: Pick<MailMessage, "subject">): boolean {
+  return message.subject.startsWith("cmh1.") || message.subject.includes("-----BEGIN PGP MESSAGE-----");
 }

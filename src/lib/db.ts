@@ -1,40 +1,41 @@
 import { pendingMigrations } from "../../scripts/migration-plan.mjs";
+import { applyWorkerBindings } from "./cloudflare-env.ts";
+import { assertPgConnectionString } from "./pg-connection.ts";
+import { poolSql, requestScopedSql, toSql, type ClosablePool, type PoolLike, type Sql } from "./sql-surface.ts";
+
+export type { Sql } from "./sql-surface.ts";
 
 /** Which database backend is active. */
 export type DbSource = "neon" | "pglite";
 
-// An empty/whitespace DATABASE_URL (an easy misconfig in deploy UIs) must mean
-// "unset" — otherwise production would silently run on the PGLite fallback.
-const rawDatabaseUrl =
-  typeof process !== "undefined" ? process.env.DATABASE_URL : undefined;
-const databaseUrl =
-  rawDatabaseUrl && rawDatabaseUrl.trim() ? rawDatabaseUrl : undefined;
+function cloudflareRuntime(): boolean {
+  return typeof process !== "undefined" && process.env.CUMULUS_RUNTIME === "cloudflare";
+}
 
 /**
- * Active backend: real **Neon** when `DATABASE_URL` is set (deployed / configured
- * sandbox), otherwise a local embedded **PGLite** (Postgres compiled to WASM) so
- * the app has a working database even with nothing configured — the live preview
- * included. Swap in Neon later by just setting `DATABASE_URL`; no code changes.
+ * An empty/whitespace DATABASE_URL (an easy misconfig in deploy UIs) must mean
+ * "unset" — otherwise production would silently run on the PGLite fallback.
+ * On the Workers build, `applyWorkerBindings` copies `env.HYPERDRIVE.connectionString`
+ * onto `DATABASE_URL` before this read. The string is passed to `pg` as-is.
  */
-export const dbSource: DbSource = databaseUrl ? "neon" : "pglite";
+export function readDatabaseUrl(): string | undefined {
+  applyWorkerBindings();
+  const raw = typeof process !== "undefined" ? process.env.DATABASE_URL : undefined;
+  const value = raw && raw.trim() ? raw.trim() : undefined;
+  return value ? assertPgConnectionString(value) : undefined;
+}
 
 /**
- * Minimal shared SQL surface, satisfied by both Neon and PGLite. Both the
- * tagged-template and `.query()` forms resolve to an array of row objects:
- *
- *   const sql = await getSql();
- *   const rows = await sql`select * from todos where id = ${id}`; // parameterized
- *   const rows2 = await sql.query("select * from todos where id = $1", [id]);
+ * Real Postgres when `DATABASE_URL` or a Hyperdrive binding is set, otherwise
+ * the local PGLite fallback. Resolved when a query starts so a Worker can copy
+ * the Hyperdrive string during the request, before the first query.
  */
-export interface Sql {
-  <T = Record<string, unknown>>(
-    strings: TemplateStringsArray,
-    ...values: unknown[]
-  ): Promise<T[]>;
-  query<T = Record<string, unknown>>(
-    text: string,
-    params?: unknown[],
-  ): Promise<T[]>;
+export function getDbSource(): DbSource {
+  if (readDatabaseUrl()) return "neon";
+  if (cloudflareRuntime()) {
+    throw new Error("Hyperdrive connection string is missing. Bind HYPERDRIVE on the API worker.");
+  }
+  return "pglite";
 }
 
 /**
@@ -67,37 +68,25 @@ const OID_DATE = 1082;
 const OID_INTERVAL = 1186;
 const identity = (v: string) => v;
 
-type Run = <T>(text: string, params: unknown[]) => Promise<T[]>;
-
-/** Wrap a query runner in the tagged-template + `.query()` `Sql` surface. */
-function toSql(run: Run): Sql {
-  const sql = (async <T = Record<string, unknown>>(
-    strings: TemplateStringsArray,
-    ...values: unknown[]
-  ): Promise<T[]> => {
-    // Rebuild with $1, $2, … placeholders so values stay parameterized.
-    let text = strings[0];
-    for (let i = 0; i < values.length; i += 1) text += `$${i + 1}${strings[i + 1]}`;
-    return run<T>(text, values);
-  }) as unknown as Sql;
-  sql.query = <T = Record<string, unknown>>(text: string, params: unknown[] = []) =>
-    run<T>(text, params);
-  return sql;
-}
-
 function createNeonSql(): Promise<Sql> {
   globalRef.__pgSqlPromise__ ??= (async () => {
     // Regular Postgres driver: node-postgres (`pg`) — works directly with Neon's
     // pooled endpoint. One pool per process; warm serverless instances reuse it.
+    const connectionString = readDatabaseUrl();
+    if (!connectionString) throw new Error("DATABASE_URL is not set");
     const { Pool, types } = await import("pg");
     types.setTypeParser(OID_INT8, Number);
     types.setTypeParser(OID_DATE, identity);
     types.setTypeParser(OID_INTERVAL, identity);
-    const pool = new Pool({ connectionString: databaseUrl });
-    return toSql(async <T>(text: string, params: unknown[]) => {
-      const res = await pool.query(text, params);
-      return res.rows as T[];
-    });
+    // Workers: a socket belongs to the request that opened it, so each request gets its own pool
+    // (sql-surface.ts withDbScope). At most 4 connections: a Worker request may hold 6 open at once,
+    // and storage fetches need the rest. Hyperdrive keeps the pooled connections to the database.
+    // A connection still queued when the request's pool closes fails after 10 s instead of waiting forever.
+    if (cloudflareRuntime()) {
+      return requestScopedSql(() => new Pool({ connectionString, max: 4, connectionTimeoutMillis: 10_000 }) as unknown as ClosablePool);
+    }
+    const pool = new Pool({ connectionString });
+    return poolSql(pool as unknown as PoolLike);
   })().catch((err) => {
     globalRef.__pgSqlPromise__ = undefined;
     throw err;
@@ -142,9 +131,7 @@ async function createPgliteSql(): Promise<Sql> {
       import: "default",
       eager: true,
     }) as Record<string, string>;
-    const doneRows = await pg.query<{ name: string }>(
-      "select name from _migrations",
-    );
+    const doneRows = await pg.query<{ name: string }>("select name from _migrations");
     const done = doneRows.rows.map((r) => r.name);
     for (const { name, path } of pendingMigrations(Object.keys(migrations), done)) {
       // Apply + record atomically (parity with scripts/migrate.mjs) so a failed
@@ -176,7 +163,7 @@ async function createSql(): Promise<Sql> {
         "or a server route loader, never from client code.",
     );
   }
-  return dbSource === "neon" ? createNeonSql() : createPgliteSql();
+  return getDbSource() === "neon" ? createNeonSql() : createPgliteSql();
 }
 
 /**
@@ -200,7 +187,7 @@ export function getSql(): Promise<Sql> {
  * Kysely dialect). Throws when `DATABASE_URL` is set (that path uses Neon).
  */
 export async function getPglite(): Promise<import("@electric-sql/pglite").PGlite> {
-  if (dbSource !== "pglite") {
+  if (getDbSource() !== "pglite") {
     throw new Error("getPglite() is only available on the PGLite fallback (no DATABASE_URL)");
   }
   await getSql();
@@ -220,7 +207,7 @@ export async function getPglite(): Promise<import("@electric-sql/pglite").PGlite
  * module kick it off immediately (see bottom of file).
  */
 export function ensureDbReady(): Promise<void> {
-  if (dbSource !== "pglite") return Promise.resolve();
+  if (cloudflareRuntime() || readDatabaseUrl()) return Promise.resolve();
   return getSql().then(() => undefined);
 }
 
@@ -229,7 +216,7 @@ export function ensureDbReady(): Promise<void> {
 const globalBoot = globalThis as typeof globalThis & {
   __pgBootstrapPromise__?: Promise<void>;
 };
-if (typeof window === "undefined" && dbSource === "pglite") {
+if (typeof window === "undefined" && !cloudflareRuntime() && !readDatabaseUrl()) {
   globalBoot.__pgBootstrapPromise__ ??= ensureDbReady().catch((err) => {
     globalBoot.__pgBootstrapPromise__ = undefined;
     console.error("[db] PGLite bootstrap failed:", err);

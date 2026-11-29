@@ -1,3 +1,5 @@
+import { DEFAULT_PLAN, PLANS } from "./plans.ts";
+
 export const ME = {
   name: "Alex Reid",
   email: "alex@cumuluscloud.app",
@@ -8,7 +10,17 @@ export const ME = {
 
 export type Person = { name: string; email: string };
 
-export type FolderId = "inbox" | "sent" | "drafts" | "archive" | "trash" | "quarantine";
+/** Addresses (aliases) on the default plan. The server checks the mailbox's own plan (plans.ts). */
+export const MAX_ALIASES = PLANS[DEFAULT_PLAN].aliases;
+
+export type SystemFolderId = "inbox" | "sent" | "drafts" | "archive" | "trash" | "quarantine";
+
+/** A user folder. The id is `folder-` plus lowercase letters and digits; the name lives in settings. */
+export type CustomFolderId = `folder-${string}`;
+
+export type FolderId = SystemFolderId | CustomFolderId;
+
+export type CustomFolder = { id: CustomFolderId; name: string };
 
 export type MailAuth = {
   spf: string;
@@ -64,6 +76,8 @@ export type MailMessage = {
   auth?: MailAuth;
   /** MIME headers. Stored encrypted. Absent on messages composed in the app. */
   headers?: Record<string, string>;
+  /** Password envelope, schedule, and receipt state. Stored encrypted. */
+  extra?: MessageExtra;
 };
 
 export type ArchitectTask = {
@@ -80,6 +94,41 @@ export type Contact = {
   email: string;
   org: string;
   note: string;
+  /** Encrypted at rest. Absent until the owner sets them. */
+  phone?: string;
+  address?: string;
+  publicKey?: string;
+  /** Names of contact groups. Stored with the other sealed fields. */
+  groups?: string[];
+};
+
+export type ProtectedEnvelope = {
+  salt: string;
+  iv: string;
+  ciphertext: string;
+  expiresAt: string;
+  readsLeft: number;
+  selfDestruct: boolean;
+  iterations: number;
+};
+
+export type CloudLinkRef = {
+  name: string;
+  size: number;
+  href: string;
+  expiresAt: string;
+};
+
+export type MessageExtra = {
+  scheduleAt?: string;
+  heldUntil?: string;
+  protection?: ProtectedEnvelope;
+  readReceipt?: "requested" | "accepted" | "declined";
+  pgp?: boolean;
+  /** The body is OpenPGP ciphertext. The server key can open the field, not this layer. */
+  zeroAccess?: boolean;
+  autoReply?: boolean;
+  cloudLinks?: CloudLinkRef[];
 };
 
 export type CalEvent = {
@@ -89,6 +138,18 @@ export type CalEvent = {
   where: string;
   with: string;
   sort: string;
+  /** RFC 5545 RRULE value, when the event repeats. */
+  rrule?: string;
+  /** Occurrences removed from the series (EXDATE), as ISO instants. */
+  exdates?: string[];
+  /** Extra occurrences added to the series (RDATE), as ISO instants. With no rrule they are the series. */
+  rdates?: string[];
+  /** The invite's UID, needed to answer it. */
+  uid?: string;
+  /** Organizer address, needed to answer it. */
+  organizer?: string;
+  /** This mailbox's answer. */
+  rsvp?: "accepted" | "tentative" | "declined";
 };
 
 export type ViewId = "mail" | "calendar" | "contacts" | "tasks";

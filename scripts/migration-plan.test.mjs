@@ -56,15 +56,22 @@ test("non-.sql entries are dropped (readdir also yields the auth/ directory)", (
   assert.deepEqual(pendingMigrations(["auth", "README.md"], []), []);
 });
 
-test("the auth schema ships outside the globbed directory", () => {
+test("the auth schema source stays outside the globbed directory", () => {
   const migrationsDir = join(projectRoot(), "migrations");
-  assert.deepEqual(pendingMigrations(readdirSync(migrationsDir), []), [
-    { name: "0002_cumulus_mail.sql", path: "0002_cumulus_mail.sql" },
-    { name: "0003_mail_auth_share.sql", path: "0003_mail_auth_share.sql" },
-    { name: "0004_message_metadata.sql", path: "0004_message_metadata.sql" },
-    { name: "0005_profile_and_routes.sql", path: "0005_profile_and_routes.sql" },
-  ]);
-  assert.equal(readdirSync(migrationsDir).includes("0001_auth.sql"), false);
+  const entries = readdirSync(migrationsDir);
+  // With sign-in on (Cumulus ID), the verbatim copy migrations/0001_auth.sql is applied first.
+  const signInOn = authSchemaCopy(projectRoot()) !== null;
+  // Every .sql in migrations/, in file-name order, and nothing from migrations/auth/. Derived from the
+  // directory rather than listed here, so adding a migration does not mean editing this test.
+  const expected = entries
+    .filter((name) => name.endsWith(".sql"))
+    .sort()
+    .map((name) => ({ name, path: name }));
+  assert.deepEqual(pendingMigrations(entries, []), expected);
+  assert.equal(expected.length >= 10, true, "the migrations directory should not be empty");
+  assert.equal(expected.some(({ name }) => name === "0001_auth.sql"), signInOn);
+  assert.equal(entries.includes("0001_auth.sql"), signInOn);
+  assert.equal(pendingMigrations(entries, []).some(({ path }) => path.includes("/")), false);
   assert.ok(readdirSync(join(migrationsDir, "auth")).includes("0001_auth.sql"));
 });
 
