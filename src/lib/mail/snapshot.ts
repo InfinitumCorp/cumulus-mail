@@ -32,6 +32,8 @@ export type MailboxSnapshot = {
   contacts: Contact[];
   signature: string;
   rules: MailRule[];
+  /** Mailbox preference. Missing means off, which is the default. */
+  geoRouting?: boolean;
   /** Omitted by older clients. The server fills the default. */
   settings?: MailSettings;
   /**

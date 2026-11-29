@@ -39,6 +39,7 @@ type MailStore = MailboxSnapshot & {
   replaceContacts: (contacts: Contact[]) => void;
   snooze: (id: string, until: string) => void;
   setSignature: (signature: string) => void;
+  setGeoRouting: (geoRouting: boolean) => void;
   setDisplayName: (name: string) => void;
   setSettings: (settings: MailSettings) => void;
   addRule: (rule: MailRule) => void;
@@ -66,6 +67,7 @@ function blank(): MailboxSnapshot {
     contacts: SEED_CONTACTS,
     signature: "Alex Reid\nalex@cumuluscloud.app",
     rules: [],
+    geoRouting: false,
     settings: defaultSettings(),
   };
 }
@@ -80,6 +82,7 @@ function pick(state: MailStore): MailboxSnapshot {
     contacts: state.contacts,
     signature: state.signature,
     rules: state.rules,
+    geoRouting: state.geoRouting === true,
     settings: state.settings ?? defaultSettings(),
   };
 }
@@ -359,6 +362,9 @@ export const useMail = create<MailStore>((set, get) => ({
   },
   setSignature: (signature) => {
     commit(set, get, { signature });
+  },
+  setGeoRouting: (geoRouting) => {
+    commit(set, get, { geoRouting: geoRouting === true });
   },
   setDisplayName: (name) => {
     const clean = name.replace(/[\r\n\t"<>]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
