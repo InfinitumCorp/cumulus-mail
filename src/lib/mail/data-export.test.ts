@@ -19,6 +19,8 @@ import { openMailbox } from "./mailbox.ts";
 import type { MailMessage } from "./model.ts";
 import { insertAttachment, insertMessage } from "./records.ts";
 import { createHarness, profile } from "./test-support.ts";
+import { bytesToBase64 } from "./bytes.ts";
+import { putDriveFile } from "../suite/drive-store.ts";
 
 let harness: Awaited<ReturnType<typeof createHarness>>;
 before(async () => {
@@ -149,10 +151,21 @@ test("the full export: every message in the mbox (original bytes, rebuilt mail w
   assert.ok(mbox.includes(Buffer.from(pdf).toString("base64")), "the attachment's bytes are in the export");
   assert.ok(mbox.includes("X-Cumulus-Folder: sent"));
 
+  // A Drive file: data.json lists it (metadata); its bytes stay downloadable from the Drive view.
+  await putDriveFile(db, storage, tenant, {
+    name: "roadmap.txt",
+    folder: "Work",
+    contentType: "text/plain",
+    dataBase64: bytesToBase64(new TextEncoder().encode("plans")),
+  });
+
   const json = JSON.parse(await dataJsonText(db, tenant, new Date("2026-11-13T10:00:00Z")));
   assert.equal(json.format, "cumulus-mail/data-export");
   assert.equal(json.messages.count, 2);
-  for (const key of ["account", "contacts", "calendar", "folders", "aliases", "rules", "tasks", "settings", "signature"]) {
+  assert.equal(json.drive.count, 1);
+  assert.equal(json.drive.files[0].name, "roadmap.txt");
+  assert.equal(json.drive.files[0].folder, "Work");
+  for (const key of ["account", "contacts", "calendar", "folders", "aliases", "rules", "tasks", "settings", "signature", "drive"]) {
     assert.ok(key in json, `data.json has ${key}`);
   }
   assert.equal(json.account.email, "full@cumuluscloud.app");

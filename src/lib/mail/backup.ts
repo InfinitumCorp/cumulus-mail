@@ -13,6 +13,8 @@ import { reconcileFolders } from "./folders.ts";
 import { sanitizeSettings } from "./settings.ts";
 import { fileName } from "./snapshot.ts";
 import { limitsFor, DEFAULT_PLAN } from "./plans.ts";
+import { openText, sealText } from "./field-crypto.ts";
+import { sanitizeDriveFile, MAX_DRIVE_FILES } from "../suite/drive.ts";
 
 export type BackupBlob = {
   objectKey: string;
@@ -31,6 +33,20 @@ export type BackupAttachment = {
   objectKey: string;
 };
 
+/** A Cumulus Drive file as carried by a backup: metadata plus the object key its bytes ride under. */
+export type BackupDriveFile = {
+  id: string;
+  name: string;
+  folder: string;
+  size: number;
+  contentType: string;
+  sha256: string;
+  objectKey: string;
+  starred: boolean;
+  trashed: boolean;
+  at: string;
+};
+
 export type MailboxBackup = MailboxSnapshot & {
   version: 1;
   exportedAt: string;
@@ -39,6 +55,8 @@ export type MailboxBackup = MailboxSnapshot & {
   rawKeys: Array<{ messageId: string; objectKey: string }>;
   suppressions: Array<{ address: string; reason: string }>;
   deliveredIds: string[];
+  /** Absent in backups made before the Suite views; an import without it leaves the Drive empty. */
+  driveFiles?: BackupDriveFile[];
   /** Ignored on import. A backup cannot choose the destination tenant. */
   tenantId?: string;
 };
@@ -70,10 +88,41 @@ export async function exportMailbox(
   const rawKeys = [...rawRows.entries()]
     .filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].length > 0)
     .map(([messageId, objectKey]) => ({ messageId, objectKey }));
+  // The Drive view's files ride along: names and folders are opened for the owner (the backup file
+  // itself is what the owner seals), and their object keys join the blob list below.
+  const driveRows = await db.query<{
+    id: string;
+    name_enc: string;
+    folder_enc: string | null;
+    size: string | number;
+    content_type: string;
+    sha256: string;
+    object_key: string;
+    starred: boolean;
+    trashed: boolean;
+    updated_at: Date | string;
+  }>(
+    `select id, name_enc, folder_enc, size, content_type, sha256, object_key, starred, trashed, updated_at
+     from cumulus_mail.drive_files where tenant_id = $1`,
+    [tenantId],
+  );
+  const driveFiles: BackupDriveFile[] = driveRows.map((row) => ({
+    id: row.id,
+    name: openText(tenantId, row.name_enc),
+    folder: openText(tenantId, row.folder_enc ?? null),
+    size: Number(row.size),
+    contentType: row.content_type,
+    sha256: row.sha256,
+    objectKey: row.object_key,
+    starred: row.starred === true,
+    trashed: row.trashed === true,
+    at: new Date(row.updated_at).toISOString(),
+  }));
   const blobs: BackupBlob[] = [];
   const seen = new Set<string>();
   const described = new Map(attachments.map((file) => [file.objectKey, file.contentType]));
   for (const raw of rawKeys) described.set(raw.objectKey, "message/rfc822");
+  for (const file of driveFiles) described.set(file.objectKey, file.contentType);
   for (const [objectKey, contentType] of described) {
     if (!objectKey || seen.has(objectKey)) continue;
     seen.add(objectKey);
@@ -97,6 +146,7 @@ export async function exportMailbox(
     attachments,
     blobs,
     rawKeys,
+    driveFiles,
     suppressions: await createSuppressionList(db, tenantId).list(),
     deliveredIds: delivered.map((row) => row.message_id),
   };
@@ -187,6 +237,41 @@ export async function importMailbox(
       },
     ];
   });
+  // The Drive view is replaced like the mail: only files whose bytes survived the limits above are
+  // restored, at most MAX_DRIVE_FILES of them. Blobs of the replaced rows go orphan; the nightly
+  // sweeper collects them (blob-sweeper.ts counts drive_files among the referenced keys).
+  await db.query(`delete from cumulus_mail.drive_files where tenant_id = $1`, [tenantId]);
+  let driveCount = 0;
+  for (const entry of backup.driveFiles ?? []) {
+    if (driveCount >= MAX_DRIVE_FILES) break;
+    const objectKey = idMap.get(entry.objectKey);
+    if (!objectKey) continue;
+    const file = sanitizeDriveFile(entry);
+    if (!file) continue;
+    driveCount += 1;
+    await db.query(
+      `insert into cumulus_mail.drive_files (
+         tenant_id, id, name_enc, folder_enc, size, content_type, sha256, object_key, starred, trashed
+       ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+       on conflict (tenant_id, id) do update set
+         name_enc = excluded.name_enc, folder_enc = excluded.folder_enc, size = excluded.size,
+         content_type = excluded.content_type, sha256 = excluded.sha256, object_key = excluded.object_key,
+         starred = excluded.starred, trashed = excluded.trashed, updated_at = now()`,
+      [
+        tenantId,
+        file.id,
+        sealText(tenantId, file.name),
+        sealText(tenantId, file.folder),
+        file.size,
+        sanitizeContentType(file.contentType),
+        typeof entry.sha256 === "string" ? entry.sha256.toLowerCase() : "",
+        objectKey,
+        file.starred,
+        file.trashed,
+      ],
+    );
+  }
+
   await replaceMailboxContents(
     db,
     tenantId,

@@ -98,3 +98,42 @@ test("export and import round-trip the mailbox and blobs without crossing tenant
   };
   await assert.rejects(() => importMailbox(db, storageFor, "bak-ada", broken), ChecksumMismatchError);
 });
+
+test("drive files ride along in the backup and come back on import", async () => {
+  const { db, storageFor } = harness;
+  const cy = profile("bak-cy", "bak.cy@cumuluscloud.app", "Cy");
+  await openMailbox(db, "bak-cy", cy);
+  const { deleteDriveFile, listDriveFiles, putDriveFile, readDriveFile, updateDriveFile } = await import("../suite/drive-store.ts");
+  const file = await putDriveFile(db, storageFor("bak-cy"), "bak-cy", {
+    name: "keep.txt",
+    folder: "Work",
+    contentType: "text/plain",
+    dataBase64: bytesToBase64(new TextEncoder().encode("drive round trip")),
+  });
+  await updateDriveFile(db, "bak-cy", file.id, { starred: true });
+
+  const backup = await exportMailbox(db, storageFor("bak-cy"), "bak-cy");
+  assert.equal(backup.driveFiles?.length, 1);
+  assert.equal(backup.driveFiles?.[0]?.name, "keep.txt");
+  assert.equal(backup.driveFiles?.[0]?.folder, "Work");
+  assert.equal(backup.driveFiles?.[0]?.starred, true);
+  const objectKey = backup.driveFiles?.[0]?.objectKey ?? "";
+  assert.ok(backup.blobs.some((blob) => blob.objectKey === objectKey), "the file's bytes are in the backup");
+
+  // Delete the file, then import: metadata and bytes both come back, sealed under fresh keys.
+  await deleteDriveFile(db, storageFor("bak-cy"), "bak-cy", file.id);
+  assert.deepEqual(await listDriveFiles(db, "bak-cy"), []);
+  await importMailbox(db, storageFor, "bak-cy", backup);
+  const listed = await listDriveFiles(db, "bak-cy");
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0]?.name, "keep.txt");
+  assert.equal(listed[0]?.folder, "Work");
+  assert.equal(listed[0]?.starred, true);
+  const read = await readDriveFile(db, storageFor("bak-cy"), "bak-cy", listed[0]?.id ?? "");
+  assert.equal(new TextDecoder().decode(read.bytes), "drive round trip");
+
+  // A backup from before the Suite views has no driveFiles: the import leaves the Drive empty.
+  const { driveFiles: _gone, ...old } = backup;
+  await importMailbox(db, storageFor, "bak-cy", old);
+  assert.deepEqual(await listDriveFiles(db, "bak-cy"), []);
+});
