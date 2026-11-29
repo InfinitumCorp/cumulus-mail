@@ -28,6 +28,7 @@ version; the new tables just sit unused. Undo a migration itself only if the mig
 
 | File | Adds | What is lost on undo | Undo |
 |---|---|---|---|
+| `0025_geo_routing.sql` (#21) | `mailboxes.geo_routing` (default off), `messages.geo_json` | Each mailbox's geo-routing setting and the stored annotations; nothing else reads them | below |
 | `0024_save_sequences.sql` | `save_sequences` | Nothing that matters: the newest save number per open tab. Without it, a full save still on the wire when a tab closed can undo that tab's last change again (the code falls back) | below |
 | `0023_outbound_queue_created.sql` | index `outbound_queue_created` | Nothing: the sign-up wave cap's count reads the whole queue again | below |
 | `0022_factor_sessions.sql` | `second_factors.satisfied_sessions`, `totp_last_step`, `failures`, `failures_since` | Each session's second-factor pass (people enter a code again), code-replay and attempt-limit records. The code falls back to one window per mailbox without them | below |
@@ -44,6 +45,13 @@ version; the new tables just sit unused. Undo a migration itself only if the mig
 | `0011_message_words.sql` | `message_words` | The server-side search index; search falls back until `scripts/reindex-words.mjs` runs again | below |
 
 ```sql
+begin;
+-- 0025 (geo routing is off by default; undo loses the per-mailbox setting and stored annotations)
+alter table cumulus_mail.messages drop column if exists geo_json;
+alter table cumulus_mail.mailboxes drop column if exists geo_routing;
+delete from public._migrations where name = '0025_geo_routing.sql';
+commit;
+
 begin;
 -- 0024
 drop table if exists cumulus_mail.save_sequences;
