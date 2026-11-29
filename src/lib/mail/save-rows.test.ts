@@ -117,8 +117,12 @@ test("every stored field counts: a change to any of them rewrites the row", asyn
     { threadId: "y" },
     { headers: { "x-a": "1" } },
     { delivery: [{ email: "bea@cumuluscloud.app", status: "inside", detail: "delivered" }] },
+    { geo: { country: "DE", categories: [] } },
   ];
   assert.equal(sameStoredMessage(base, { ...base }), true);
+  const located = { ...base, geo: { country: "DE", categories: ["news"] } };
+  assert.equal(sameStoredMessage({ ...located }, located), true);
+  assert.equal(sameStoredMessage({ ...located, geo: { country: "DE", categories: ["shop"] } }, located), false);
   for (const change of variants) assert.equal(sameStoredMessage({ ...base, ...change }, base), false, JSON.stringify(change));
   assert.equal(sameStoredMessage({ ...base, id: "other" }, base), false);
 });

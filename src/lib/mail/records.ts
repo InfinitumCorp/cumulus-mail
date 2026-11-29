@@ -312,6 +312,7 @@ function messagePlain(message: MailMessage) {
     headerJson,
     extra: extra ? JSON.stringify(extra) : null,
     due: dueHour(message),
+    geo: message.geo ? JSON.stringify({ country: message.geo.country, categories: message.geo.categories }) : null,
   };
 }
 
@@ -392,15 +393,7 @@ export async function insertMessage(
       plain.extra ? sealText(tenantId, plain.extra) : null,
       plain.due,
       Math.max(0, Math.trunc(serverRev)),
-      message.geo
-        ? sealText(
-            tenantId,
-            JSON.stringify({
-              country: message.geo.country,
-              categories: message.geo.categories,
-            }),
-          )
-        : null,
+      plain.geo ? sealText(tenantId, plain.geo) : null,
     ],
   );
   await db.query(`delete from cumulus_mail.message_blind where tenant_id = $1 and message_id = $2`, [
@@ -534,6 +527,7 @@ export async function replaceMailboxContents(
             and (m.auth_json is null or m.auth_json like 'cm1.%')
             and (m.headers_enc is null or m.headers_enc like 'cm1.%')
             and (m.extras_enc is null or m.extras_enc like 'cm1.%')
+            and (m.geo_json is null or m.geo_json like 'cm1.%')
             and exists (select 1 from cumulus_mail.message_words w where w.tenant_id = m.tenant_id and w.message_id = m.id)`,
         [tenantId, [...untouched]],
       );
