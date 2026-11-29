@@ -8,8 +8,14 @@ import { useCurrentUserState } from "@/lib/auth/use-current-user";
  * This app keeps its own Better Auth session, so the bar only shows who is signed in
  * (`setProfile`) and sends "Sign in" / "Sign out" to this app's /login and /logout routes.
  * The script is loaded once, the first time a bar mounts.
+ *
+ * It is served from this origin (public/id/bar.js, a byte-for-byte copy of the shared bar, the same
+ * file as infinitum-nexus apps/cumulus-mail/public/id/bar.js), not from id.cumuluscloud.app: the
+ * strict CSP (src/lib/csp.ts) allows scripts only from 'self', and a local copy keeps working on the
+ * Russia copy without depending on id.cumuluscloud.app being reachable. The bar needs nothing else
+ * from the policy: sign-in is page navigation only and its styles are a constructed stylesheet.
  */
-const BAR_SRC = "https://id.cumuluscloud.app/id/bar.js";
+const BAR_SRC = "/id/bar.js";
 
 type BarProfile = { name?: string | null; email?: string | null; username?: string | null; org_name?: string | null };
 type BarApi = { setProfile(profile: BarProfile | null): void };
