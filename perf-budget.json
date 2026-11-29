@@ -1,6 +1,6 @@
 {
-  "//": "Lowered 2026-11-25 after zod left the browser bundle (#202): with every open PR merged, / measured 204.2 kB, /p 137.4 kB and all client JS 337.5 kB (kB = 1024 bytes); each budget keeps about 10 kB of room. Raised 2026-11-19 for OpenPGP key management, the second factor and hybrid ML-KEM (a separate chunk). OpenPGP stays off the first paint of /.",
-  "totalJsGzip": 370000,
+  "//": "Raised totalJsGzip 2026-11-29 for Amplitude (#29, required in every commercial app): the Browser SDK is a 63.7 kB gzip chunk loaded only after the page has loaded and the browser is idle, so the route budgets and the largest chunk are unchanged; all client JS measured 406.4 kB. Lowered 2026-11-25 after zod left the browser bundle (#202): with every open PR merged, / measured 204.2 kB, /p 137.4 kB and all client JS 337.5 kB (kB = 1024 bytes); each budget keeps about 10 kB of room. Raised 2026-11-19 for OpenPGP key management, the second factor and hybrid ML-KEM (a separate chunk). OpenPGP stays off the first paint of /.",
+  "totalJsGzip": 426000,
   "largestChunkGzip": 160000,
   "routes": {
     "/": { "jsGzip": 225000, "fcp": 1500, "load": 3000, "forbid": ["openpgp"] },
