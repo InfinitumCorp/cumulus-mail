@@ -85,6 +85,11 @@ export const ROUTES = {
     { method: "POST", path: "/api/bridge/sync", headers: { authorization: "Bearer forged" }, ok: (s) => s === 401 },
   ],
   "calendar/$token": [{ method: "GET", path: "/api/calendar/forged-token.ics", ok: (s) => s === 404 }],
+  "cid-events": [
+    // Cumulus://ID server-to-server events: HMAC-signed (x-cid-signature). 404 when no secret is set, 401 otherwise.
+    { method: "POST", path: "/api/cid-events", body: "{}", headers: { "content-type": "application/json" }, ok: refused },
+    { method: "POST", path: "/api/cid-events", body: "{}", headers: { "content-type": "application/json", "x-cid-signature": "forged" }, ok: refused },
+  ],
   "cron/tick": [
     { method: "POST", path: "/api/cron/tick", ok: (s) => s === 401 },
     { method: "POST", path: "/api/cron/tick", headers: { authorization: "Bearer forged" }, ok: (s) => s === 401 },
