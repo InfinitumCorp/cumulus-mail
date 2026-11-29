@@ -31,6 +31,7 @@ export async function referencedBlobs(db: MailQuery): Promise<Set<string>> {
   const rows = await db.query<{ tenant_id: string; key: string | null }>(
     `select tenant_id, raw_key as key from cumulus_mail.messages where raw_key is not null
      union all select tenant_id, object_key from cumulus_mail.attachments
+     union all select tenant_id, object_key from cumulus_mail.drive_files
      union all select tenant_id, blob_id from cumulus_mail.share_grants`,
     [],
   );

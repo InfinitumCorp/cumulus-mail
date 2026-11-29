@@ -338,11 +338,19 @@ async function blobIds(db: MailQuery, tenantId: string): Promise<Set<string>> {
     `select object_key from cumulus_mail.attachments where tenant_id = $1`,
     [tenantId],
   );
+  const driveFiles = await db.query<{ object_key: string }>(
+    `select object_key from cumulus_mail.drive_files where tenant_id = $1`,
+    [tenantId],
+  );
   const raws = await db.query<{ raw_key: string }>(
     `select raw_key from cumulus_mail.messages where tenant_id = $1 and raw_key is not null`,
     [tenantId],
   );
-  return new Set([...attachments.map((row) => row.object_key), ...raws.map((row) => row.raw_key)]);
+  return new Set([
+    ...attachments.map((row) => row.object_key),
+    ...driveFiles.map((row) => row.object_key),
+    ...raws.map((row) => row.raw_key),
+  ]);
 }
 
 async function discardUnreferenced(
