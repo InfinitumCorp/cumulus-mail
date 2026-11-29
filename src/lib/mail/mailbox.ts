@@ -24,6 +24,7 @@ import { fileName, type MailboxSnapshot } from "./snapshot.ts";
 import { applyDelta, type MailboxDelta } from "./delta.ts";
 import { asSaveTag, claimSave, StaleSaveError, type SaveTag } from "./save-seq.ts";
 import { assertId } from "./snapshot.ts";
+import { ensureFounderMailbox, founderAliases, isFounderAddress, isFounderTenant } from "./founder.ts";
 import { provisionMailbox } from "./seed.ts";
 import type { MailProfile } from "./snapshot.ts";
 
@@ -35,6 +36,7 @@ export const MAX_BODY = 1_000_000;
 export async function openMailbox(db: MailQuery, tenantId: string, profile: MailProfile): Promise<MailboxSnapshot> {
   assertTenantId(tenantId);
   await provisionMailbox(db, tenantId, profile);
+  if (isFounderTenant(tenantId)) await ensureFounderMailbox(db);
   return readSnapshot(db, tenantId);
 }
 
@@ -77,7 +79,11 @@ export function aliasAllowed(email: string, current: MailboxSnapshot): boolean {
   const at = email.lastIndexOf("@");
   const local = email.slice(0, at);
   const domain = email.slice(at + 1);
-  if (domain === mailDomain()) return !RESERVED_LOCAL_PARTS.has(local.split("+")[0]!);
+  if (domain === mailDomain()) {
+    const tenantId = current.me.cid.replace(/^cid:/, "");
+    if (isFounderAddress(email) && !isFounderTenant(tenantId)) return false;
+    return !RESERVED_LOCAL_PARTS.has(local.split("+")[0]!);
+  }
   return (current.settings?.domains ?? []).some((item) => item.verified && item.domain.toLowerCase() === domain);
 }
 
@@ -105,10 +111,23 @@ export async function checkedAliases(
     }
     aliases.push(email);
   }
-  const allowed = Math.max(limits.aliases, current.aliases.length);
+  const sticky = isFounderTenant(tenantId)
+    ? founderAliases().filter((alias) => alias !== current.me.email.toLowerCase())
+    : [];
+  for (const alias of sticky) {
+    if (aliases.includes(alias)) continue;
+    if (await addressOwnedByOther(db, alias, tenantId)) continue;
+    aliases.push(alias);
+  }
+  const counted = aliases.filter((alias) => !sticky.includes(alias));
+  const already = current.aliases.filter((alias) => !sticky.includes(alias.toLowerCase())).length;
+  const allowed = Math.max(limits.aliases, already);
   // An import restores what the plan allows and leaves the rest out; a save says no.
-  if (aliases.length > allowed && ownedByOther === "skip") return aliases.slice(0, allowed);
-  if (aliases.length > allowed) {
+  // The admin aliases stay either way: they are how this mailbox receives its other addresses.
+  if (counted.length > allowed && ownedByOther === "skip") {
+    return [...counted.slice(0, allowed), ...aliases.filter((alias) => sticky.includes(alias))];
+  }
+  if (counted.length > allowed) {
     throw new Error(`You can have up to ${limits.aliases} addresses.`);
   }
   return aliases;
@@ -290,6 +309,7 @@ async function storeSnapshot(
   try {
     // Checked again under the row lock: a newer save from this tab may have landed while this one ran.
     await replaceMailboxContents(db, tenantId, next, storedFiles, keptRaw, serverRevs, tag, current.messages);
+    if (isFounderTenant(tenantId)) await ensureFounderMailbox(db);
   } catch (error) {
     // Overtaken by a newer save from this tab: nothing is written, and the caller reads what stands.
     if (error instanceof StaleSaveError) return;

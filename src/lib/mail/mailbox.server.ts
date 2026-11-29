@@ -20,6 +20,7 @@ import type { MailboxDelta } from "./delta.ts";
 import type { MailQuery } from "./query.ts";
 import { assertTenantId } from "@/lib/storage/adapter";
 import { mailAppHost, mailboxAddress } from "./domain.ts";
+import { founderProfile, isFounderTenant } from "./founder.ts";
 import {
   BILLING_OFF,
   billingStatus,
@@ -126,6 +127,10 @@ async function sessionMailbox(
         profile: { name: "Alex Reid", email: mailboxAddress("alex"), cid: "cid:alex", plan: "Free", quotaGb: 15 },
       };
     }
+  }
+  if (isFounderTenant(resolved.tenantId)) {
+    const fixed = founderProfile(resolved.profile);
+    resolved = { ...resolved, profile: { ...resolved.profile, name: fixed.name, email: fixed.email, cid: fixed.cid } };
   }
   const { factorBlocks, factorSessionKey } = await import("./factors.ts");
   const factorSession = await factorSessionKey(sessionRef || `dev:${resolved.tenantId}`);
