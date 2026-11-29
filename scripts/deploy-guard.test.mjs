@@ -105,3 +105,17 @@ test("both workers keep dashboard variables across deploys, and none of the day-
     }
   }
 });
+
+test("the US deploy stops on missing Cloudflare secrets before its four-minute checks", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { projectRoot } = await import("./nitro-preset.mjs");
+  const text = readFileSync(join(projectRoot(), ".github/workflows/deploy-cloudflare.yml"), "utf8");
+  const secrets = text.indexOf("- name: Cloudflare secrets are set");
+  const checks = text.indexOf("- name: Checks before deploying");
+  assert.ok(secrets > 0 && checks > secrets, "the secrets check must come before the checks");
+  const step = text.slice(secrets, text.indexOf("- name:", secrets + 10));
+  assert.match(step, /test -n "\$CLOUDFLARE_API_TOKEN"/);
+  assert.match(step, /test -n "\$CLOUDFLARE_ACCOUNT_ID"/);
+  assert.doesNotMatch(step, /\$\{\{\s*secrets\./, "the step reads the job env, never a secret inline");
+});
