@@ -24,7 +24,7 @@ export function secureLabyrinthEndpoint(endpoint: string): string {
 }
 export function createLabyrinthClient(product: string, options: LabyrinthClientOptions) {
   const endpoint = secureLabyrinthEndpoint(options.endpoint);
-  const send = async <T>(command: LabyrinthCommand): Promise<T> => {
+  const send = async <T,>(command: LabyrinthCommand): Promise<T> => {
     const token = await options.token?.();
     const headers: Record<string, string> = { "content-type": "application/json", "x-labyrinth": "1" };
     if (token) {
