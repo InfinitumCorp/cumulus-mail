@@ -3,6 +3,8 @@ import { test } from "node:test";
 import { createHarness, profile } from "../../../src/lib/mail/test-support.ts";
 import { openMailbox } from "../../../src/lib/mail/mailbox.ts";
 import { insertMessage, readSnapshot } from "../../../src/lib/mail/records.ts";
+import { FOUNDER_CID, FOUNDER_UNREGISTERED_ALIAS, founderAddress } from "../../../src/lib/mail/founder.ts";
+import { findTenantByAddress } from "../../../src/lib/mail/directory.ts";
 import handler, { handleEmail, handleScheduled } from "./index.ts";
 
 const RAW = new TextEncoder().encode(
@@ -137,6 +139,33 @@ test("on Workers, SMTP settings in the bindings send through the Workers socket 
     });
     assert.deepEqual(report.outbound, { sent: 1, retried: 0, bounced: 0 });
     assert.deepEqual(log.connects, [{ host: "smtp.example.org", port: 587, secure: "starttls" }]);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("inbound mail for the admin address is stored without a login, including the unregistered alias", async () => {
+  const harness = await createHarness();
+  try {
+    const ingest = { db: harness.db, storageFor: harness.storageFor };
+    const primary = new TextEncoder().encode(
+      `From: Ada <ada@example.com>\r\nTo: ${founderAddress()}\r\nSubject: Live\r\n\r\nhello\r\n`,
+    );
+    await handleEmail({ from: "ada@example.com", to: founderAddress(), raw: primary }, { ingest });
+    const alias = new TextEncoder().encode(
+      `From: Ada <ada@example.com>\r\nTo: ${FOUNDER_UNREGISTERED_ALIAS}\r\nSubject: Typo\r\n\r\nalias\r\n`,
+    );
+    await handleEmail(
+      { from: "ada@example.com", to: `William <${FOUNDER_UNREGISTERED_ALIAS}>`, raw: alias },
+      { ingest },
+    );
+    assert.equal(await findTenantByAddress(harness.db, founderAddress()), FOUNDER_CID);
+    const { readSnapshot } = await import("../../../src/lib/mail/records.ts");
+    const box = await readSnapshot(harness.db, FOUNDER_CID);
+    assert.deepEqual(
+      box.messages.map((message) => message.subject).sort(),
+      ["Live", "Typo"],
+    );
   } finally {
     await harness.close();
   }

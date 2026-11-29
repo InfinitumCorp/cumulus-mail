@@ -14,6 +14,7 @@
  */
 import { createHmac, randomUUID } from "node:crypto";
 import { assertTenantId } from "../storage/adapter.ts";
+import { isFounderTenant } from "./founder.ts";
 import type { TenantBlobs } from "../storage/index.ts";
 import type { StripeClient } from "./billing.ts";
 import { withTransaction, type MailQuery } from "./query.ts";
@@ -32,6 +33,7 @@ const iso = (value: string | Date) => new Date(value).toISOString();
 /** Ask for deletion. Asking again while one is pending keeps the original date; after a cancel it restarts. */
 export async function requestDeletion(db: MailQuery, tenantId: string, now = new Date()): Promise<{ purgeAfter: string }> {
   assertTenantId(tenantId);
+  if (isFounderTenant(tenantId)) throw new Error("This mailbox is the Infinitum admin address and is not deleted.");
   const purgeAfter = new Date(now.getTime() + GRACE_MS);
   const rows = await db.query<{ purge_after: string | Date }>(
     `insert into cumulus_mail.account_deletions (tenant_id, requested_at, purge_after)
@@ -143,6 +145,7 @@ export async function purgeMailbox(
   options: { stripe?: StripeClient | null } = {},
 ): Promise<PurgeReport> {
   assertTenantId(tenantId);
+  if (isFounderTenant(tenantId)) throw new Error("This mailbox is the Infinitum admin address and is not deleted.");
   const status = await deletionStatus(db, tenantId);
   // Stripe first: if it fails, nothing has been deleted yet and the next scheduler tick retries, with
   // the customer id still on file. Doing it after the rows are gone would lose the id.
