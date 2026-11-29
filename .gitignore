@@ -8,9 +8,11 @@ dist
 *.log
 .env
 .env.*
+!.env.example
 .data
 .output
 .wrangler
 .DS_Store
 AGENTS.md
 .node_modules.lock
+wrangler.deploy.json

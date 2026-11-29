@@ -90,10 +90,117 @@ jobs:
           done
           docker logs "$name"
           exit 1
+      # UI text and translations: en.json / catalogs.js current, and no locale missing a key.
+      - run: npm run i18n -- --check
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run build
       - run: npm test
+      # Every migration against real Postgres 16 (the tests above use PGLite for most of the schema),
+      # plus the read-only `db:status` check, in a database of its own: the test resets it.
+      - name: Migrations on Postgres 16 (db:status / db:migrate)
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/migrate_status
+        run: |
+          node -e "const pg=require('pg');const c=new pg.Client({connectionString:process.env.MAIL_RUNTIME_DATABASE_URL});c.connect().then(()=>c.query('create database migrate_status')).finally(()=>c.end())"
+          node --test scripts/migrate-status.test.mjs
       - name: Stop SeaweedFS
         if: always()
         run: docker rm -f "${CUMULUS_S3_CONTAINER:-cumulus-s3-${GITHUB_RUN_ID}}" >/dev/null 2>&1 || true
+
+  # The API worker's own build in workerd (wrangler dev) against Postgres 16: what only Workers refuse,
+  # such as a socket shared between requests or random values made at module load (scripts/worker-smoke.mjs).
+  worker-smoke:
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: worker_smoke
+        # A random host port: the check job holds 5432 on a shared runner.
+        ports:
+          - 5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d worker_smoke"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build:workers
+      - run: npm run smoke:worker
+        env:
+          WORKER_SMOKE_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports[5432] }}/worker_smoke
+
+  # Browser smoke tests against the local dev mode (no Cumulus ID, in-memory PGLite). Separate job so
+  # a browser problem never hides the result of the main checks.
+  e2e:
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+
+  # Performance budget: JS per route (gzip, exact) and Lighthouse-style timings against the production
+  # build. perf-budget.json holds the numbers; raise them only in the change that needs it.
+  perf:
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      # Sign-in off, as in e2e, so "/" is the mail app itself rather than the sign-in screen.
+      - run: VITE_AUTH_ENABLED=false npm run build:node
+      - run: npm run perf
+      # A first user's whole session on this production build (CSP enforced): setup, send to self,
+      # receive, reply, search, delete.
+      - run: npm run e2e:prod
+      # No server code (database adapter, migrator, storage, secret names) in the public client assets.
+      - run: npm run bundle:check
+      # The post-deploy smoke (npm run smoke -- --url) passes against this production build.
+      - run: npm run smoke:local
+      # The same build as the Russia copy (MAIL_REGION=ru): ru health, Russian page, the Russia issuer.
+      - run: npm run smoke:local -- --region ru
+      # Every server function and API route of this build refuses a caller without a session or with
+      # forged credentials (sign-in turned on at run time).
+      - run: npm run authz:sweep
+      # The Content-Security-Policy, enforced, on the same production build: no violation on any screen.
+      - run: npm run csp:check
+
+  # The Russia copy (Yandex Cloud) runs this image. Build it and check it serves and reports healthy.
+  # Nothing is pushed anywhere.
+  docker:
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t cumulus-mail-ru:ci .
+      - name: Run the image and check it
+        run: |
+          docker run -d --name mail-ru -p 8080:8080 -e MAIL_BLOB_KEY="$(openssl rand -hex 32)" cumulus-mail-ru:ci
+          for i in $(seq 1 40); do curl -sf -o /dev/null http://127.0.0.1:8080/api/auth/get-session && break; sleep 2; done
+          curl -sf http://127.0.0.1:8080/api/auth/get-session
+          curl -sf -o /dev/null http://127.0.0.1:8080/
+          for i in $(seq 1 30); do [ "$(docker inspect -f '{{.State.Health.Status}}' mail-ru)" = healthy ] && break; sleep 2; done
+          test "$(docker inspect -f '{{.State.Health.Status}}' mail-ru)" = healthy
+      - if: always()
+        run: docker logs mail-ru 2>&1 | tail -50; docker rm -f mail-ru >/dev/null 2>&1 || true
