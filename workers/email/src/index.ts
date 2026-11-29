@@ -8,6 +8,7 @@ import { dialCloudflare } from "../../../src/lib/mail/outbound/cf-socket.ts";
 import type { SmtpDial } from "../../../src/lib/mail/outbound/smtp.ts";
 import { processOutboundQueue, queueDepth, type QueueReport } from "../../../src/lib/mail/outbound/queue.ts";
 import { metric } from "../../../src/lib/observability/metrics.ts";
+import { FOUNDER_UNREGISTERED_ALIAS, ensureFounderMailbox } from "../../../src/lib/mail/founder.ts";
 import { openWorkerIngest, type IngestHooks, type WorkerBindings } from "./bindings.ts";
 
 /**
@@ -42,6 +43,11 @@ export type EmailEnv = WorkerBindings & {
   MAIL_AUTH_DNS?: string;
   /** Fixture resolver for tests. Production leaves this unset. */
   resolver?: DNSResolver;
+  /**
+   * Opt-in geo annotation. Unset leaves mail unchanged.
+   * Accepted values that turn it on: 1, true, on, yes.
+   */
+  INFINITUM_GEO_ENABLED?: string;
   /** Test double for Hyperdrive and S3. Production leaves this unset. */
   ingestHooks?: Partial<IngestHooks>;
   /** Outbound SMTP settings (see docs/deploy/outbound-smtp.md). Unset = outside mail stays held. */
@@ -101,10 +107,13 @@ export async function handleEmail(
     );
   }
   try {
+    await ensureFounderMailbox(ingest.db);
     const domain = (env.MAIL_DOMAIN || "cumuluscloud.app").trim().toLowerCase();
     const bracket = /<([^>]+)>/.exec(message.to);
     const recipient = (bracket?.[1] ?? message.to).trim().toLowerCase();
-    if (!recipient.endsWith(`@${domain}`)) {
+    // cumulusmail.app is not a live domain. The alias is accepted only when a
+    // message for it actually reaches this worker.
+    if (!recipient.endsWith(`@${domain}`) && recipient !== FOUNDER_UNREGISTERED_ALIAS) {
       metric("mail.inbound.result", { outcome: "other_domain" });
       return { stored: [] };
     }
@@ -118,7 +127,7 @@ export async function handleEmail(
       ingest.storageFor,
       inbound,
       env.resolver ?? resolverFromEnv(env),
-      { enforceStorage: storageEnforced(env.MAIL_ENFORCE_STORAGE) },
+      { enforceStorage: storageEnforced(env.MAIL_ENFORCE_STORAGE), geoEnabled: env.INFINITUM_GEO_ENABLED },
     );
     if (stored.rejected === "mailbox_full") {
       message.setReject?.("552 5.2.2 Mailbox full");
@@ -148,6 +157,7 @@ export async function handleScheduled(env: EmailEnv, now = Date.now()): Promise<
     );
   }
   try {
+    await ensureFounderMailbox(ingest.db);
     const released = await releaseScheduledMail(ingest.db, ingest.storageFor, now);
     // Retries for outside mail: every due queue row, all tenants. Off unless SMTP is configured.
     const outbound = workerOutbound(env);

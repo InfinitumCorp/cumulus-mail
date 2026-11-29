@@ -1,3 +1,4 @@
+import { applyGeoHook, domainOf } from "../geo/hook.ts";
 import { sha256Hex, type TenantBlobs } from "../storage/index.ts";
 import { authenticateInbound, emptyResolver, type DNSResolver } from "./authenticate.ts";
 import { metric } from "../observability/metrics.ts";
@@ -34,7 +35,12 @@ export async function ingestInboundEmail(
   storageFor: TenantStorage,
   message: InboundEmail,
   resolver: DNSResolver = emptyResolver,
-  options: { enforceStorage?: boolean; spam?: { env?: Record<string, string | undefined>; resolve?: ResolveA } } = {},
+  options: {
+    enforceStorage?: boolean;
+    spam?: { env?: Record<string, string | undefined>; resolve?: ResolveA };
+    /** Opt-in geo annotation switch (INFINITUM_GEO_ENABLED). Unset leaves mail unchanged. */
+    geoEnabled?: string;
+  } = {},
 ): Promise<{ stored: string[]; rejected?: "mailbox_full" }> {
   const recipient = message.to.trim().toLowerCase();
   const tenantId = await findTenantByAddress(db, recipient);
@@ -98,9 +104,10 @@ export async function ingestInboundEmail(
   const from = parsed.from.email
     ? parsed.from
     : { name: message.from.split("@")[0] || message.from, email: message.from };
+  const senderIp = "192.0.2.10";
   const auth = await authenticateInbound(
     message.raw,
-    { sender: message.from, ip: "192.0.2.10", helo: "inbound.example.test" },
+    { sender: message.from, ip: senderIp, helo: "inbound.example.test" },
     resolver,
   );
   metric("mail.inbound.auth", { spf: auth.spf, dkim: auth.dkim, dmarc: auth.dmarc, disposition: auth.disposition });
@@ -155,7 +162,14 @@ export async function ingestInboundEmail(
       action: row.action as MailRule["action"],
       label: row.label ?? undefined,
     }));
-  const filed = applyRules(draft, rules);
+  const annotated = await applyGeoHook(
+    db,
+    tenantId,
+    draft,
+    { ip: senderIp, domain: domainOf(from.email) },
+    { explicitEnv: options.geoEnabled },
+  );
+  const filed = applyRules(annotated, rules);
   await insertMessage(db, tenantId, filed, rawKey);
   for (const file of attachments) await insertAttachment(db, tenantId, id, file);
   metric("mail.inbound.result", { outcome: "stored", folder: filed.folder === "quarantine" ? "quarantine" : "mailbox" });
