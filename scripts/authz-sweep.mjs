@@ -87,6 +87,8 @@ export const ROUTES = {
   rtc: [
     // Cumulus Meet signalling: session (cookie or bearer), same-site, and the mailbox second factor,
     // exactly like mailbox/delta. Without a session every request is refused before the room is read.
+    // A cross-site POST never reaches the route: the global CSRF middleware in src/start.ts refuses it
+    // with 403 first, the same answer mailbox/delta declares.
     { method: "GET", path: "/api/rtc?room=abc-defg-hij&peer=aaaaaaaaaaaaaaaa&since=0", ok: (s) => s === 401 },
     { method: "GET", path: "/api/rtc?room=abc-defg-hij&peer=aaaaaaaaaaaaaaaa&since=0", headers: { authorization: "Bearer forged" }, ok: (s) => s === 401 },
     { method: "GET", path: "/api/rtc?room=abc-defg-hij&peer=aaaaaaaaaaaaaaaa&since=0", headers: { "sec-fetch-site": "cross-site" }, ok: (s) => s === 401 },
@@ -102,7 +104,7 @@ export const ROUTES = {
       path: "/api/rtc",
       body: '{"op":"leave","room":"abc-defg-hij","peer":"aaaaaaaaaaaaaaaa"}',
       headers: { "content-type": "application/json", "sec-fetch-site": "cross-site" },
-      ok: (s) => s === 401,
+      ok: (s) => s === 403,
     },
   ],
   "calendar/$token": [{ method: "GET", path: "/api/calendar/forged-token.ics", ok: (s) => s === 404 }],
