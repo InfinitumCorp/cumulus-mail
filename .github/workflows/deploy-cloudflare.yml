@@ -78,6 +78,12 @@ jobs:
         run: |
           echo "Confirmation phrase does not match. Nothing deployed."
           exit 1
+      # Before the checks below (about 4 minutes): a run without the account secrets stops at once.
+      # The 19 Nov runs failed only after them. "Account is set" still asks Cloudflare who the token is.
+      - name: Cloudflare secrets are set
+        run: |
+          test -n "$CLOUDFLARE_API_TOKEN" || { echo "CLOUDFLARE_API_TOKEN is not set in the production-us environment"; exit 1; }
+          test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo "CLOUDFLARE_ACCOUNT_ID is not set in the production-us environment"; exit 1; }
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
