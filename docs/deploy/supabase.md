@@ -10,8 +10,14 @@ The code needs no Supabase SDK: `pg` talks to Postgres and AWS SDK v3 talks to S
 | Production (shared, via Hyperdrive) | Infinitum Corp | `ivqiskeziohbbtkcvlun` | eu-west-1 |
 | Integration tests | cumulus-mail (free plan) | `percackrrhhreusasspr` | us-east-1 |
 
-The integration tests re-apply every migration and write test mailboxes. They refuse the
-production ref. Point them only at the test project.
+The integration tests re-apply every migration and write test mailboxes. They refuse the shared
+project always, and any other Supabase project unless the run names it with
+`CUMULUS_INTEGRATION_SUPABASE_REF=<ref>` (`src/lib/storage/supabase-guard.ts`). Name only a project that
+holds no real mail.
+
+> **Open question (28 Nov):** the launch pages (`docs/launch/ship-today.md`, `docs/deploy/cloudflare-handoff.md`,
+> `docs/deploy/cutover.md`) and Hyperdrive `d07a82ac…` use `percackrrhhreusasspr` as the **US Mail production**
+> database. Until the owner settles which project is which, do not run these tests against it.
 
 On the test project the login role `cumulus_mail_ci` owns the `cumulus_mail` schema, the
 `_migrations` table and every table. The migrations' RLS step needs the owner. The private
@@ -47,6 +53,7 @@ bucket `cumulus-mail` already exists.
 
 ```sh
 set -a; . ~/.secrets/cumulus-mail/supabase.env; set +a   # git-ignored, chmod 600, outside the repo
+CUMULUS_INTEGRATION_SUPABASE_REF=<test project ref> \
 node --experimental-strip-types --test --test-concurrency=1 \
   src/lib/storage/s3.integration.test.ts src/lib/mail/inbound-runtime.test.ts
 ```

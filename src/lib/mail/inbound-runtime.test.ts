@@ -15,17 +15,15 @@ import { listThreads } from "./logic.ts";
 import { openMailbox, readAttachment } from "./mailbox.ts";
 import type { MailQuery } from "./query.ts";
 import { profile } from "./test-support.ts";
+import { assertIntegrationTarget } from "../storage/supabase-guard.ts";
 import { handleEmail } from "../../../workers/email/src/index.ts";
 
 const databaseUrl = process.env.MAIL_RUNTIME_DATABASE_URL?.trim();
 const s3Endpoint = process.env.MAIL_S3_ENDPOINT?.trim();
 const ready = Boolean(databaseUrl && s3Endpoint);
-// This test re-applies every migration and writes mailboxes. Never point it at production
-// (the shared "Infinitum Corp" Supabase project). Use the "cumulus-mail" test project.
-const productionRef = "ivqiskeziohbbtkcvlun";
-if ([databaseUrl, s3Endpoint].some((value) => value?.includes(productionRef))) {
-  throw new Error("Refusing to run the inbound integration test against the production Supabase project");
-}
+// This test re-applies every migration and writes mailboxes. A Supabase project only when the run names
+// it (CUMULUS_INTEGRATION_SUPABASE_REF; ../storage/supabase-guard.ts), never the shared one.
+assertIntegrationTarget("inbound integration test", [databaseUrl, s3Endpoint]);
 
 if (!process.env.MAIL_BLOB_KEY) process.env.MAIL_BLOB_KEY = "ab".repeat(32);
 
