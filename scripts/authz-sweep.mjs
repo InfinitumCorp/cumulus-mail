@@ -84,6 +84,27 @@ export const ROUTES = {
     { method: "POST", path: "/api/bridge/sync", ok: (s) => s === 401 },
     { method: "POST", path: "/api/bridge/sync", headers: { authorization: "Bearer forged" }, ok: (s) => s === 401 },
   ],
+  rtc: [
+    // Cumulus Meet signalling: session (cookie or bearer), same-site, and the mailbox second factor,
+    // exactly like mailbox/delta. Without a session every request is refused before the room is read.
+    { method: "GET", path: "/api/rtc?room=abc-defg-hij&peer=aaaaaaaaaaaaaaaa&since=0", ok: (s) => s === 401 },
+    { method: "GET", path: "/api/rtc?room=abc-defg-hij&peer=aaaaaaaaaaaaaaaa&since=0", headers: { authorization: "Bearer forged" }, ok: (s) => s === 401 },
+    { method: "GET", path: "/api/rtc?room=abc-defg-hij&peer=aaaaaaaaaaaaaaaa&since=0", headers: { "sec-fetch-site": "cross-site" }, ok: (s) => s === 401 },
+    {
+      method: "POST",
+      path: "/api/rtc",
+      body: '{"op":"signal","room":"abc-defg-hij","from":"aaaaaaaaaaaaaaaa","to":"bbbbbbbbbbbbbbbb","kind":"offer","payload":{}}',
+      headers: { "content-type": "application/json" },
+      ok: (s) => s === 401,
+    },
+    {
+      method: "POST",
+      path: "/api/rtc",
+      body: '{"op":"leave","room":"abc-defg-hij","peer":"aaaaaaaaaaaaaaaa"}',
+      headers: { "content-type": "application/json", "sec-fetch-site": "cross-site" },
+      ok: (s) => s === 401,
+    },
+  ],
   "calendar/$token": [{ method: "GET", path: "/api/calendar/forged-token.ics", ok: (s) => s === 404 }],
   "cid-events": [
     // Cumulus://ID server-to-server events: HMAC-signed (x-cid-signature). 404 when no secret is set, 401 otherwise.
