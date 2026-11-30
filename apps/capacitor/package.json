@@ -2,5 +2,16 @@
   "name": "cumulus-mail-capacitor",
   "private": true,
   "version": "0.0.0",
-  "description": "Wraps the Cumulus://Mail web app. No separate UI."
+  "description": "Wraps the Cumulus://Mail web app. No separate UI.",
+  "scripts": {
+    "sync": "npx cap sync",
+    "open:ios": "npx cap open ios",
+    "open:android": "npx cap open android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.0.0",
+    "@capacitor/app": "^6.0.0",
+    "@capacitor/core": "^6.0.0",
+    "@capacitor/ios": "^6.0.0"
+  }
 }

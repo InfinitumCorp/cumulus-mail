@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Cumulus Mail</string>
+    <string name="title_activity_main">Cumulus Mail</string>
+    <string name="package_name">app.cumuluscloud.mail</string>
+    <string name="custom_url_scheme">app.cumuluscloud.mail</string>
+</resources>
