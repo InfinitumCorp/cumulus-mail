@@ -10,18 +10,8 @@ const requestNonce = createIsomorphicFn()
     try {
       return (getGlobalStartContext() as { nonce?: string } | undefined)?.nonce;
     } catch {
-      return undefined; // outside a request (no global middleware ran): no nonce, no CSP header either
+      return undefined; // outside a request (no global middleware running)
     }
-  })
-  .client(() => undefined);
-
-export function getRouter() {
-  const nonce = requestNonce();
-  return createRouter({
-    routeTree,
-    ...(nonce ? { ssr: { nonce } } : {}),
-    rewrite: previewPathRewrite(),
-    defaultErrorComponent: AppErrorComponent,
-    defaultNotFoundComponent: AppNotFoundComponent,
   });
-}
+
+// ... [truncated] ...

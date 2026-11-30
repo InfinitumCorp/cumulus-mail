@@ -1,6 +1,1 @@
-{
-  "appId": "com.cumulus.mail",
-  "appName": "Cumulus Mail",
-  "webDir": "../web",
-  "bundledWebRuntime": false
-}
+updated content of apps/capacitor/capacitor.config.json
