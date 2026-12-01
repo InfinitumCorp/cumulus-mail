@@ -13,7 +13,7 @@ import {
   withSheetTitle,
   type SuiteSheet,
 } from "@/lib/suite/sheets";
-import { driveFolders, driveSizeLabel, driveUsage, folderCrumbs, FOLDER_TYPE, sortDriveRows, type DriveFile } from "@/lib/suite/drive";
+import { driveFolders, driveSizeLabel, driveUsage, folderCrumbs, FOLDER_TYPE, planDriveUpload, sortDriveRows, type DriveFile } from "@/lib/suite/drive";
 import { meetDisplayName, meetPeerId, newMeetCode, normalizeMeetCode, MEET_MESH_LIMIT } from "@/lib/meet/room";
 import { P2PRoom, type PeerInfo } from "@/lib/multiplayer/p2p";
 
@@ -388,22 +388,28 @@ export function DrivePanel() {
     if (!picked?.length) return;
     setBusy(true);
     setNotice("");
+    const { send, skipped } = planDriveUpload(Array.from(picked));
+    const problems = [...skipped];
     try {
-      for (const file of Array.from(picked).slice(0, 10)) {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        await driveUpload({
-          data: {
-            name: file.name,
-            folder: section.kind === "folder" ? section.folder : "",
-            contentType: file.type,
-            dataBase64: bytesToBase64(bytes),
-          },
-        });
+      // One failed file (quota, size, network) does not stop the rest of the pick.
+      for (const file of send) {
+        try {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          await driveUpload({
+            data: {
+              name: file.name,
+              folder: section.kind === "folder" ? section.folder : "",
+              contentType: file.type,
+              dataBase64: bytesToBase64(bytes),
+            },
+          });
+        } catch (error) {
+          problems.push(`${file.name}: ${error instanceof Error ? error.message : "Upload failed."}`);
+        }
       }
       await refresh();
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Upload failed.");
     } finally {
+      if (problems.length) setNotice(problems.join(" "));
       setBusy(false);
       if (fileInput.current) fileInput.current.value = "";
     }

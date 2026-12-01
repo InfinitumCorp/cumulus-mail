@@ -7,6 +7,7 @@ import { referencedBlobs } from "../mail/blob-sweeper.ts";
 import { createHarness, profile } from "../mail/test-support.ts";
 import {
   deleteDriveFile,
+  DRIVE_STORAGE_FULL,
   emptyDriveTrash,
   listDriveFiles,
   MAX_DRIVE_FILE_BYTES,
@@ -148,4 +149,30 @@ test("drive bytes count toward the mailbox's used storage and are never swept as
   const referenced = await referencedBlobs(db);
   const ours = [...referenced].filter((key) => key.startsWith(`${TENANT}/`));
   assert.equal(ours.length, 1);
+});
+
+test("with storage enforcement on, an upload that would pass the plan quota is refused and nothing is stored", async (t) => {
+  const { db, storageFor, close } = await setup();
+  t.after(close);
+  const storage = storageFor(TENANT);
+  // Free is 1 GB. Leave 5 bytes of room with one metadata-only row.
+  await db.query(`update cumulus_mail.mailboxes set plan_id = 'free', plan_status = 'active' where tenant_id = $1`, [TENANT]);
+  const used = await storageUsedBytes(db, TENANT);
+  await db.query(
+    `insert into cumulus_mail.drive_files (tenant_id, id, name_enc, folder_enc, size, content_type, sha256, object_key)
+     values ($1,'drv-${"f".repeat(24)}','','',$2,'text/plain','x','missing')`,
+    [TENANT, 1e9 - used - 5],
+  );
+  // Off by default: the same upload is accepted.
+  const allowed = await putDriveFile(db, storage, TENANT, { name: "off.txt", dataBase64: enc("0123456789") });
+  await deleteDriveFile(db, storage, TENANT, allowed.id);
+
+  await assert.rejects(
+    () => putDriveFile(db, storage, TENANT, { name: "full.txt", dataBase64: enc("0123456789") }, { enforceStorage: true }),
+    new RegExp(DRIVE_STORAGE_FULL.slice(0, 15)),
+  );
+  assert.equal((await listDriveFiles(db, TENANT)).length, 1, "only the filler row");
+  // A file that fits still goes in.
+  const fits = await putDriveFile(db, storage, TENANT, { name: "fits.txt", dataBase64: enc("abc") }, { enforceStorage: true });
+  assert.equal(fits.size, 3);
 });

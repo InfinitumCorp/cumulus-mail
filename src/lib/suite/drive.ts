@@ -18,6 +18,10 @@ export type DriveFile = {
 };
 
 export const MAX_DRIVE_FILES = 500;
+/** The same cap attachments have: a Drive file rides the same storage. */
+export const MAX_DRIVE_FILE_BYTES = 25 * 1024 * 1024;
+/** Files one pick of the upload button sends. */
+export const MAX_DRIVE_UPLOAD_BATCH = 10;
 export const MAX_DRIVE_FILE_NAME = 180;
 export const MAX_FOLDER_DEPTH = 5;
 export const MAX_FOLDER_SEGMENT = 60;
@@ -144,4 +148,20 @@ export function sanitizeDriveFiles(value: unknown): DriveFile[] {
     files.push(file);
   }
   return files.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0)).slice(0, MAX_DRIVE_FILES);
+}
+
+/**
+ * Split one pick of the upload button into the files to send and the notes for
+ * the ones left out (too large, or past the batch size), so the view can say
+ * why a file did not arrive instead of dropping it silently.
+ */
+export function planDriveUpload<T extends { name: string; size: number }>(picked: T[]): { send: T[]; skipped: string[] } {
+  const send: T[] = [];
+  const skipped: string[] = [];
+  for (const file of picked) {
+    if (file.size > MAX_DRIVE_FILE_BYTES) skipped.push(`${driveFileName(file.name)} is over ${driveSizeLabel(MAX_DRIVE_FILE_BYTES)}.`);
+    else if (send.length >= MAX_DRIVE_UPLOAD_BATCH) skipped.push(`${driveFileName(file.name)} was not sent: ${MAX_DRIVE_UPLOAD_BATCH} files per upload.`);
+    else send.push(file);
+  }
+  return { send, skipped };
 }

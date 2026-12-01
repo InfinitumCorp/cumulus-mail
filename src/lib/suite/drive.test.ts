@@ -8,7 +8,10 @@ import {
   driveUsage,
   folderCrumbs,
   FOLDER_TYPE,
+  MAX_DRIVE_FILE_BYTES,
   MAX_DRIVE_FILES,
+  MAX_DRIVE_UPLOAD_BATCH,
+  planDriveUpload,
   sanitizeDriveFiles,
   sortDriveRows,
   type DriveFile,
@@ -110,4 +113,17 @@ test("a stored payload is sanitized: ids checked, duplicates and overflow droppe
   assert.equal(extra?.size, 0);
   assert.equal(extra?.folder, "escape/x");
   assert.deepEqual(sanitizeDriveFiles({}), []);
+});
+
+test("an upload pick sends what fits and names what it leaves out", () => {
+  const small = (name: string) => ({ name, size: 10 });
+  const picked = [small("a.txt"), { name: "huge.iso", size: MAX_DRIVE_FILE_BYTES + 1 }, ...Array.from({ length: 11 }, (_, i) => small(`f${i}.txt`))];
+  const { send, skipped } = planDriveUpload(picked);
+  assert.equal(send.length, MAX_DRIVE_UPLOAD_BATCH);
+  assert.equal(send[0]!.name, "a.txt");
+  assert.ok(!send.some((file) => file.name === "huge.iso"));
+  assert.equal(skipped.length, 3);
+  assert.match(skipped[0]!, /huge.iso is over 25 MB/);
+  assert.match(skipped[1]!, /f9\.txt was not sent/);
+  assert.deepEqual(planDriveUpload([]), { send: [], skipped: [] });
 });

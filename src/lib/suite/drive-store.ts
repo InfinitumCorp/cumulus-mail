@@ -14,13 +14,16 @@ import { assertId } from "../mail/snapshot.ts";
 import {
   driveFileName,
   driveFolderPath,
+  MAX_DRIVE_FILE_BYTES,
   MAX_DRIVE_FILES,
   sanitizeDriveFile,
   type DriveFile,
 } from "./drive.ts";
 
-/** The same cap attachments have: a Drive file rides the same storage. */
-export const MAX_DRIVE_FILE_BYTES = 25 * 1024 * 1024;
+/** The message a full mailbox answers an upload with. */
+export const DRIVE_STORAGE_FULL = "Storage is full. Delete files or mail, or change plan, to upload more.";
+
+export { MAX_DRIVE_FILE_BYTES } from "./drive.ts";
 
 type DriveRow = {
   id: string;
@@ -74,11 +77,18 @@ export async function putDriveFile(
   storage: TenantBlobs,
   tenantId: string,
   upload: DriveUpload,
+  options: { enforceStorage?: boolean } = {},
 ): Promise<DriveFile> {
   assertTenantId(tenantId);
   if (typeof upload.dataBase64 !== "string" || !upload.dataBase64) throw new Error("Missing file");
   const bytes = base64ToBytes(upload.dataBase64);
   if (bytes.byteLength > MAX_DRIVE_FILE_BYTES) throw new Error("File is too large");
+  // The same plan quota inbound mail and IMAP APPEND answer to: Drive bytes count in it
+  // (records.ts storageUsedBytes), so a full mailbox cannot keep growing through Drive.
+  if (options.enforceStorage) {
+    const { overQuotaWith } = await import("../mail/inbound.ts");
+    if (await overQuotaWith(db, tenantId, bytes.byteLength)) throw new Error(DRIVE_STORAGE_FULL);
+  }
   const rows = await db.query<{ count: string | number }>(
     `select count(*) as count from cumulus_mail.drive_files where tenant_id = $1 and trashed = false`,
     [tenantId],
