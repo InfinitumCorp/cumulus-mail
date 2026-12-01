@@ -123,7 +123,7 @@ test("the CLI still runs when invoked through a symlinked path", async () => {
   // node realpaths import.meta.url but not process.argv[1], so a raw comparison
   // turns the wrapper into a no-op that exits 0 without starting anything.
   const link = join(mkdtempSync(join(tmpdir(), "app-env-link-")), "scripts");
-  symlinkSync(join(projectRoot(), "scripts"), link);
+  symlinkSync(join(projectRoot(), "scripts"), link, "junction"); // junction: no admin rights needed on Windows; ignored elsewhere
   const root = makeWorkspace('{"VITE_AUTH_ENABLED":"false"}');
   const env = { ...process.env, GROK_APP_ENV_ROOT: root };
   delete env.VITE_AUTH_ENABLED;

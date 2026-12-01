@@ -112,7 +112,13 @@ function main(argv) {
   }
   const root = process.env.GROK_APP_ENV_ROOT?.trim() || projectRoot();
   const env = mergeAppEnv(readAppEnv(root), process.env);
-  const child = spawn(command, args, { stdio: "inherit", env });
+  // On Windows the bare commands npm puts on PATH (vite, …) are .cmd shims, which spawn only finds
+  // through a shell. A full path (node.exe) is started directly, so spaces in it are no problem.
+  const viaShell = process.platform === "win32" && !/[\\/]/.test(command);
+  const quote = (arg) => (/[\s"&|<>^]/.test(arg) ? `"${arg.replace(/"/g, '""')}"` : arg);
+  const child = viaShell
+    ? spawn([command, ...args.map(quote)].join(" "), { stdio: "inherit", env, shell: true })
+    : spawn(command, args, { stdio: "inherit", env });
   // The dev server is long-running and is stopped by signalling this wrapper.
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
     process.on(signal, () => child.kill(signal));
