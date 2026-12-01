@@ -9,6 +9,7 @@
  * roster entry expires 30 seconds after its last poll, a signal is kept 5
  * minutes. Every caller must be signed in to a mailbox.
  */
+import { TenantAccessError } from "../storage/adapter.ts";
 import { isValidMeetCode, normalizeMeetCode } from "./room.ts";
 import type { MailQuery } from "../mail/query.ts";
 
@@ -101,12 +102,18 @@ export async function pollRoom(
     [room, peer],
   );
   if (roster.length >= MAX_MEET_PEERS) throw new RoomFullError();
-  await db.query(
+  // A device id belongs to the mailbox that first polled with it until it leaves or expires. Every
+  // id is on the roster other devices see, so without this anyone in the room could poll as
+  // another device and take its offers and answers.
+  const claimed = await db.query<{ peer: string }>(
     `insert into cumulus_mail.rtc_peers (room, peer, tenant_id, name, last_seen)
      values ($1, $2, $3, $4, $5)
-     on conflict (room, peer) do update set name = excluded.name, last_seen = excluded.last_seen, tenant_id = excluded.tenant_id`,
+     on conflict (room, peer) do update set name = excluded.name, last_seen = excluded.last_seen
+     where cumulus_mail.rtc_peers.tenant_id = excluded.tenant_id
+     returning peer`,
     [room, peer, tenantId, cleanPeerName(name), now],
   );
+  if (!claimed.length) throw new TenantAccessError("That device id is in use in this meeting");
   const peers = roster.map((row) => ({ id: row.peer, name: row.name }));
   const rows = await db.query<{ id: string | number; sender: string; kind: string; payload: string }>(
     `select id, sender, kind, payload from cumulus_mail.rtc_signals
@@ -138,16 +145,29 @@ export class RoomFullError extends Error {
   }
 }
 
-/** Forward one validated signal. */
-export async function postSignal(db: MailQuery, signal: CleanSignal): Promise<void> {
-  await db.query(
-    `insert into cumulus_mail.rtc_signals (room, sender, recipient, kind, payload) values ($1,$2,$3,$4,$5)`,
-    [signal.room, signal.from, signal.to, signal.kind, signal.payload],
+/**
+ * Forward one validated signal. The sender must be a device of the caller's mailbox on the room's
+ * roster (no speaking as someone else), and the recipient must be on it too (nothing is queued
+ * for a device that is not there).
+ */
+export async function postSignal(db: MailQuery, tenantId: string, signal: CleanSignal): Promise<void> {
+  const rows = await db.query<{ id: string | number }>(
+    `insert into cumulus_mail.rtc_signals (room, sender, recipient, kind, payload)
+     select $1, $2, $3, $4, $5
+     where exists (select 1 from cumulus_mail.rtc_peers where room = $1 and peer = $2 and tenant_id = $6)
+       and exists (select 1 from cumulus_mail.rtc_peers where room = $1 and peer = $3)
+     returning id`,
+    [signal.room, signal.from, signal.to, signal.kind, signal.payload, tenantId],
   );
+  if (!rows.length) throw new TenantAccessError("Not in this meeting");
 }
 
 /** Leaving: the roster row goes at once, and nothing more is queued for the device. */
-export async function leaveRoom(db: MailQuery, room: string, peer: string): Promise<void> {
-  await db.query(`delete from cumulus_mail.rtc_peers where room = $1 and peer = $2`, [room, peer]);
-  await db.query(`delete from cumulus_mail.rtc_signals where room = $1 and recipient = $2`, [room, peer]);
+export async function leaveRoom(db: MailQuery, tenantId: string, room: string, peer: string): Promise<void> {
+  // Only the mailbox that owns the device can take it out of the room.
+  const left = await db.query<{ peer: string }>(
+    `delete from cumulus_mail.rtc_peers where room = $1 and peer = $2 and tenant_id = $3 returning peer`,
+    [room, peer, tenantId],
+  );
+  if (left.length) await db.query(`delete from cumulus_mail.rtc_signals where room = $1 and recipient = $2`, [room, peer]);
 }

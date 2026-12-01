@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHarness } from "../mail/test-support.ts";
+import { TenantAccessError } from "../storage/adapter.ts";
 import {
   cleanPeer,
   cleanRoom,
@@ -52,7 +53,7 @@ test("two devices see each other in the roster and signals arrive once", async (
   assert.deepEqual(again.peers, [{ id: TWO, name: "Lev" }]);
 
   const offer = cleanSignal({ room: ROOM, from: ONE, to: TWO, kind: "offer", payload: { type: "offer", sdp: "…" } })!;
-  await postSignal(db, offer);
+  await postSignal(db, "meet-a", offer);
   const got = await pollRoom(db, "meet-b", ROOM, TWO, "Lev", 0);
   assert.equal(got.signals.length, 1);
   assert.equal(got.signals[0]!.from, ONE);
@@ -81,8 +82,8 @@ test("leaving drops the roster row at once and drains the queue", async (t) => {
   t.after(close);
   await pollRoom(db, "meet-a", ROOM, ONE, "Dana", 0);
   await pollRoom(db, "meet-b", ROOM, TWO, "Lev", 0);
-  await postSignal(db, cleanSignal({ room: ROOM, from: ONE, to: TWO, kind: "ice", payload: {} })!);
-  await leaveRoom(db, ROOM, TWO);
+  await postSignal(db, "meet-a", cleanSignal({ room: ROOM, from: ONE, to: TWO, kind: "ice", payload: {} })!);
+  await leaveRoom(db, "meet-b", ROOM, TWO);
   const after = await pollRoom(db, "meet-a", ROOM, ONE, "Dana", 0);
   assert.deepEqual(after.peers, [], "the leaver is off the roster immediately");
   const queued = await db.query<{ id: string }>(
@@ -100,4 +101,38 @@ test("a roster row nobody refreshes expires", async (t) => {
   const later = Date.now() + PEER_TTL_MS + 1000;
   const second = await pollRoom(db, "meet-b", ROOM, TWO, "Lev", 0, later);
   assert.deepEqual(second.peers, []);
+});
+
+test("a device id belongs to its mailbox: no polling, speaking or leaving as someone else's device", async (t) => {
+  const { db, close } = await createHarness();
+  t.after(close);
+  await pollRoom(db, "meet-a", ROOM, ONE, "Dana", 0);
+  await pollRoom(db, "meet-b", ROOM, TWO, "Lev", 0);
+  await postSignal(db, "meet-a", cleanSignal({ room: ROOM, from: ONE, to: TWO, kind: "offer", payload: { sdp: "real" } })!);
+
+  // Mallory saw TWO on the roster and polls with it: refused, and Lev's offer stays his.
+  await assert.rejects(() => pollRoom(db, "meet-m", ROOM, TWO, "Lev", 0), TenantAccessError);
+  const owner = await db.query<{ tenant_id: string }>(`select tenant_id from cumulus_mail.rtc_peers where room = $1 and peer = $2`, [ROOM, TWO]);
+  assert.equal(owner[0]!.tenant_id, "meet-b");
+
+  // Mallory posts as Dana's device, or to a device that is not in the room: refused.
+  await assert.rejects(
+    () => postSignal(db, "meet-m", cleanSignal({ room: ROOM, from: ONE, to: TWO, kind: "offer", payload: { sdp: "fake" } })!),
+    TenantAccessError,
+  );
+  await assert.rejects(
+    () => postSignal(db, "meet-a", cleanSignal({ room: ROOM, from: ONE, to: "ffffffffffffffff", kind: "ice", payload: {} })!),
+    TenantAccessError,
+  );
+  const got = await pollRoom(db, "meet-b", ROOM, TWO, "Lev", 0);
+  assert.deepEqual(got.signals.map((signal) => signal.payload), [{ sdp: "real" }]);
+
+  // Mallory tries to make Lev leave: nothing happens.
+  await leaveRoom(db, "meet-m", ROOM, TWO);
+  const roster = await pollRoom(db, "meet-a", ROOM, ONE, "Dana", 0);
+  assert.deepEqual(roster.peers, [{ id: TWO, name: "Lev" }]);
+
+  // Once Lev has left, the id is free again.
+  await leaveRoom(db, "meet-b", ROOM, TWO);
+  await pollRoom(db, "meet-m", ROOM, TWO, "Mallory", 0);
 });
