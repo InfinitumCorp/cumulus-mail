@@ -26,7 +26,7 @@ after(async () => {
 });
 
 test("ru: list and reader dates, plan usage, the sign-in note and the calendar feed text are Russian", async () => {
-  const context = await browser.newContext({ locale: "ru-RU", viewport: { width: 1280, height: 900 } });
+  const context = await browser.newContext({ locale: "ru-RU", timezoneId: "UTC", viewport: { width: 1280, height: 900 } });
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
