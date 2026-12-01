@@ -19,6 +19,10 @@ Done:
 - **Sheets**: 25 more functions (`PRODUCT`, `MEDIAN`, `COUNTA`, `COUNTBLANK`, `SUMIF`, `COUNTIF`,
   `AVERAGEIF`, `IFERROR`, `AND`, `OR`, `NOT`, `ROUNDUP`, `ROUNDDOWN`, `INT`, `MOD`, `POWER`, `SQRT`,
   `CONCAT`, `CONCATENATE`, `LEN`, `UPPER`, `LOWER`, `TRIM`, `LEFT`, `RIGHT`, `MID`).
+- **Meet, security fix**: a device id now belongs to the mailbox that joined with it. Before, anyone in a room could:
+  - poll as another device and receive its offers and answers;
+  - send signals in another device's name;
+  - make another device leave.
 - **Outbound SMTP**: STARTTLS to a relay named by IP address threw before the certificate check, because Node
   refuses an IP as SNI. Fixed.
 - **Tooling**
