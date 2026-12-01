@@ -14,7 +14,7 @@ import { sanitizeSettings } from "./settings.ts";
 import { fileName } from "./snapshot.ts";
 import { limitsFor, DEFAULT_PLAN } from "./plans.ts";
 import { openText, sealText } from "./field-crypto.ts";
-import { sanitizeDriveFile, MAX_DRIVE_FILES } from "../suite/drive.ts";
+import { FOLDER_TYPE, sanitizeDriveFile, MAX_DRIVE_FILES } from "../suite/drive.ts";
 
 export type BackupBlob = {
   objectKey: string;
@@ -244,10 +244,11 @@ export async function importMailbox(
   let driveCount = 0;
   for (const entry of backup.driveFiles ?? []) {
     if (driveCount >= MAX_DRIVE_FILES) break;
-    const objectKey = idMap.get(entry.objectKey);
-    if (!objectKey) continue;
     const file = sanitizeDriveFile(entry);
     if (!file) continue;
+    // A folder row (New folder) has no bytes and comes back as it was; a file needs its blob.
+    const objectKey = file.contentType === FOLDER_TYPE ? "" : idMap.get(entry.objectKey);
+    if (objectKey === undefined || (!objectKey && file.contentType !== FOLDER_TYPE)) continue;
     driveCount += 1;
     await db.query(
       `insert into cumulus_mail.drive_files (

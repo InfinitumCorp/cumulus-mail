@@ -137,3 +137,21 @@ test("drive files ride along in the backup and come back on import", async () =>
   await importMailbox(db, storageFor, "bak-cy", old);
   assert.deepEqual(await listDriveFiles(db, "bak-cy"), []);
 });
+
+test("an empty Drive folder comes back on import, with no bytes", async () => {
+  const { db, storageFor } = harness;
+  await openMailbox(db, "bak-fo", profile("bak-fo", "bak.fo@cumuluscloud.app", "Fo"));
+  const { createDriveFolder, listDriveFiles } = await import("../suite/drive-store.ts");
+  const { FOLDER_TYPE } = await import("../suite/drive.ts");
+  await createDriveFolder(db, "bak-fo", "Plans/2027");
+  const backup = await exportMailbox(db, storageFor("bak-fo"), "bak-fo");
+  assert.equal(backup.driveFiles?.length, 1);
+  assert.equal(backup.blobs.length, 0, "a folder has no bytes to carry");
+  await db.query(`delete from cumulus_mail.drive_files where tenant_id = $1`, ["bak-fo"]);
+  await importMailbox(db, storageFor, "bak-fo", backup);
+  const listed = await listDriveFiles(db, "bak-fo");
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0]?.contentType, FOLDER_TYPE);
+  assert.equal(listed[0]?.name, "2027");
+  assert.equal(listed[0]?.folder, "Plans");
+});
