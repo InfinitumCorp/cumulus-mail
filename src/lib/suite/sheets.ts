@@ -462,9 +462,208 @@ function callFunction(name: string, args: Arg[], lookup: (key: string) => CellVa
       const factor = 10 ** Math.min(Math.max(digits, -15), 15);
       return finish(Math.round(number * factor) / factor);
     }
-    // IF is handled by the walker (evaluateNode): the branch it does not take stays unevaluated.
+    default:
+      return callMoreFunctions(name, args, evaluateArg, collect);
+  }
+}
+
+type ArgValues = (arg: Arg) => CellValue[] | CellError;
+
+/** The first value of one argument (a range gives its top-left cell). */
+function scalarOf(values: CellValue[] | CellError): CellValue {
+  return isError(values) ? values : (values[0] ?? "");
+}
+
+/** Text functions, logic, more maths and the conditional aggregates. Unknown names are #NAME?. */
+function callMoreFunctions(name: string, args: Arg[], evaluateArg: ArgValues, collect: () => CellValue[] | CellError): CellValue {
+  const scalar = (index: number): CellValue => (args[index] ? scalarOf(evaluateArg(args[index]!)) : "");
+  const number = (index: number): number | CellError => toNumber(scalar(index));
+  const arity = (min: number, max: number) => args.length >= min && args.length <= max;
+  switch (name) {
+    case "PRODUCT":
+    case "MEDIAN": {
+      const values = collect();
+      if (isError(values)) return values;
+      const numbers = numbersOf(values);
+      if (isError(numbers)) return numbers;
+      if (name === "PRODUCT") return finish(numbers.reduce((total, value) => total * value, numbers.length ? 1 : 0));
+      if (!numbers.length) return err("#NUM!");
+      const sorted = [...numbers].sort((a, b) => a - b);
+      const mid = Math.floor(sorted.length / 2);
+      return sorted.length % 2 ? sorted[mid]! : finish((sorted[mid - 1]! + sorted[mid]!) / 2);
+    }
+    case "COUNTA":
+    case "COUNTBLANK": {
+      const values = collect();
+      if (isError(values)) return values;
+      const filled = values.filter((value) => isError(value) || typeof value !== "string" || value !== "").length;
+      return name === "COUNTA" ? filled : values.length - filled;
+    }
+    case "MOD": {
+      if (!arity(2, 2)) return err("#VALUE!");
+      const a = number(0);
+      const b = number(1);
+      if (isError(a)) return a;
+      if (isError(b)) return b;
+      if (b === 0) return err("#DIV/0!");
+      return finish(a - b * Math.floor(a / b));
+    }
+    case "POWER": {
+      if (!arity(2, 2)) return err("#VALUE!");
+      const a = number(0);
+      const b = number(1);
+      if (isError(a)) return a;
+      if (isError(b)) return b;
+      return finish(a ** b);
+    }
+    case "SQRT":
+    case "INT": {
+      if (!arity(1, 1)) return err("#VALUE!");
+      const a = number(0);
+      if (isError(a)) return a;
+      if (name === "INT") return Math.floor(a);
+      return a < 0 ? err("#NUM!") : finish(Math.sqrt(a));
+    }
+    case "ROUNDUP":
+    case "ROUNDDOWN": {
+      if (!arity(1, 2)) return err("#VALUE!");
+      const a = number(0);
+      if (isError(a)) return a;
+      const places = args[1] ? number(1) : 0;
+      if (isError(places)) return places;
+      const factor = 10 ** Math.min(Math.max(Math.trunc(places), -15), 15);
+      const scaled = Math.abs(a) * factor;
+      // Away from zero (up) or toward zero (down), like the big spreadsheets; the epsilon absorbs 0.1+0.2.
+      const rounded = name === "ROUNDUP" ? Math.ceil(scaled - 1e-9) : Math.floor(scaled + 1e-9);
+      return finish((Math.sign(a) * rounded) / factor);
+    }
+    case "AND":
+    case "OR": {
+      const values = collect();
+      if (isError(values)) return values;
+      const counted = values.filter((value) => !(typeof value === "string" && value.trim() === ""));
+      if (!counted.length) return err("#VALUE!");
+      return name === "AND" ? counted.every(truthy) : counted.some(truthy);
+    }
+    case "NOT": {
+      if (!arity(1, 1)) return err("#VALUE!");
+      const value = scalar(0);
+      return isError(value) ? value : !truthy(value);
+    }
+    case "CONCAT":
+    case "CONCATENATE": {
+      const values = collect();
+      if (isError(values)) return values;
+      const bad = values.find(isError);
+      if (bad) return bad;
+      return values.map(display).join("").slice(0, MAX_CELL_TEXT);
+    }
+    case "LEN":
+    case "UPPER":
+    case "LOWER":
+    case "TRIM": {
+      if (!arity(1, 1)) return err("#VALUE!");
+      const value = scalar(0);
+      if (isError(value)) return value;
+      const text = display(value);
+      if (name === "LEN") return [...text].length;
+      if (name === "UPPER") return text.toUpperCase();
+      if (name === "LOWER") return text.toLowerCase();
+      return text.trim().replace(/ {2,}/g, " ");
+    }
+    case "LEFT":
+    case "RIGHT":
+    case "MID": {
+      if (name === "MID" ? !arity(3, 3) : !arity(1, 2)) return err("#VALUE!");
+      const value = scalar(0);
+      if (isError(value)) return value;
+      const chars = [...display(value)];
+      if (name === "MID") {
+        const start = number(1);
+        const length = number(2);
+        if (isError(start)) return start;
+        if (isError(length)) return length;
+        if (start < 1 || length < 0) return err("#VALUE!");
+        return chars.slice(Math.trunc(start) - 1, Math.trunc(start) - 1 + Math.trunc(length)).join("");
+      }
+      const count = args[1] ? number(1) : 1;
+      if (isError(count)) return count;
+      if (count < 0) return err("#VALUE!");
+      const n = Math.trunc(count);
+      return name === "LEFT" ? chars.slice(0, n).join("") : n === 0 ? "" : chars.slice(-n).join("");
+    }
+    case "SUMIF":
+    case "COUNTIF":
+    case "AVERAGEIF": {
+      if (name === "COUNTIF" ? !arity(2, 2) : !arity(2, 3)) return err("#VALUE!");
+      const range = evaluateArg(args[0]!);
+      if (isError(range)) return range;
+      const criterion = scalar(1);
+      if (isError(criterion)) return criterion;
+      const totals = args[2] ? evaluateArg(args[2]) : range;
+      if (isError(totals)) return totals;
+      let sum = 0;
+      let count = 0;
+      range.forEach((value, index) => {
+        if (!matchesCriterion(value, criterion)) return;
+        if (name === "COUNTIF") {
+          count += 1;
+          return;
+        }
+        const total = totals[index];
+        if (typeof total === "number") {
+          sum += total;
+          count += 1;
+        } else if (typeof total === "string" && total.trim() && Number.isFinite(Number(total))) {
+          sum += Number(total);
+          count += 1;
+        }
+      });
+      if (name === "COUNTIF") return count;
+      if (name === "SUMIF") return finish(sum);
+      return count ? finish(sum / count) : err("#DIV/0!");
+    }
     default:
       return err("#NAME?");
+  }
+}
+
+/**
+ * The criterion of SUMIF / COUNTIF / AVERAGEIF: a number or text to equal, or text that starts with
+ * a comparison (">5", "<>done", "=").
+ */
+export function matchesCriterion(value: CellValue, criterion: CellValue): boolean {
+  if (isError(value) || isError(criterion)) return false;
+  let op = "=";
+  let target: CellValue = criterion;
+  if (typeof criterion === "string") {
+    const found = COMPARE_OPS.find((candidate) => criterion.startsWith(candidate));
+    if (found) {
+      op = found;
+      target = criterion.slice(found.length);
+    }
+    const text = (target as string).trim();
+    if (text && Number.isFinite(Number(text))) target = Number(text);
+  }
+  if (typeof target === "number") {
+    const own = typeof value === "number" ? value : typeof value === "string" && value.trim() && Number.isFinite(Number(value)) ? Number(value) : null;
+    if (own === null) return op === "<>";
+    return compareWith(op, own < target ? -1 : own > target ? 1 : 0);
+  }
+  const left = display(value).toLowerCase();
+  const right = display(target).toLowerCase();
+  if (op === "=" || op === "<>") return (left === right) === (op === "=");
+  return compareWith(op, left < right ? -1 : left > right ? 1 : 0);
+}
+
+function compareWith(op: string, compared: number): boolean {
+  switch (op) {
+    case "=": return compared === 0;
+    case "<>": return compared !== 0;
+    case "<": return compared < 0;
+    case "<=": return compared <= 0;
+    case ">": return compared > 0;
+    default: return compared >= 0;
   }
 }
 
@@ -489,6 +688,7 @@ function evaluateNode(node: Node, lookup: (key: string) => CellValue, visiting: 
     }
     case "call": {
       if (node.name === "IF") return evaluateIf(node.args, lookup, visiting);
+      if (node.name === "IFERROR") return evaluateIfError(node.args, lookup, visiting);
       return callFunction(node.name, node.args, lookup, visiting);
     }
     case "binary": {
@@ -540,6 +740,15 @@ function evaluateIf(args: Arg[], lookup: (key: string) => CellValue, visiting: S
     return "range" in args[2] ? err("#VALUE!") : evaluateNode(args[2].expr, lookup, visiting);
   }
   return "range" in args[1]! ? err("#VALUE!") : evaluateNode(args[1]!.expr, lookup, visiting);
+}
+
+/** IFERROR(value, fallback): the fallback is only evaluated when needed. A cycle is never hidden. */
+function evaluateIfError(args: Arg[], lookup: (key: string) => CellValue, visiting: Set<string>): CellValue {
+  if (args.length < 1 || args.length > 2) return err("#VALUE!");
+  const first = "range" in args[0]! ? err("#VALUE!") : evaluateNode(args[0]!.expr, lookup, visiting);
+  if (!isError(first) || first.error === "#CYCLE!") return first;
+  if (!args[1]) return "";
+  return "range" in args[1] ? err("#VALUE!") : evaluateNode(args[1].expr, lookup, visiting);
 }
 
 function expandRange(range: [string, string], lookup: (key: string) => CellValue): CellValue[] | CellError {

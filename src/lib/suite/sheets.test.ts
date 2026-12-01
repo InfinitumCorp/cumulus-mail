@@ -137,3 +137,53 @@ test("a stored payload is sanitized: keys normalized, caps kept", () => {
   assert.ok("A1" in clean[0]!.cells);
   assert.deepEqual(Object.keys(clean[1]!.cells), ["C5"]);
 });
+
+test("more functions: maths, text, logic", () => {
+  const cells = { A1: "3", A2: "1", A3: "4", A4: "2", B1: " Cumulus  Suite ", B2: "" };
+  assert.equal(value("=PRODUCT(A1:A4)", cells), "24");
+  assert.equal(value("=MEDIAN(A1:A4)", cells), "2.5");
+  assert.equal(value("=MEDIAN(A1:A3)", cells), "3");
+  assert.equal(value("=COUNTA(A1:B2)", cells), "3");
+  assert.equal(value("=COUNTBLANK(A1:B2)", cells), "1");
+  assert.equal(value("=MOD(-7, 3)"), "2");
+  assert.equal(value("=MOD(1, 0)"), "#DIV/0!");
+  assert.equal(value("=POWER(2, 10)"), "1024");
+  assert.equal(value("=SQRT(16)"), "4");
+  assert.equal(value("=SQRT(-1)"), "#NUM!");
+  assert.equal(value("=INT(-2.5)"), "-3");
+  assert.equal(value("=ROUNDUP(2.01)"), "3");
+  assert.equal(value("=ROUNDDOWN(-2.99, 1)"), "-2.9");
+  assert.equal(value("=ROUNDUP(0.1+0.2, 1)"), "0.3");
+  assert.equal(value("=AND(A1>2, A2=1)", cells), "TRUE");
+  assert.equal(value("=OR(A1>5, A2>5)", cells), "FALSE");
+  assert.equal(value("=NOT(A1>5)", cells), "TRUE");
+  assert.equal(value('=CONCAT("x", A1, "-", A2)', cells), "x3-1");
+  assert.equal(value("=LEN(B1)", cells), "16");
+  assert.equal(value("=TRIM(B1)", cells), "Cumulus Suite");
+  assert.equal(value("=UPPER(TRIM(B1))", cells), "CUMULUS SUITE");
+  assert.equal(value("=LOWER(\"ABC\")"), "abc");
+  assert.equal(value('=LEFT("Cumulus", 3)'), "Cum");
+  assert.equal(value('=RIGHT("Cumulus")'), "s");
+  assert.equal(value('=MID("Cumulus", 3, 3)'), "mul");
+  assert.equal(value('=MID("Cumulus", 0, 3)'), "#VALUE!");
+  assert.equal(value("=NOPE(1)"), "#NAME?");
+});
+
+test("IFERROR replaces an error, evaluates the fallback only when needed, and never hides a cycle", () => {
+  assert.equal(value("=IFERROR(1/0, 7)"), "7");
+  assert.equal(value('=IFERROR(4, NOPE())'), "4");
+  assert.equal(value("=IFERROR(1/0)"), "");
+  assert.equal(evaluateSheet({ A1: "=IFERROR(A1, 0)" }).A1, "#CYCLE!");
+});
+
+test("SUMIF, COUNTIF and AVERAGEIF take a value or a comparison", () => {
+  const cells = { A1: "apple", A2: "pear", A3: "Apple", A4: "plum", B1: "10", B2: "20", B3: "30", B4: "40", C1: "5", C2: "15", C3: "x" };
+  assert.equal(value('=SUMIF(A1:A4, "apple", B1:B4)', cells), "40");
+  assert.equal(value('=COUNTIF(A1:A4, "<>apple")', cells), "2");
+  assert.equal(value('=SUMIF(B1:B4, ">15")', cells), "90");
+  assert.equal(value('=COUNTIF(B1:B4, ">=20")', cells), "3");
+  assert.equal(value("=COUNTIF(B1:B4, 30)", cells), "1");
+  assert.equal(value('=AVERAGEIF(C1:C3, ">0")', cells), "10");
+  assert.equal(value('=AVERAGEIF(C1:C3, ">100")', cells), "#DIV/0!");
+  assert.equal(value('=COUNTIF(A1:A4, "<p")', cells), "2");
+});
