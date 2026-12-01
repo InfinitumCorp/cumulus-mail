@@ -8,7 +8,7 @@ export const dialNode: SmtpDial = async (host, port, implicitTls) => {
   const net = await import("node:net");
   const tls = await import("node:tls");
   let socket: import("node:net").Socket = implicitTls
-    ? tls.connect({ host, port, servername: host })
+    ? tls.connect({ host, port, ...sni(net, host) })
     : net.connect({ host, port });
   await new Promise<void>((resolve, reject) => {
     socket.once(implicitTls ? "secureConnect" : "connect", () => resolve());
@@ -58,7 +58,7 @@ export const dialNode: SmtpDial = async (host, port, implicitTls) => {
       }),
     startTls: async () => {
       socket.removeAllListeners("data");
-      const upgraded = tls.connect({ socket, servername: host });
+      const upgraded = tls.connect({ socket, host, ...sni(net, host) });
       await new Promise<void>((resolve, reject) => {
         upgraded.once("secureConnect", () => resolve());
         upgraded.once("error", reject);
@@ -73,3 +73,11 @@ export const dialNode: SmtpDial = async (host, port, implicitTls) => {
   };
   return api;
 };
+
+/**
+ * SNI names a host, never an address: Node refuses an IP as servername. The certificate is still
+ * checked against `host` (an IP is matched against the certificate's IP entries).
+ */
+function sni(net: typeof import("node:net"), host: string): { servername?: string } {
+  return net.isIP(host) ? {} : { servername: host };
+}
