@@ -30,6 +30,9 @@ Done:
 - **Dependencies**: `npm audit` is clean (minimatch 11.0.10, cross-spawn 7.1.2; both are lint tooling only).
 
 Checks on DESKTOP-TUMOL3M: typecheck clean. Lint has 0 errors. `npm test` (991 tests) passes. `npm run build` succeeds. i18n is current.
+`npm run test:e2e` passes 70 of 70 in Chromium, including the Drive, Docs, Sheets and Meet views. The Russian
+dates e2e now pins its browser to UTC, as CI is, because the reader shows the viewer's own time zone after
+hydration.
 
 ## Open
 
