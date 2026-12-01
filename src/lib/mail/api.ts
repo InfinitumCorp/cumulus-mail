@@ -421,6 +421,20 @@ export const driveUpload = createServerFn({ method: "POST" })
     return driveUploadForSession(context.userId, data, context.bearerToken);
   });
 
+/** Keep an empty Drive folder (a metadata row, no bytes). */
+export const driveCreateFolder = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    rejectCallerTenant(input);
+    const value = input as { path?: unknown };
+    if (typeof value?.path !== "string" || !value.path.trim() || value.path.length > 400) throw new Error("Name the folder");
+    return { path: value.path };
+  })
+  .handler(async ({ context, data }) => {
+    const { driveCreateFolderForSession } = await import("./mailbox.server");
+    return driveCreateFolderForSession(context.userId, data.path, context.bearerToken);
+  });
+
 /** One file's bytes, for download or preview. */
 export const driveDownload = createServerFn({ method: "POST" })
   .middleware([authMiddleware])

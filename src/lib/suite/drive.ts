@@ -74,7 +74,8 @@ export function driveFolders(files: DriveFile[]): string[] {
   const folders = new Set<string>();
   for (const file of files) {
     if (file.trashed) continue;
-    let path = file.folder;
+    // A folder row (New folder) names a folder of its own, even with nothing in it yet.
+    let path = file.contentType === FOLDER_TYPE ? (file.folder ? `${file.folder}/${file.name}` : file.name) : file.folder;
     while (path) {
       folders.add(path);
       const cut = path.lastIndexOf("/");

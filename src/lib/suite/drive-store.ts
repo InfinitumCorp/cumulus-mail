@@ -14,6 +14,7 @@ import { assertId } from "../mail/snapshot.ts";
 import {
   driveFileName,
   driveFolderPath,
+  FOLDER_TYPE,
   MAX_DRIVE_FILE_BYTES,
   MAX_DRIVE_FILES,
   sanitizeDriveFile,
@@ -135,6 +136,7 @@ export async function readDriveFile(
   );
   const row = rows[0];
   if (!row) throw new Error("No such file");
+  if (!row.object_key) throw new Error("A folder has no bytes to download");
   const stored = await storage.get(row.object_key);
   if (!stored) throw new Error("Stored file is missing");
   if (stored.sha256 !== row.sha256) throw new Error("Stored file checksum does not match its record");
@@ -185,7 +187,7 @@ export async function deleteDriveFile(db: MailQuery, storage: TenantBlobs, tenan
     `delete from cumulus_mail.drive_files where tenant_id = $1 and id = $2 returning object_key`,
     [tenantId, fileId],
   );
-  for (const row of rows) await storage.delete(row.object_key);
+  for (const row of rows) if (row.object_key) await storage.delete(row.object_key);
 }
 
 /** Empty the trash: every trashed row and its bytes. */
@@ -195,6 +197,38 @@ export async function emptyDriveTrash(db: MailQuery, storage: TenantBlobs, tenan
     `delete from cumulus_mail.drive_files where tenant_id = $1 and trashed returning object_key`,
     [tenantId],
   );
-  for (const row of rows) await storage.delete(row.object_key);
+  for (const row of rows) if (row.object_key) await storage.delete(row.object_key);
   return rows.length;
+}
+
+/**
+ * Keep an empty folder: a metadata row of FOLDER_TYPE with no bytes (empty object key, size 0),
+ * so a folder made with "New folder" is still there after a reload. Its name is the last
+ * segment of the path and its folder the parent. Asking again for the same path returns the
+ * existing row.
+ */
+export async function createDriveFolder(db: MailQuery, tenantId: string, path: unknown): Promise<DriveFile> {
+  assertTenantId(tenantId);
+  const clean = driveFolderPath(path);
+  if (!clean) throw new Error("Name the folder");
+  const cut = clean.lastIndexOf("/");
+  const name = clean.slice(cut + 1);
+  const parent = cut > 0 ? clean.slice(0, cut) : "";
+  const existing = (await listDriveFiles(db, tenantId)).find(
+    (file) => file.contentType === FOLDER_TYPE && !file.trashed && file.name === name && file.folder === parent,
+  );
+  if (existing) return existing;
+  const rows = await db.query<{ count: string | number }>(
+    `select count(*) as count from cumulus_mail.drive_files where tenant_id = $1 and trashed = false`,
+    [tenantId],
+  );
+  if (Number(rows[0]?.count ?? 0) >= MAX_DRIVE_FILES) throw new Error(`Drive holds up to ${MAX_DRIVE_FILES} files.`);
+  const id = newId("drv");
+  await db.query(
+    `insert into cumulus_mail.drive_files (
+       tenant_id, id, name_enc, folder_enc, size, content_type, sha256, object_key, starred, trashed, created_at, updated_at
+     ) values ($1,$2,$3,$4,0,$5,'','',false,false,now(),now())`,
+    [tenantId, id, sealText(tenantId, name), sealText(tenantId, parent), FOLDER_TYPE],
+  );
+  return { id, name, size: 0, contentType: FOLDER_TYPE, folder: parent, starred: false, trashed: false, at: new Date().toISOString() };
 }

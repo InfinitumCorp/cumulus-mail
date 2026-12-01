@@ -6,6 +6,7 @@ import { storageUsedBytes } from "../mail/records.ts";
 import { referencedBlobs } from "../mail/blob-sweeper.ts";
 import { createHarness, profile } from "../mail/test-support.ts";
 import {
+  createDriveFolder,
   deleteDriveFile,
   DRIVE_STORAGE_FULL,
   emptyDriveTrash,
@@ -15,7 +16,7 @@ import {
   readDriveFile,
   updateDriveFile,
 } from "./drive-store.ts";
-import { MAX_DRIVE_FILES } from "./drive.ts";
+import { driveFolders, FOLDER_TYPE, MAX_DRIVE_FILES } from "./drive.ts";
 
 const TENANT = "drive-a";
 const enc = (text: string) => bytesToBase64(new TextEncoder().encode(text));
@@ -175,4 +176,27 @@ test("with storage enforcement on, an upload that would pass the plan quota is r
   // A file that fits still goes in.
   const fits = await putDriveFile(db, storage, TENANT, { name: "fits.txt", dataBase64: enc("abc") }, { enforceStorage: true });
   assert.equal(fits.size, 3);
+});
+
+test("an empty folder is a row with no bytes; it lists, survives a reload, and is never read or swept", async (t) => {
+  const { db, storageFor, close } = await setup();
+  t.after(close);
+  const storage = storageFor(TENANT);
+  const folder = await createDriveFolder(db, TENANT, "Work/../Plans");
+  assert.equal(folder.name, "Plans");
+  assert.equal(folder.folder, "Work");
+  assert.equal(folder.contentType, FOLDER_TYPE);
+  assert.equal(folder.size, 0);
+  const again = await createDriveFolder(db, TENANT, "/Work/Plans/");
+  assert.equal(again.id, folder.id, "same path, same row");
+  assert.deepEqual(driveFolders(await listDriveFiles(db, TENANT)), ["Work", "Work/Plans"]);
+  await assert.rejects(() => readDriveFile(db, storage, TENANT, folder.id), /no bytes/);
+  await assert.rejects(() => createDriveFolder(db, TENANT, " / .. "), /Name the folder/);
+  const referenced = await referencedBlobs(db);
+  assert.equal([...referenced].filter((key) => key.startsWith(`${TENANT}/`)).length, 0);
+  // Trashing and emptying the trash removes the row without touching storage.
+  await updateDriveFile(db, TENANT, folder.id, { trashed: true });
+  assert.equal(await emptyDriveTrash(db, storage, TENANT), 1);
+  await deleteDriveFile(db, storage, TENANT, folder.id);
+  assert.deepEqual(await listDriveFiles(db, TENANT), []);
 });

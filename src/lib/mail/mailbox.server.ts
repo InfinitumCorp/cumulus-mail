@@ -736,6 +736,14 @@ export async function driveUploadForSession(
   });
 }
 
+export async function driveCreateFolderForSession(contextUserId: string, path: string, bearerToken?: string) {
+  const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
+  const db = await database();
+  await openMailbox(db, tenantId, profile);
+  const { createDriveFolder } = await import("../suite/drive-store.ts");
+  return createDriveFolder(db, tenantId, path);
+}
+
 export async function driveDownloadForSession(
   contextUserId: string,
   fileId: string,

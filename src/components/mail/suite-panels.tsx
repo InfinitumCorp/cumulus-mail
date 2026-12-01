@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Copy, FileText, Folder, Mic, MicOff, Plus, Star, Table2, Trash2, Upload, Video, VideoOff, X } from "lucide-react";
-import { driveDelete, driveDownload, driveEmptyTrash, driveList, driveUpdate, driveUpload } from "@/lib/mail/api";
+import { driveCreateFolder, driveDelete, driveDownload, driveEmptyTrash, driveList, driveUpdate, driveUpload } from "@/lib/mail/api";
 import { base64ToBytes, bytesToBase64 } from "@/lib/mail/bytes";
 import { docExcerpt, newDoc, sortDocs, wordCount, withDocBody, withDocTitle, type SuiteDoc } from "@/lib/suite/docs";
 import {
@@ -431,12 +431,14 @@ export function DrivePanel() {
   }
 
   const live = (files ?? []).filter((file) => !file.trashed);
+  // Folder rows show as folder entries (driveFolders), not as files to download.
+  const isFile = (file: DriveFile) => file.contentType !== FOLDER_TYPE;
   const shown =
     section.kind === "trash"
       ? (files ?? []).filter((file) => file.trashed)
       : section.kind === "starred"
         ? live.filter((file) => file.starred)
-        : live.filter((file) => file.folder === section.folder);
+        : live.filter((file) => isFile(file) && file.folder === section.folder);
   const usage = driveUsage(files ?? []);
   const sections: Array<{ key: DriveSection; label: string; icon: typeof Folder }> = [
     { key: { kind: "folder", folder: "" }, label: "My Drive", icon: Folder },
@@ -497,8 +499,8 @@ export function DrivePanel() {
                 if (!name?.trim()) return;
                 const folder = [...(section.folder ? section.folder.split("/") : []), name.trim().slice(0, 60)].join("/");
                 void run("Could not create the folder.", async () => {
-                  // A folder exists once a file lives in it (drive.ts driveFolders); create it by
-                  // remembering the path on the section itself — nothing is stored until a file is.
+                  // Stored as a folder row (drive-store.ts createDriveFolder), so it survives a reload empty.
+                  await driveCreateFolder({ data: { path: folder } });
                   setSection({ kind: "folder", folder });
                 });
               }}
