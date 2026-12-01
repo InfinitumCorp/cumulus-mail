@@ -7,8 +7,11 @@ import { test } from "node:test";
 // so the script must keep the globs that pick up every test file.
 test("npm test runs every test file, by glob", () => {
   const { scripts } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  for (const glob of ["'scripts/**/*.test.mjs'", "'src/**/*.test.ts'", "'workers/**/*.test.ts'"]) {
+  // Double quotes: cmd.exe (npm's shell on Windows) passes single quotes through literally, and node
+  // then globs for a file named 'src/**/*.test.ts' with the quotes, finding nothing and passing.
+  for (const glob of ['"scripts/**/*.test.mjs"', '"src/**/*.test.ts"', '"workers/**/*.test.ts"']) {
     assert.ok(scripts.test.includes(glob), `npm test must include ${glob}`);
   }
+  assert.doesNotMatch(scripts.test, /'[^']*\*\*[^']*'/, "single-quoted globs match nothing on Windows");
   assert.doesNotMatch(scripts.test, /src\/lib\/[\w/-]+\.test\.ts/, "npm test must not list single test files");
 });

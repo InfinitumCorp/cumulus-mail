@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import pg from "pg";
 
-const script = new URL("./migrate.mjs", import.meta.url).pathname;
+const script = fileURLToPath(new URL("./migrate.mjs", import.meta.url));
 const run = (env, args = ["--status"]) =>
   spawnSync(process.execPath, [script, ...args], { env: { ...process.env, ...env }, encoding: "utf8" });
 

@@ -11,11 +11,12 @@
  * report endpoint and that reports posted there become `csp.violation` metric lines, and that no page
  * carries the grok.com platform script or a CSP allowance for it (VITE_GROK_EXTENSIONS is off by default).
  */
+import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { chromium } from "playwright";
 import { projectRoot } from "./nitro-preset.mjs";
 
@@ -180,4 +181,4 @@ async function main() {
   process.exit(failed ? 1 : 0);
 }
 
-if (process.argv[1] && import.meta.url.endsWith("csp-check.mjs")) await main();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();

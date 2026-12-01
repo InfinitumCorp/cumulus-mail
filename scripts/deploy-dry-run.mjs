@@ -10,9 +10,10 @@
  *
  * The Russia image and the local smoke runs are in docs/deploy/dry-run.md.
  */
+import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { readdirSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 import { readFileSync } from "node:fs";
 import { main as guard } from "./deploy-guard.mjs";
@@ -36,10 +37,15 @@ export function missingModules(serverFiles, uploadedFiles) {
   return serverFiles.filter((file) => /\.(mjs|js)$/.test(file) && !uploaded.has(file));
 }
 
+// npm and npx are .cmd shims on Windows, which execFileSync only starts through a shell.
+const WIN = process.platform === "win32";
+const bin = (name) => (WIN ? `${name}.cmd` : name);
+
 function dryRun(cwd, outdir) {
-  execFileSync("npx", [...WRANGLER, "deploy", "--dry-run", "--outdir", outdir, "--config", "wrangler.deploy.json"], {
+  execFileSync(bin("npx"), [...WRANGLER, "deploy", "--dry-run", "--outdir", outdir, "--config", "wrangler.deploy.json"], {
     cwd,
     stdio: ["ignore", "inherit", "inherit"],
+    shell: WIN,
   });
 }
 
@@ -57,7 +63,7 @@ export function run(targets = ["inbound", "api"]) {
     report.push({ worker: "inbound", modules: files.length, gzip: gzipSize(files, dir), missing: [] });
   }
   if (targets.includes("api")) {
-    execFileSync("npm", ["run", "build:workers"], { cwd: root, stdio: "inherit" });
+    execFileSync(bin("npm"), ["run", "build:workers"], { cwd: root, stdio: "inherit", shell: WIN });
     guard(["api", "--hyperdrive-id", DUMMY_HYPERDRIVE]);
     const dir = join(out, "api");
     dryRun(join(root, ".output/server"), dir);
@@ -79,7 +85,7 @@ export function run(targets = ["inbound", "api"]) {
   return ok;
 }
 
-if (process.argv[1] && import.meta.url.endsWith("deploy-dry-run.mjs")) {
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const asked = process.argv.slice(2).filter((a) => a === "api" || a === "inbound");
   process.exit(run(asked.length ? asked : undefined) ? 0 : 1);
 }

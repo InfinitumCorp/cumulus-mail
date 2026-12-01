@@ -1,0 +1,11 @@
+# One line ending everywhere: tests read workflow and config files byte for byte, and a Windows
+# checkout with core.autocrlf=true would otherwise hand them CRLF.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.ico binary
+*.woff2 binary
+*.jar binary
+*.keystore binary
+*.bat text eol=crlf
+*.cmd text eol=crlf
