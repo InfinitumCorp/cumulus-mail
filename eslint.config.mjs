@@ -13,7 +13,13 @@ export default tseslint.config(
       ".output/**",
       ".vercel/**",
       ".nitro/**",
-      "node_modules/**",
+      "**/node_modules/**",
+      // Native shells: Gradle/Xcode outputs and Capacitor's copied web assets are generated.
+      "apps/capacitor/android/**/build/**",
+      "apps/capacitor/android/app/src/main/assets/**",
+      "apps/capacitor/ios/App/App/public/**",
+      "apps/capacitor/ios/**/build/**",
+      "apps/capacitor/www/**",
       "src/routeTree.gen.ts",
       // Copy of infinitum-nexus/packages/firm/suite, linted and tested there.
       "src/lib/firm/firm-suite.js",
