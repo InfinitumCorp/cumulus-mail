@@ -117,14 +117,31 @@ export function withLocalBin(env, root) {
   return { ...env, [key]: current ? `${bin}${delimiter}${current}` : bin };
 }
 
+/**
+ * Leading `NAME=value` arguments, as a POSIX shell takes them before a command. npm runs scripts
+ * through cmd.exe on Windows, which has no such syntax, so `build:node` and `build:workers` pass
+ * their NITRO_PRESET here instead of in front of `node`.
+ */
+export function splitAssignments(argv) {
+  const assignments = {};
+  let index = 0;
+  for (; index < argv.length; index += 1) {
+    const match = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(argv[index]);
+    if (!match) break;
+    assignments[match[1]] = match[2];
+  }
+  return { assignments, rest: argv.slice(index) };
+}
+
 function main(argv) {
-  const [command, ...args] = argv;
+  const { assignments, rest } = splitAssignments(argv);
+  const [command, ...args] = rest;
   if (!command) {
-    console.error("usage: node scripts/with-app-env.mjs <command> [args…]");
+    console.error("usage: node scripts/with-app-env.mjs [NAME=value…] <command> [args…]");
     process.exit(2);
   }
   const root = process.env.GROK_APP_ENV_ROOT?.trim() || projectRoot();
-  const env = withLocalBin(mergeAppEnv(readAppEnv(root), process.env), root);
+  const env = withLocalBin({ ...mergeAppEnv(readAppEnv(root), process.env), ...assignments }, root);
   // On Windows the bare commands npm puts on PATH (vite, …) are .cmd shims, which spawn only finds
   // through a shell. A full path (node.exe) is started directly, so spaces in it are no problem.
   const viaShell = process.platform === "win32" && !/[\\/]/.test(command);

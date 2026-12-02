@@ -139,9 +139,19 @@ test("withLocalBin puts node_modules/.bin first on PATH once, keeping the key's 
   const { withLocalBin } = await import("./with-app-env.mjs");
   const { delimiter, join } = await import("node:path");
   const bin = join("/repo", "node_modules", ".bin");
-  const windows = withLocalBin({ Path: `C:\Windows${delimiter}C:\node` }, "/repo");
-  assert.equal(windows.Path, `${bin}${delimiter}C:\Windows${delimiter}C:\node`);
+  const windows = withLocalBin({ Path: `/windows${delimiter}/node` }, "/repo");
+  assert.equal(windows.Path, `${bin}${delimiter}/windows${delimiter}/node`);
   assert.equal("PATH" in windows, false);
   assert.equal(withLocalBin(windows, "/repo").Path, windows.Path, "not added twice");
   assert.equal(withLocalBin({}, "/repo").PATH, bin);
+});
+
+test("splitAssignments takes leading NAME=value pairs, like a POSIX shell, and stops at the command", async () => {
+  const { splitAssignments } = await import("./with-app-env.mjs");
+  assert.deepEqual(splitAssignments(["NITRO_PRESET=node-server", "A=", "vite", "build", "X=1"]), {
+    assignments: { NITRO_PRESET: "node-server", A: "" },
+    rest: ["vite", "build", "X=1"],
+  });
+  assert.deepEqual(splitAssignments(["vite"]), { assignments: {}, rest: ["vite"] });
+  assert.deepEqual(splitAssignments(["--flag=1", "vite"]).rest, ["--flag=1", "vite"]);
 });
