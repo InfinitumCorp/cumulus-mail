@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { BridgeApiError, checkServerUrl, httpBridgeApi, type BridgeApi, type SyncPage } from "./client.ts";
 import { CommandFramer, serveConnection } from "./imap-connection.ts";
-import { ImapSession } from "./imap-session.ts";
+import { ImapSession, LoginGuard } from "./imap-session.ts";
 import { loadFolder, MessageCache } from "./imap-folder.ts";
 
 type Row = { uid: number; flags: string[]; date: string; raw: string; expunged?: boolean; modseq: number };
@@ -286,4 +286,16 @@ test("the message cache keeps to its message and byte budgets", async () => {
   assert.equal(got.size, 3);
   assert.ok(cache.size.messages <= 2 && cache.size.bytes <= 4000);
   assert.equal(cache.size.messages, 2); // the 5000-octet message is served but not kept
+});
+
+test("failed logins count across connections; the right password waits out the window", async () => {
+  const { api } = fakeApi(rows());
+  const guard = new LoginGuard(3, 60_000);
+  for (let i = 0; i < 3; i += 1) {
+    const fresh = new ImapSession(api, "bridge-pass", { guard });
+    assert.match((await fresh.handle("a LOGIN me nope"))[0]!, /AUTHENTICATIONFAILED/);
+  }
+  const next = new ImapSession(api, "bridge-pass", { guard });
+  assert.match((await next.handle("b LOGIN me bridge-pass"))[0]!, /too many failed logins/);
+  assert.equal(guard.blocked(Date.now() + 61_000), false);
 });

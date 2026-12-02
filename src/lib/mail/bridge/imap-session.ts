@@ -22,6 +22,27 @@ export function sameSecret(offered: string, expected: string): boolean {
   return diff === 0 && b.length > 0;
 }
 
+/**
+ * Failed LOGINs across every connection of one bridge: after `max` in a window, every LOGIN is refused
+ * until the window ends, so reconnecting does not reset a password-guessing run.
+ */
+export class LoginGuard {
+  private failures: number[] = [];
+  private readonly max: number;
+  private readonly windowMs: number;
+  constructor(max = 10, windowMs = 60_000) {
+    this.max = max;
+    this.windowMs = windowMs;
+  }
+  blocked(now = Date.now()): boolean {
+    this.failures = this.failures.filter((at) => now - at < this.windowMs);
+    return this.failures.length >= this.max;
+  }
+  failed(now = Date.now()): void {
+    this.failures.push(now);
+  }
+}
+
 export class ImapSession {
   authed = false;
   closed = false;
@@ -41,7 +62,10 @@ export class ImapSession {
   /** Set by STARTTLS: the connection must start TLS right after writing the OK. */
   wantsTls = false;
 
-  constructor(api: BridgeApi, password: string, options: { tls?: boolean; cache?: MessageCache } = {}) {
+  private readonly guard: LoginGuard;
+
+  constructor(api: BridgeApi, password: string, options: { tls?: boolean; cache?: MessageCache; guard?: LoginGuard } = {}) {
+    this.guard = options.guard ?? new LoginGuard();
     this.api = api;
     this.password = password;
     this.cache = options.cache ?? new MessageCache();
@@ -117,8 +141,10 @@ export class ImapSession {
     const pass = args[1];
     if (typeof args[0] !== "string" || typeof pass !== "string") throw new ImapParseError("LOGIN needs a user and a password");
     if (this.tlsAvailable && !this.secure) return [`${tag} NO [PRIVACYREQUIRED] run STARTTLS first`];
+    if (this.guard.blocked()) return [`${tag} NO [UNAVAILABLE] too many failed logins, wait a minute`];
     if (this.failures >= 5 || !sameSecret(utf8Of(pass), this.password)) {
       this.failures += 1;
+      this.guard.failed();
       return [`${tag} NO [AUTHENTICATIONFAILED] wrong bridge password`];
     }
     this.authed = true;
