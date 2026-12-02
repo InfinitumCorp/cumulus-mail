@@ -11,6 +11,9 @@ import { changesSince, folderState, type UidRow } from "./uids.ts";
 
 export type SyncRequest = { folder: string; sinceModseq?: number; limit?: number };
 
+/** A changed row, and for a message still in the folder its IMAP flags and INTERNALDATE. */
+export type SyncChange = UidRow & { flags?: string[]; internalDate?: string };
+
 export type SyncResponse = {
   folder: string;
   uidvalidity: number;
@@ -19,7 +22,7 @@ export type SyncResponse = {
   modseq: number;
   /** True when the folder has more changes than this page: call again with the returned modseq. */
   more: boolean;
-  changes: UidRow[];
+  changes: SyncChange[];
 };
 
 /**
@@ -37,8 +40,24 @@ export async function syncFolder(
   const since = Math.max(0, Math.floor(request.sinceModseq ?? 0));
   const limit = Math.min(Math.max(1, Math.floor(request.limit ?? limits.pageSize)), limits.pageSize);
   const state = await folderState(db, tenantId, request.folder, options.now);
-  const changes = await changesSince(db, tenantId, request.folder, since, limit);
-  const last = changes.at(-1);
+  const rows = await changesSince(db, tenantId, request.folder, since, limit);
+  const last = rows.at(-1);
+  // Flags and date come from the message row itself (plain columns, nothing to decrypt), so a client can
+  // answer FETCH FLAGS without downloading the message.
+  const live = rows.filter((row) => !row.expunged).map((row) => row.messageId);
+  const meta = new Map<string, { unread: boolean; starred: boolean; sent_at: string }>();
+  if (live.length) {
+    const found = await db.query<{ id: string; unread: boolean; starred: boolean; sent_at: string }>(
+      `select id, unread, starred, sent_at from cumulus_mail.messages where tenant_id = $1 and folder = $2 and id = any($3::text[])`,
+      [tenantId, request.folder, live],
+    );
+    for (const row of found) meta.set(row.id, row);
+  }
+  const changes: SyncChange[] = rows.map((row) => {
+    const message = row.expunged ? undefined : meta.get(row.messageId);
+    if (!message) return row;
+    return { ...row, flags: imapFlags(message.unread, message.starred, request.folder), internalDate: message.sent_at };
+  });
   return {
     folder: request.folder,
     uidvalidity: state.uidvalidity,
@@ -47,6 +66,11 @@ export async function syncFolder(
     more: changes.length === limit && (last?.modseq ?? 0) < state.modseq,
     changes,
   };
+}
+
+/** The IMAP system flags the app can say of a message: read, starred, and a draft by its folder. */
+export function imapFlags(unread: boolean, starred: boolean, folder: string): string[] {
+  return [unread ? "" : "\\Seen", starred ? "\\Flagged" : "", folder === "drafts" ? "\\Draft" : ""].filter(Boolean);
 }
 
 /**

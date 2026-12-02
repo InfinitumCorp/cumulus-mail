@@ -22,6 +22,7 @@ import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
 import { Route as ApiBillingWebhookRouteImport } from './routes/api/billing/webhook'
 import { Route as ApiBridgeAppendRouteImport } from './routes/api/bridge/append'
 import { Route as ApiBridgeFetchRouteImport } from './routes/api/bridge/fetch'
+import { Route as ApiBridgeFoldersRouteImport } from './routes/api/bridge/folders'
 import { Route as ApiBridgeIdleRouteImport } from './routes/api/bridge/idle'
 import { Route as ApiBridgeMoveRouteImport } from './routes/api/bridge/move'
 import { Route as ApiBridgeSearchRouteImport } from './routes/api/bridge/search'
@@ -97,6 +98,11 @@ const ApiBridgeFetchRoute = ApiBridgeFetchRouteImport.update({
   path: '/api/bridge/fetch',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiBridgeFoldersRoute = ApiBridgeFoldersRouteImport.update({
+  id: '/api/bridge/folders',
+  path: '/api/bridge/folders',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiBridgeIdleRoute = ApiBridgeIdleRouteImport.update({
   id: '/api/bridge/idle',
   path: '/api/bridge/idle',
@@ -158,6 +164,7 @@ export interface FileRoutesByFullPath {
   '/api/billing/webhook': typeof ApiBillingWebhookRoute
   '/api/bridge/append': typeof ApiBridgeAppendRoute
   '/api/bridge/fetch': typeof ApiBridgeFetchRoute
+  '/api/bridge/folders': typeof ApiBridgeFoldersRoute
   '/api/bridge/idle': typeof ApiBridgeIdleRoute
   '/api/bridge/move': typeof ApiBridgeMoveRoute
   '/api/bridge/search': typeof ApiBridgeSearchRoute
@@ -182,6 +189,7 @@ export interface FileRoutesByTo {
   '/api/billing/webhook': typeof ApiBillingWebhookRoute
   '/api/bridge/append': typeof ApiBridgeAppendRoute
   '/api/bridge/fetch': typeof ApiBridgeFetchRoute
+  '/api/bridge/folders': typeof ApiBridgeFoldersRoute
   '/api/bridge/idle': typeof ApiBridgeIdleRoute
   '/api/bridge/move': typeof ApiBridgeMoveRoute
   '/api/bridge/search': typeof ApiBridgeSearchRoute
@@ -207,6 +215,7 @@ export interface FileRoutesById {
   '/api/billing/webhook': typeof ApiBillingWebhookRoute
   '/api/bridge/append': typeof ApiBridgeAppendRoute
   '/api/bridge/fetch': typeof ApiBridgeFetchRoute
+  '/api/bridge/folders': typeof ApiBridgeFoldersRoute
   '/api/bridge/idle': typeof ApiBridgeIdleRoute
   '/api/bridge/move': typeof ApiBridgeMoveRoute
   '/api/bridge/search': typeof ApiBridgeSearchRoute
@@ -233,6 +242,7 @@ export interface FileRouteTypes {
     | '/api/billing/webhook'
     | '/api/bridge/append'
     | '/api/bridge/fetch'
+    | '/api/bridge/folders'
     | '/api/bridge/idle'
     | '/api/bridge/move'
     | '/api/bridge/search'
@@ -257,6 +267,7 @@ export interface FileRouteTypes {
     | '/api/billing/webhook'
     | '/api/bridge/append'
     | '/api/bridge/fetch'
+    | '/api/bridge/folders'
     | '/api/bridge/idle'
     | '/api/bridge/move'
     | '/api/bridge/search'
@@ -281,6 +292,7 @@ export interface FileRouteTypes {
     | '/api/billing/webhook'
     | '/api/bridge/append'
     | '/api/bridge/fetch'
+    | '/api/bridge/folders'
     | '/api/bridge/idle'
     | '/api/bridge/move'
     | '/api/bridge/search'
@@ -306,6 +318,7 @@ export interface RootRouteChildren {
   ApiBillingWebhookRoute: typeof ApiBillingWebhookRoute
   ApiBridgeAppendRoute: typeof ApiBridgeAppendRoute
   ApiBridgeFetchRoute: typeof ApiBridgeFetchRoute
+  ApiBridgeFoldersRoute: typeof ApiBridgeFoldersRoute
   ApiBridgeIdleRoute: typeof ApiBridgeIdleRoute
   ApiBridgeMoveRoute: typeof ApiBridgeMoveRoute
   ApiBridgeSearchRoute: typeof ApiBridgeSearchRoute
@@ -410,6 +423,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiBridgeFetchRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/bridge/folders': {
+      id: '/api/bridge/folders'
+      path: '/api/bridge/folders'
+      fullPath: '/api/bridge/folders'
+      preLoaderRoute: typeof ApiBridgeFoldersRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/bridge/idle': {
       id: '/api/bridge/idle'
       path: '/api/bridge/idle'
@@ -490,6 +510,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiBillingWebhookRoute: ApiBillingWebhookRoute,
   ApiBridgeAppendRoute: ApiBridgeAppendRoute,
   ApiBridgeFetchRoute: ApiBridgeFetchRoute,
+  ApiBridgeFoldersRoute: ApiBridgeFoldersRoute,
   ApiBridgeIdleRoute: ApiBridgeIdleRoute,
   ApiBridgeMoveRoute: ApiBridgeMoveRoute,
   ApiBridgeSearchRoute: ApiBridgeSearchRoute,

@@ -10,6 +10,7 @@ import { assertTenantId } from "../../storage/adapter.ts";
 import type { TenantBlobs } from "../../storage/index.ts";
 import { rebuildMessage } from "../data-export.ts";
 import type { MailQuery } from "../query.ts";
+import { imapFlags } from "./sync.ts";
 import { loadAttachmentMap, previousRawKeys, readMessagesByIds, type StoredAttachment } from "../records.ts";
 
 /** At most this many messages per call, and this many bytes in all: a client asks again for the rest. */
@@ -87,7 +88,7 @@ export async function fetchByUid(
     used += bytes.byteLength;
     out.push({
       uid,
-      flags: [message.unread ? "" : "\\Seen", message.starred ? "\\Flagged" : "", message.folder === "drafts" ? "\\Draft" : ""].filter(Boolean),
+      flags: imapFlags(message.unread, message.starred, message.folder),
       internalDate: message.at,
       rfc822Base64: Buffer.from(bytes).toString("base64"),
     });
