@@ -347,3 +347,33 @@ test("APPEND refuses other folders, other people's From, oversize and full mailb
     await harness.close();
   }
 });
+
+test("an APPENDed sent copy is never delivered again: it was already sent by the client's own SMTP", async () => {
+  const harness = await mailbox("bw-append3");
+  try {
+    await openMailbox(harness.db, "bw-append3-peer", profile("bw-append3-peer", "bw-append3-peer@cumuluscloud.app", "Peer"));
+    const raw = new TextEncoder().encode(
+      [
+        "From: Ada <bw-append3@cumuluscloud.app>",
+        "To: Peer <bw-append3-peer@cumuluscloud.app>",
+        "Subject: Already sent",
+        "Date: Tue, 10 Nov 2026 09:30:00 +0000",
+        "Content-Type: text/plain",
+        "",
+        "Sent elsewhere.",
+      ].join("\r\n"),
+    );
+    const appended = await appendSentCopy(harness.db, harness.storageFor, "bw-append3", { folder: "sent", raw }, { env: WRITE });
+    const { deliverPending } = await import("../delivery.ts");
+    await deliverPending(harness.db, harness.storageFor, "bw-append3");
+    const copies = await harness.db.query(`select id from cumulus_mail.messages where tenant_id = 'bw-append3-peer'`);
+    assert.deepEqual(copies, [], "the peer got no second copy");
+    const marked = await harness.db.query(
+      `select 1 from cumulus_mail.deliveries where sender_tenant = 'bw-append3' and message_id = $1`,
+      [appended.messageId],
+    );
+    assert.equal(marked.length, 1, "the copy is recorded as already delivered");
+  } finally {
+    await harness.close();
+  }
+});

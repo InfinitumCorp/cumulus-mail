@@ -228,6 +228,12 @@ export async function appendSentCopy(
     attachments: attachments.map(({ objectKey: _objectKey, ...file }) => file),
     headers: parsed.headers,
   };
+  // The client already sent this through its own SMTP. Without a deliveries row, deliverPending (run on the
+  // next app save) would treat it as unsent and deliver it a second time.
+  await db.query(
+    `insert into cumulus_mail.deliveries (sender_tenant, message_id) values ($1, $2) on conflict do nothing`,
+    [tenantId, id],
+  );
   await insertMessage(db, tenantId, message, rawSaved.blobId);
   for (const file of attachments) await insertAttachment(db, tenantId, id, file);
   const uid = await touchMessage(db, tenantId, "sent", id, options.now);
