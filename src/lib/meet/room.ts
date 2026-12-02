@@ -46,3 +46,28 @@ export function meetDisplayName(name: string | undefined): string {
 
 /** Mesh calls stay small: past this many devices the view warns audio may suffer. */
 export const MEET_MESH_LIMIT = 6;
+
+/**
+ * Drop the tiles of devices that left: the mesh closes their connection when the
+ * roster stops listing them, and their stream would otherwise stay on screen frozen.
+ * Returns true when anything was removed.
+ */
+export function pruneRemotes<T>(remotes: Map<string, T>, alive: Iterable<string>): boolean {
+  const keep = new Set(alive);
+  let changed = false;
+  for (const id of [...remotes.keys()]) {
+    if (!keep.has(id)) {
+      remotes.delete(id);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+/**
+ * The name a tile shows: the one the device announced over the mesh, else the roster's,
+ * else "Guest" — never the raw device id.
+ */
+export function remoteName(announced: string | undefined, roster: string | undefined): string {
+  return meetDisplayName(announced || roster);
+}

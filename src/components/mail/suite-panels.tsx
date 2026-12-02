@@ -16,7 +16,7 @@ import {
   type SuiteSheet,
 } from "@/lib/suite/sheets";
 import { driveFolders, driveSizeLabel, driveUsage, folderCrumbs, FOLDER_TYPE, planDriveUpload, sortDriveRows, type DriveFile } from "@/lib/suite/drive";
-import { meetDisplayName, meetPeerId, newMeetCode, normalizeMeetCode, MEET_MESH_LIMIT } from "@/lib/meet/room";
+import { meetDisplayName, meetPeerId, newMeetCode, normalizeMeetCode, pruneRemotes, remoteName, MEET_MESH_LIMIT } from "@/lib/meet/room";
 import { P2PRoom, type PeerInfo } from "@/lib/multiplayer/p2p";
 import { saveFile } from "@/lib/save-file";
 
@@ -630,6 +630,10 @@ export function MeetPanel({ displayName }: { displayName: string }) {
   const roomRef = useRef<P2PRoom | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const remoteRef = useRef<Map<string, { name: string; stream: MediaStream; connected: boolean }>>(new Map());
+  // Names each device announced over the mesh, kept apart from the tiles: a hello can arrive before
+  // the first media track, and a tile made later still shows the right name.
+  const namesRef = useRef<Map<string, string>>(new Map());
+  const startingRef = useRef(false);
   const remoteVideoRefs = useRef<Map<string, HTMLVideoElement>>(new Map());
 
   const attachRemote = useCallback(() => {
@@ -649,19 +653,40 @@ export function MeetPanel({ displayName }: { displayName: string }) {
     localStreamRef.current = null;
     remoteRef.current.clear();
     remoteVideoRefs.current.clear();
+    namesRef.current.clear();
     setPeers([]);
+    // The next meeting starts with a live microphone and camera (new tracks), so the toggles do too.
+    setMuted(false);
+    setCameraOff(false);
     setStage("lobby");
     setCode("");
   }, []);
-  useEffect(() => stop, [stop]);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      stop();
+    };
+  }, [stop]);
 
   async function start(room: string) {
+    // A second click while the camera prompt is open would open a second room and leak its stream.
+    if (startingRef.current || roomRef.current) return;
+    startingRef.current = true;
     setNotice("");
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
     } catch {
       setNotice("Camera and microphone are not available. Check the browser's permission for this site.");
+      return;
+    } finally {
+      startingRef.current = false;
+    }
+    if (!mountedRef.current) {
+      // The view closed while the permission prompt was open: release the camera at once.
+      for (const track of stream.getTracks()) track.stop();
       return;
     }
     localStreamRef.current = stream;
@@ -674,6 +699,10 @@ export function MeetPanel({ displayName }: { displayName: string }) {
       media: stream,
       onPeersChanged: (list) => {
         setPeers(list);
+        // A device that left the roster takes its tile with it.
+        const alive = list.map((peer) => peer.id);
+        pruneRemotes(namesRef.current, alive);
+        if (pruneRemotes(remoteRef.current, alive)) setRemoteVersion((version) => version + 1);
         // The roster carries ids; names travel over the encrypted-by-peer channel.
         roomInstance.send({ meet: "hello", name });
       },
@@ -681,14 +710,18 @@ export function MeetPanel({ displayName }: { displayName: string }) {
         const message = data as { meet?: unknown; name?: unknown } | null;
         if (message?.meet !== "hello" || typeof message.name !== "string") return;
         const clean = meetDisplayName(message.name);
-        const entry = remoteRef.current.get(from) ?? { name: clean, stream: new MediaStream(), connected: true };
-        if (entry.name === clean) return;
+        namesRef.current.set(from, clean);
+        const entry = remoteRef.current.get(from);
+        if (!entry || entry.name === clean) return;
         remoteRef.current.set(from, { ...entry, name: clean });
         setRemoteVersion((version) => version + 1);
       },
       onTrack: (from, event) => {
-        const entry = remoteRef.current.get(from) ?? { name: from, stream: new MediaStream(), connected: true };
-        entry.stream.addTrack(event.track);
+        const rosterName = roomInstance.peerList().find((peer) => peer.id === from)?.name;
+        const entry = remoteRef.current.get(from) ?? { name: remoteName(namesRef.current.get(from), rosterName), stream: new MediaStream(), connected: true };
+        // A renegotiated pair sends a fresh track of the same kind; the stale one would hold the tile.
+        for (const old of entry.stream.getTracks()) if (old.kind === event.track.kind && old.id !== event.track.id) entry.stream.removeTrack(old);
+        if (!entry.stream.getTrackById(event.track.id)) entry.stream.addTrack(event.track);
         remoteRef.current.set(from, entry);
         setRemoteVersion((version) => version + 1);
       },

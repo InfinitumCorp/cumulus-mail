@@ -43,3 +43,25 @@ test("the roster shows a name, never an address", () => {
   assert.equal(meetDisplayName(undefined), "Guest");
   assert.equal(meetDisplayName("a\r\nb".padEnd(200, "x")).length, 60);
 });
+
+test("tiles of devices that left are dropped, the rest kept", async () => {
+  const { pruneRemotes } = await import("./room.ts");
+  const remotes = new Map([
+    ["a", 1],
+    ["b", 2],
+    ["c", 3],
+  ]);
+  assert.equal(pruneRemotes(remotes, ["a", "c"]), true);
+  assert.deepEqual([...remotes.keys()], ["a", "c"]);
+  assert.equal(pruneRemotes(remotes, ["a", "c", "d"]), false);
+  assert.equal(pruneRemotes(remotes, []), true);
+  assert.equal(remotes.size, 0);
+});
+
+test("a tile's name is the announced one, then the roster's, never the device id", async () => {
+  const { remoteName } = await import("./room.ts");
+  assert.equal(remoteName("Alex", "Roster"), "Alex");
+  assert.equal(remoteName(undefined, "Roster"), "Roster");
+  assert.equal(remoteName("", ""), "Guest");
+  assert.equal(remoteName(undefined, undefined), "Guest");
+});
