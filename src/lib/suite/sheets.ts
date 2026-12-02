@@ -1171,6 +1171,9 @@ function evaluateNode(node: Node, lookup: (key: string) => CellValue, visiting: 
     case "call": {
       if (node.name === "IF") return evaluateIf(node.args, lookup, visiting);
       if (node.name === "IFERROR") return evaluateIfError(node.args, lookup, visiting);
+      if (node.name === "IFNA") return evaluateIfError(node.args, lookup, visiting, "#N/A");
+      if (node.name === "IFS") return evaluateIfs(node.args, lookup, visiting);
+      if (node.name === "SWITCH") return evaluateSwitch(node.args, lookup, visiting);
       return callFunction(node.name, node.args, lookup, visiting);
     }
     case "binary": {
@@ -1229,10 +1232,40 @@ function evaluateIf(args: Arg[], lookup: (key: string) => CellValue, visiting: S
 }
 
 /** IFERROR(value, fallback): the fallback is only evaluated when needed. A cycle is never hidden. */
-function evaluateIfError(args: Arg[], lookup: (key: string) => CellValue, visiting: Set<string>): CellValue {
+/** One argument, evaluated only when reached (IFS and SWITCH skip the branches they do not take). */
+function lazyArg(arg: Arg, lookup: (key: string) => CellValue, visiting: Set<string>): CellValue {
+  return "range" in arg ? err("#VALUE!") : evaluateNode(arg.expr, lookup, visiting);
+}
+
+/** IFS(test1, value1, test2, value2, …): the value of the first true test; #N/A when none is. */
+function evaluateIfs(args: Arg[], lookup: (key: string) => CellValue, visiting: Set<string>): CellValue {
+  if (args.length < 2 || args.length % 2) return err("#VALUE!");
+  for (let index = 0; index < args.length; index += 2) {
+    const test = lazyArg(args[index]!, lookup, visiting);
+    if (isError(test)) return test;
+    if (truthy(test)) return lazyArg(args[index + 1]!, lookup, visiting);
+  }
+  return err("#N/A");
+}
+
+/** SWITCH(value, case1, result1, …, [default]): the result of the first equal case, else the default or #N/A. */
+function evaluateSwitch(args: Arg[], lookup: (key: string) => CellValue, visiting: Set<string>): CellValue {
+  if (args.length < 3) return err("#VALUE!");
+  const subject = lazyArg(args[0]!, lookup, visiting);
+  if (isError(subject)) return subject;
+  const pairs = args.length - 1;
+  for (let index = 1; index + 1 < args.length; index += 2) {
+    const candidate = lazyArg(args[index]!, lookup, visiting);
+    if (isError(candidate)) return candidate;
+    if (sameValue(subject, candidate)) return lazyArg(args[index + 1]!, lookup, visiting);
+  }
+  return pairs % 2 ? lazyArg(args[args.length - 1]!, lookup, visiting) : err("#N/A");
+}
+
+function evaluateIfError(args: Arg[], lookup: (key: string) => CellValue, visiting: Set<string>, only?: CellError["error"]): CellValue {
   if (args.length < 1 || args.length > 2) return err("#VALUE!");
   const first = "range" in args[0]! ? err("#VALUE!") : evaluateNode(args[0]!.expr, lookup, visiting);
-  if (!isError(first) || first.error === "#CYCLE!") return first;
+  if (!isError(first) || first.error === "#CYCLE!" || (only && first.error !== only)) return first;
   if (!args[1]) return "";
   return "range" in args[1] ? err("#VALUE!") : evaluateNode(args[1].expr, lookup, visiting);
 }

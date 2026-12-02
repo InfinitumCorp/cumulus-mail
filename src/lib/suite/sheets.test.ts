@@ -372,3 +372,17 @@ test("text and information: FIND, SEARCH, SUBSTITUTE, REPLACE, REPT, PROPER, TEX
   assert.equal(value("=XOR(TRUE, TRUE, TRUE)"), "TRUE");
   assert.equal(value("=NOSUCH(1)"), "#NAME?");
 });
+
+test("IFS, SWITCH and IFNA evaluate only the branch they take", () => {
+  const cells = { A1: "75", A2: "=A2+1" };
+  assert.equal(value('=IFS(A1>=90, "A", A1>=70, "C", TRUE, "F")', cells), "C");
+  assert.equal(value('=IFS(A1>100, "x")', cells), "#N/A");
+  assert.equal(value('=IFS(TRUE, "ok", A2, "never")', cells), "ok");
+  assert.equal(value('=SWITCH(2, 1, "one", 2, "two", "other")'), "two");
+  assert.equal(value('=SWITCH("B", "a", 1, "b", 2)'), "2");
+  assert.equal(value('=SWITCH(9, 1, "one", "other")'), "other");
+  assert.equal(value('=SWITCH(9, 1, "one")'), "#N/A");
+  assert.equal(value('=SWITCH(1, 1, "one", 2, A2)', cells), "one");
+  assert.equal(value('=IFNA(MATCH("z", B1:B2, 0), "none")'), "none");
+  assert.equal(value('=IFNA(1/0, "none")'), "#DIV/0!");
+});
