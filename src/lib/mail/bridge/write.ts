@@ -1,8 +1,8 @@
 /**
- * Bridge writes, phase 2: IMAP MOVE (RFC 6851) and APPEND for sent copies. Off unless both
- * `MAIL_BRIDGE=on` and `MAIL_BRIDGE_WRITE=on`, and only for a token created with the write scope
- * (tokens.ts). Everything else IMAP can write (STORE flags, COPY, EXPUNGE, CREATE/DELETE/RENAME) is still
- * refused by the bridge.
+ * Bridge writes, phase 2: IMAP MOVE (RFC 6851), STORE of \Seen and \Flagged, and APPEND for sent copies.
+ * Off unless both `MAIL_BRIDGE=on` and `MAIL_BRIDGE_WRITE=on`, and only for a token created with the write
+ * scope (tokens.ts). Everything else IMAP can write (other flags, COPY, EXPUNGE, CREATE/DELETE/RENAME) is
+ * still refused by the bridge.
  *
  * Deliberately narrow:
  * - MOVE never targets Drafts (a draft can carry a scheduled send) or Quarantine, and never takes mail out
@@ -22,6 +22,7 @@ import type { MailMessage } from "../model.ts";
 import type { MailQuery } from "../query.ts";
 import { insertAttachment, insertMessage, readSettings } from "../records.ts";
 import { appendMaxBytes } from "./config.ts";
+import { imapFlags } from "./sync.ts";
 import { expungeMessage, folderState, touchMessage } from "./uids.ts";
 import { isCustomFolderId, isSystemFolderId } from "../folders.ts";
 
@@ -96,6 +97,62 @@ export async function moveMessages(
     moved.push([Number(row.uid), await touchMessage(db, tenantId, to, row.message_id, options.now)]);
   }
   return { uidvalidity: state.uidvalidity, moved };
+}
+
+export type FlagChange = { seen?: boolean; flagged?: boolean };
+
+export type FlagsResult = {
+  /** Every requested UID still in the folder, with its IMAP flags after the change. */
+  messages: Array<{ uid: number; flags: string[] }>;
+};
+
+/**
+ * IMAP STORE for the two flags the app keeps: `\Seen` (not unread) and `\Flagged` (starred). A flag left
+ * undefined is not touched. Only rows that really change get a new server_rev (so an open tab's older copy
+ * cannot undo it) and a new modseq (so other IMAP clients see it).
+ */
+export async function setFlags(
+  db: MailQuery,
+  tenantId: string,
+  request: { folder: string; uids: number[]; change: FlagChange },
+  options: { now?: Date } = {},
+): Promise<FlagsResult> {
+  assertTenantId(tenantId);
+  const { folder, change } = request;
+  if (!(await knownFolder(db, tenantId, folder))) throw new BridgeWriteError("bad_folder", "Unknown folder.");
+  const uids = [...new Set(request.uids.filter((u) => Number.isSafeInteger(u) && u > 0))].slice(0, MAX_MOVE);
+  if (uids.length === 0) return { messages: [] };
+  const unread = change.seen === undefined ? null : !change.seen;
+  const starred = change.flagged === undefined ? null : change.flagged;
+
+  const rows = await db.query<{ uid: number | string; message_id: string; unread: boolean; starred: boolean }>(
+    `select u.uid, u.message_id, m.unread, m.starred
+       from cumulus_mail.message_uids u
+       join cumulus_mail.messages m on m.tenant_id = u.tenant_id and m.id = u.message_id and m.folder = u.folder
+      where u.tenant_id = $1 and u.folder = $2 and u.expunged = false and u.uid = any($3::bigint[])
+      order by u.uid`,
+    [tenantId, folder, uids],
+  );
+  const messages: FlagsResult["messages"] = [];
+  for (const row of rows) {
+    let now = { unread: row.unread === true, starred: row.starred === true };
+    const wantUnread = unread ?? now.unread;
+    const wantStarred = starred ?? now.starred;
+    if (wantUnread !== now.unread || wantStarred !== now.starred) {
+      // Still in this folder: if the app moved it meanwhile, leave it.
+      const updated = await db.query<{ unread: boolean; starred: boolean }>(
+        `update cumulus_mail.messages set unread = $4, starred = $5, server_rev = server_rev + 1
+          where tenant_id = $1 and id = $2 and folder = $3
+          returning unread, starred`,
+        [tenantId, row.message_id, folder, wantUnread, wantStarred],
+      );
+      if (!updated[0]) continue;
+      now = { unread: updated[0].unread === true, starred: updated[0].starred === true };
+      await touchMessage(db, tenantId, folder, row.message_id, options.now);
+    }
+    messages.push({ uid: Number(row.uid), flags: imapFlags(now.unread, now.starred, folder) });
+  }
+  return { messages };
 }
 
 export type AppendResult = { uidvalidity: number; uid: number; messageId: string; duplicate: boolean };

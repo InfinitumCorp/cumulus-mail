@@ -315,7 +315,17 @@ function writable(data = rows()) {
     appends.push({ folder, raw: Buffer.from(raw).toString("utf8"), flags });
     return { uidvalidity: 9, uid: 12 };
   };
-  return { ...fake, moves, appends };
+  const stores: string[] = [];
+  fake.api.flags = async (folder, uids, change) => {
+    stores.push(`${folder} ${uids.join(",")} ${JSON.stringify(change)}`);
+    return {
+      messages: uids.map((uid) => ({
+        uid,
+        flags: [change.seen === false ? "" : "\\Seen", change.flagged ? "\\Flagged" : ""].filter(Boolean),
+      })),
+    };
+  };
+  return { ...fake, moves, appends, stores };
 }
 
 test("with writes on: MOVE answers COPYUID and expunges what left; EXAMINE stays read-only", async () => {
@@ -335,8 +345,39 @@ test("with writes on: MOVE answers COPYUID and expunges what left; EXAMINE stays
   assert.deepEqual(moves, ["inbox>f_1 1,2"]);
   assert.equal((await session.handle("g STATUS INBOX (MESSAGES)"))[0], '* STATUS "INBOX" (MESSAGES 0)');
   assert.match((await session.handle("h UID MOVE 1 Nowhere"))[0]!, /^h NO \[TRYCREATE\]/);
-  // STORE still changes nothing.
-  assert.match((await session.handle("i STORE 1 +FLAGS (\\Seen)"))[0]!, /NO \[CANNOT\] read-only bridge/);
+  // COPY is still refused.
+  assert.match((await session.handle("i COPY 1 Sent"))[0]!, /NO \[CANNOT\] read-only bridge/);
+});
+
+test("with writes on: STORE sends \\Seen and \\Flagged, answers FETCH FLAGS, and refuses \\Deleted", async () => {
+  const { api, stores } = writable();
+  const session = new ImapSession(api, "bridge-pass", { writes: true });
+  await session.handle("a LOGIN me bridge-pass");
+  await session.handle("b EXAMINE INBOX");
+  assert.match((await session.handle("c STORE 1 +FLAGS (\\Seen)"))[0]!, /^c NO \[READ-ONLY\]/);
+  await session.handle("d SELECT INBOX");
+  assert.deepEqual(await session.handle("e STORE 1:2 +FLAGS (\\Seen \\Flagged)"), [
+    "* 1 FETCH (FLAGS (\\Seen \\Flagged))",
+    "* 2 FETCH (FLAGS (\\Seen \\Flagged))",
+    "e OK STORE completed",
+  ]);
+  assert.deepEqual(await session.handle("f UID STORE 2 -FLAGS.SILENT (\\Seen)"), ["f OK UID STORE completed"]);
+  assert.deepEqual(await session.handle("g UID STORE 1 FLAGS \\Flagged"), [
+    "* 1 FETCH (UID 1 FLAGS (\\Flagged))",
+    "g OK UID STORE completed",
+  ]);
+  assert.deepEqual(stores, [
+    'inbox 1,2 {"seen":true,"flagged":true}',
+    'inbox 2 {"seen":false}',
+    'inbox 1 {"seen":false,"flagged":true}',
+  ]);
+  // A keyword alone changes nothing on the server, and the answer shows the flags as they are.
+  assert.deepEqual(await session.handle("h STORE 2 +FLAGS ($Forwarded)"), ["* 2 FETCH (FLAGS ())", "h OK STORE completed"]);
+  assert.equal(stores.length, 3);
+  assert.match((await session.handle("i STORE 1 +FLAGS (\\Deleted)"))[0]!, /^i NO \[CANNOT\]/);
+  assert.match((await session.handle("j STORE 1 -FLAGS (\\Deleted)")).at(-1)!, /^j OK/);
+  // The view already has the new flags, so NOOP does not report them again.
+  assert.deepEqual(await session.handle("k NOOP"), ["k OK NOOP completed"]);
 });
 
 test("with writes on: a refused MOVE is a NO and the session stays open", async () => {

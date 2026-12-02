@@ -1,8 +1,8 @@
 /**
  * One IMAP connection of the local bridge: an IMAP4rev1 subset over the server's bridge API. Takes complete
  * commands (literals inlined) and answers response lines. Read-only unless the bridge was started with
- * writes on; then MOVE / UID MOVE (RFC 6851) and APPEND to Sent work, with UIDPLUS response codes.
- * Flags still change only in the web app (STORE is refused).
+ * writes on; then MOVE / UID MOVE (RFC 6851), STORE of \Seen and \Flagged, and APPEND to Sent work, with
+ * UIDPLUS response codes. Other flags are not kept; deleting is a MOVE to Trash (STORE \Deleted is refused).
  */
 import { BridgeApiError, type BridgeApi } from "./client.ts";
 import type { BridgeFolderInfo } from "./folders.ts";
@@ -78,7 +78,7 @@ export class ImapSession {
     options: { tls?: boolean; cache?: MessageCache; guard?: LoginGuard; writes?: boolean } = {},
   ) {
     this.guard = options.guard ?? new LoginGuard();
-    this.writes = (options.writes ?? false) && !!api.move && !!api.append;
+    this.writes = (options.writes ?? false) && !!api.move && !!api.append && !!api.flags;
     this.api = api;
     this.password = password;
     this.cache = options.cache ?? new MessageCache();
@@ -137,6 +137,7 @@ export class ImapSession {
     if (!this.authed) return [`${tag} NO [AUTHENTICATIONFAILED] login first`];
     if (this.writes && command === "APPEND") return this.append(tag, args);
     if (this.writes && command === "MOVE") return this.move(tag, args, false);
+    if (this.writes && command === "STORE") return this.store(tag, args, false);
     if (WRITES.has(command)) return [`${tag} NO [CANNOT] read-only bridge`];
     if (command === "NAMESPACE") return ['* NAMESPACE (("" "/")) NIL NIL', `${tag} OK NAMESPACE completed`];
     if (command === "LIST" || command === "LSUB") return this.list(tag, command, args);
@@ -152,6 +153,7 @@ export class ImapSession {
       const sub = typeof args[0] === "string" ? args[0].toUpperCase() : "";
       if (sub === "FETCH" || sub === "SEARCH") return this.selected(tag, sub, args.slice(1), true);
       if (this.writes && sub === "MOVE") return this.move(tag, args.slice(1), true);
+      if (this.writes && sub === "STORE") return this.store(tag, args.slice(1), true);
       if (WRITES.has(sub) || sub === "EXPUNGE") return [`${tag} NO [CANNOT] read-only bridge`];
       return [`${tag} BAD unsupported UID command`];
     }
@@ -372,6 +374,58 @@ export class ImapSession {
       view.flags.delete(uid);
       view.dates.delete(uid);
     }
+    return [...out, `${tag} OK ${name} completed`];
+  }
+
+  /**
+   * STORE / UID STORE set (+|-)FLAGS[.SILENT] flags. The app keeps \Seen and \Flagged; other flags are
+   * accepted and not kept (the FETCH answer shows what is). \Deleted is refused: clients delete by MOVE to
+   * Trash, and EXPUNGE stays refused, so a \Deleted the server never applies would only mislead.
+   */
+  private async store(tag: string, args: ImapToken[], byUid: boolean): Promise<string[]> {
+    const name = `${byUid ? "UID " : ""}STORE`;
+    const view = this.view;
+    if (!view) return [`${tag} BAD no mailbox selected`];
+    const set = args[0];
+    const item = typeof args[1] === "string" ? args[1].toUpperCase() : "";
+    const match = /^([+-]?)FLAGS(\.SILENT)?$/.exec(item);
+    if (typeof set !== "string" || !match) throw new ImapParseError("STORE needs a sequence set and FLAGS");
+    if (this.readOnly) return [`${tag} NO [READ-ONLY] mailbox opened with EXAMINE`];
+    const list = (Array.isArray(args[2]) ? args[2] : args.slice(2)).map((flag) => (typeof flag === "string" ? flag.toLowerCase() : ""));
+    const mode = match[1] || "=";
+    if (mode !== "-" && list.includes("\\deleted")) {
+      return [`${tag} NO [CANNOT] delete by moving to Trash; \\Deleted is not kept`];
+    }
+    const seen = list.includes("\\seen");
+    const flagged = list.includes("\\flagged");
+    const change: { seen?: boolean; flagged?: boolean } =
+      mode === "=" ? { seen, flagged }
+      : mode === "+" ? { ...(seen ? { seen: true } : {}), ...(flagged ? { flagged: true } : {}) }
+      : { ...(seen ? { seen: false } : {}), ...(flagged ? { flagged: false } : {}) };
+    const inSet = parseSequenceSet(set, byUid ? (view.uids.at(-1) ?? 0) : view.uids.length);
+    const uids = view.uids.filter((uid, index) => inSet(byUid ? uid : index + 1));
+    const after = new Map<number, string[]>();
+    if (uids.length && (change.seen !== undefined || change.flagged !== undefined)) {
+      try {
+        for (let start = 0; start < uids.length; start += 500) {
+          const answer = await this.api.flags!(view.info.id, uids.slice(start, start + 500), change);
+          for (const message of answer.messages) after.set(message.uid, message.flags);
+        }
+      } catch (error) {
+        const no = this.refused(tag, error);
+        if (no) return no;
+        throw error;
+      }
+    }
+    // Keep the view in step, so the next NOOP does not report the same change again.
+    for (const [uid, flags] of after) view.flags.set(uid, flags);
+    if (match[2]) return [`${tag} OK ${name} completed`];
+    const out: string[] = [];
+    view.uids.forEach((uid, index) => {
+      if (!uids.includes(uid)) return;
+      const flags = view.flags.get(uid) ?? [];
+      out.push(`* ${index + 1} FETCH (${byUid ? `UID ${uid} ` : ""}FLAGS (${flags.join(" ")}))`);
+    });
     return [...out, `${tag} OK ${name} completed`];
   }
 

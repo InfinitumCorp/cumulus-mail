@@ -11,7 +11,7 @@ import { waitForChange } from "./idle.ts";
 import { resetRateLimits } from "./sync.ts";
 import { BridgeWriteOffError, checkToken, createToken } from "./tokens.ts";
 import { changesSince, folderState, noteNewMessage, touchMessage } from "./uids.ts";
-import { appendSentCopy, BridgeWriteError, moveMessages } from "./write.ts";
+import { appendSentCopy, BridgeWriteError, moveMessages, setFlags } from "./write.ts";
 
 const KEY = process.env.MAIL_BLOB_KEY;
 const READ_ONLY = { MAIL_BRIDGE: "on", MAIL_BLOB_KEY: KEY };
@@ -240,6 +240,50 @@ test("MOVE refuses Drafts and Quarantine, unknown folders, and leaves a message 
     const result = await moveMessages(harness.db, "bw-move2", { from: "inbox", to: "folder-receipts", uids: [u] });
     assert.deepEqual(result.moved, []);
     assert.equal(await folderOf(harness, "bw-move2", "m1"), "trash");
+  } finally {
+    await harness.close();
+  }
+});
+
+// --- STORE ---------------------------------------------------------------------------------------
+
+test("STORE sets read and starred, bumps server_rev and modseq only for real changes, and skips moved mail", async () => {
+  const harness = await mailbox("bw-flags");
+  try {
+    const u1 = await placed(harness, "bw-flags", "m1", "inbox");
+    const u2 = await placed(harness, "bw-flags", "m2", "inbox");
+    const before = (await folderState(harness.db, "bw-flags", "inbox")).modseq;
+
+    const marked = await setFlags(harness.db, "bw-flags", { folder: "inbox", uids: [u1, u2, 9999], change: { seen: true } });
+    assert.deepEqual(marked.messages, [
+      { uid: u1, flags: ["\\Seen"] },
+      { uid: u2, flags: ["\\Seen"] },
+    ], "a UID not in the folder is left out");
+    const changed = await changesSince(harness.db, "bw-flags", "inbox", before, 10);
+    assert.deepEqual(changed.map((r) => [r.uid, r.expunged]), [[u1, false], [u2, false]], "same UIDs, new modseq");
+
+    // Starring keeps \Seen; asking again for what is already so changes nothing.
+    const starred = await setFlags(harness.db, "bw-flags", { folder: "inbox", uids: [u1], change: { flagged: true } });
+    assert.deepEqual(starred.messages, [{ uid: u1, flags: ["\\Seen", "\\Flagged"] }]);
+    const settled = (await folderState(harness.db, "bw-flags", "inbox")).modseq;
+    await setFlags(harness.db, "bw-flags", { folder: "inbox", uids: [u1], change: { seen: true, flagged: true } });
+    assert.equal((await folderState(harness.db, "bw-flags", "inbox")).modseq, settled, "no change, no modseq");
+    const { readServerRevs } = await import("../records.ts");
+    assert.deepEqual(await readServerRevs(harness.db, "bw-flags"), { m1: 2, m2: 1 }, "an open tab cannot undo it");
+
+    const rows = await harness.db.query<{ id: string; unread: boolean; starred: boolean }>(
+      `select id, unread, starred from cumulus_mail.messages where tenant_id = 'bw-flags' order by id`,
+    );
+    assert.deepEqual(rows.map((r) => [r.id, r.unread, r.starred]), [["m1", false, true], ["m2", false, false]]);
+
+    // The app moved m2 to Trash after the bridge last synced: STORE leaves it alone.
+    await harness.db.query(`update cumulus_mail.messages set folder = 'trash' where tenant_id = 'bw-flags' and id = 'm2'`);
+    assert.deepEqual((await setFlags(harness.db, "bw-flags", { folder: "inbox", uids: [u2], change: { seen: false } })).messages, []);
+    assert.equal((await folderOf(harness, "bw-flags", "m2")), "trash");
+    await assert.rejects(
+      () => setFlags(harness.db, "bw-flags", { folder: "folder-nope", uids: [u1], change: { seen: true } }),
+      (e: unknown) => e instanceof BridgeWriteError && e.code === "bad_folder",
+    );
   } finally {
     await harness.close();
   }
