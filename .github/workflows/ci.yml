@@ -4,6 +4,12 @@ on:
   push:
   pull_request:
 
+# A newer push to the same branch (or PR) replaces the run still going, so minutes are not spent
+# on commits that are already superseded.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
