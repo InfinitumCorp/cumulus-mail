@@ -123,6 +123,34 @@ test("sheets: a formula shows its value in the grid", async () => {
   await context.close();
 });
 
+test("sheets: a cell past the 400-cell cap stays in the editor with a note, not dropped", async () => {
+  const { context, page, errors } = await open();
+  await page.getByRole("button", { name: "Sheets", exact: true }).first().click();
+  await page.getByRole("heading", { name: "Spreadsheets" }).waitFor();
+  await page.getByLabel("New sheet title").fill("E2E Full");
+  await page.getByRole("button", { name: "New sheet" }).click();
+  // Fill A1:A200 and B1:B200 with Enter, then try C1.
+  for (const col of ["A", "B"]) {
+    await page.locator(`tbody tr:nth-child(1) td:nth-of-type(${col.charCodeAt(0) - 64}) button`).click();
+    for (let row = 1; row <= 200; row += 1) {
+      const input = page.getByLabel(`Cell ${col}${row}`);
+      await input.fill(String(row));
+      await input.press(row === 200 ? "Escape" : "Enter");
+    }
+  }
+  await page.getByText("400 cells").first().waitFor();
+  await page.locator("tbody tr:nth-child(1) td:nth-of-type(3) button").click();
+  await page.getByLabel("Cell C1").fill("one too many");
+  await page.getByLabel("Cell C1").press("Enter");
+  await page.waitForFunction(() => {
+    const input = document.querySelector('input[aria-label="Cell C1"]');
+    return input instanceof HTMLInputElement && input.validationMessage.includes("400");
+  });
+  assert.equal(await page.getByLabel("Cell C1").inputValue(), "one too many", "the typing is kept");
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
 test("drive: upload, download, star, trash and restore a file", async () => {
   const { context, page, errors } = await open();
   await page.getByRole("button", { name: "Drive", exact: true }).first().click();
