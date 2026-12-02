@@ -1,9 +1,20 @@
 {
-  "//": "Raised totalJsGzip and the / route 2026-11-29 for the Cumulus://Suite views (#231): Drive, Docs, Sheets and Meet add lazy chunks (suite-panels 9.0 kB gzip and smaller ones) that the mailbox page downloads only when the person opens one of the four views. The / route still rises ~1 kB because the settings sanitizer imports the Sheets evaluator (3.9 kB) to seal spreadsheets with the settings row: measured / 271.1 kB, /p 206.5 kB unchanged, all client JS 427.1 kB. Earlier the same day for Amplitude (#29, required in every commercial app): the Browser SDK is a 63.7 kB gzip chunk loaded only after the page has loaded and the browser is idle, so it stays off the first paint and the largest chunk is unchanged. The route budgets count it anyway (the measurement takes every script a page downloads, lazy ones too). Lowered 2026-11-25 after zod left the browser bundle (#202): with every open PR merged, / measured 204.2 kB, /p 137.4 kB and all client JS 337.5 kB (kB = 1024 bytes); each budget keeps about 10 kB of room. Raised 2026-11-19 for OpenPGP key management, the second factor and hybrid ML-KEM (a separate chunk). OpenPGP stays off the first paint of /.",
-  "totalJsGzip": 448000,
+  "//": "Raised totalJsGzip 2026-12-03 to 448 kB for HRVST usage collection on feat/suite-12h (src/lib/hrvst: collector, usage client, init): CI measured all client JS 437.9 kB against the 437.5 kB budget; routes unchanged and within budget (/ 276.7 kB, /p 208.7 kB). This restores about 10 kB of room. Raised totalJsGzip and the / route 2026-11-29 for the Cumulus://Suite views (#231): Drive, Docs, Sheets and Meet add lazy chunks (suite-panels 9.0 kB gzip and smaller ones) that the mailbox page downloads only when the person opens one of the four views. The / route still rises ~1 kB because the settings sanitizer imports the Sheets evaluator (3.9 kB) to seal spreadsheets with the settings row: measured / 271.1 kB, /p 206.5 kB unchanged, all client JS 427.1 kB. Earlier the same day for Amplitude (#29, required in every commercial app): the Browser SDK is a 63.7 kB gzip chunk loaded only after the page has loaded and the browser is idle, so it stays off the first paint and the largest chunk is unchanged. The route budgets count it anyway (the measurement takes every script a page downloads, lazy ones too). Lowered 2026-11-25 after zod left the browser bundle (#202): with every open PR merged, / measured 204.2 kB, /p 137.4 kB and all client JS 337.5 kB (kB = 1024 bytes); each budget keeps about 10 kB of room. Raised 2026-11-19 for OpenPGP key management, the second factor and hybrid ML-KEM (a separate chunk). OpenPGP stays off the first paint of /.",
+  "totalJsGzip": 458752,
   "largestChunkGzip": 160000,
   "routes": {
-    "/": { "jsGzip": 287000, "fcp": 1500, "load": 3000, "forbid": ["openpgp"] },
-    "/p/00000000000000000000000000000000": { "jsGzip": 217000, "fcp": 1500, "load": 3000 }
+    "/": {
+      "jsGzip": 287000,
+      "fcp": 1500,
+      "load": 3000,
+      "forbid": [
+        "openpgp"
+      ]
+    },
+    "/p/00000000000000000000000000000000": {
+      "jsGzip": 217000,
+      "fcp": 1500,
+      "load": 3000
+    }
   }
 }
