@@ -16,7 +16,7 @@ export type FolderView = {
 };
 
 /** What changed on a refresh, as IMAP untagged responses need it. */
-export type FolderDelta = { expunged: number[]; exists: boolean; flagChanged: number[] };
+export type FolderDelta = { expunged: number[]; exists: boolean; flagChanged: number[]; rebuilt: boolean };
 
 export async function loadFolder(api: BridgeApi, info: BridgeFolderInfo): Promise<FolderView> {
   const view: FolderView = { info, uidvalidity: 0, uidNext: 1, modseq: 0, uids: [], flags: new Map(), dates: new Map() };
@@ -30,7 +30,7 @@ export async function loadFolder(api: BridgeApi, info: BridgeFolderInfo): Promis
  * flags changed. A new UIDVALIDITY rebuilds the view from nothing.
  */
 export async function refreshFolder(api: BridgeApi, view: FolderView): Promise<FolderDelta> {
-  const delta: FolderDelta = { expunged: [], exists: false, flagChanged: [] };
+  const delta: FolderDelta = { expunged: [], exists: false, flagChanged: [], rebuilt: false };
   const before = view.uids.length;
   for (let guard = 0; guard < 10_000; guard += 1) {
     const page = await api.sync(view.info.id, view.modseq);
@@ -41,6 +41,7 @@ export async function refreshFolder(api: BridgeApi, view: FolderView): Promise<F
       view.modseq = 0;
       view.uidvalidity = page.uidvalidity;
       delta.exists = true;
+      delta.rebuilt = true;
       continue;
     }
     view.uidvalidity = page.uidvalidity;

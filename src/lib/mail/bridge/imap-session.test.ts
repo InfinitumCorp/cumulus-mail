@@ -8,6 +8,7 @@ type Row = { uid: number; flags: string[]; date: string; raw: string; expunged?:
 
 function fakeApi(rows: Row[]) {
   const calls: string[] = [];
+  const state = { validity: 77 };
   const api: BridgeApi = {
     folders: async () => [
       { id: "inbox", name: "INBOX" },
@@ -19,7 +20,7 @@ function fakeApi(rows: Row[]) {
       const live = folder === "inbox" ? rows.filter((r) => r.modseq > since).sort((a, b) => a.modseq - b.modseq) : [];
       return {
         folder,
-        uidvalidity: 77,
+        uidvalidity: state.validity,
         uidNext: Math.max(0, ...rows.map((r) => r.uid)) + 1,
         modseq: live.at(-1)?.modseq ?? since,
         more: false,
@@ -39,7 +40,7 @@ function fakeApi(rows: Row[]) {
     },
     idle: async () => ({ changed: false }),
   };
-  return { api, calls };
+  return { api, calls, state };
 }
 
 const MAIL = "From: Ada <ada@example.com>\r\nTo: bea@cumuluscloud.app\r\nSubject: Привет\r\nDate: Mon, 30 Nov 2026 10:00:00 +0000\r\n\r\nТело\r\n";
@@ -226,4 +227,13 @@ test("ID works before login and NAMESPACE after, as Apple Mail and Outlook expec
   assert.match((await session.handle("b NAMESPACE"))[0]!, /^b NO/);
   await session.handle("c LOGIN me bridge-pass");
   assert.deepEqual(await session.handle("d NAMESPACE"), ['* NAMESPACE (("" "/")) NIL NIL', "d OK NAMESPACE completed"]);
+});
+
+test("a folder rebuilt on the server (new UIDVALIDITY) ends the session so the client resyncs", async () => {
+  const { session, state } = await loggedIn();
+  await session.handle("a SELECT INBOX");
+  state.validity = 78;
+  const lines = await session.handle("b NOOP");
+  assert.match(lines[0]!, /^\* BYE mailbox was rebuilt/);
+  assert.equal(session.closed, true);
 });

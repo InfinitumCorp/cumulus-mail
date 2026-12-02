@@ -136,6 +136,10 @@ async function idleLoop(session: ImapSession, wire: Wire, signal: AbortSignal, r
     try {
       const lines = await session.idleRound(signal);
       if (lines.length && !signal.aborted) wire.write(out(lines));
+      if (session.closed) {
+        wire.end();
+        return;
+      }
     } catch {
       if (signal.aborted) return;
       await new Promise<void>((resolve) => {

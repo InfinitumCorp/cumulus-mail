@@ -202,6 +202,11 @@ export class ImapSession {
     const view = this.view;
     if (!view) return [];
     const delta = await refreshFolder(this.api, view);
+    if (delta.rebuilt) {
+      // Every UID the client holds is void: end the session so it reconnects and resyncs (RFC 3501 §2.3.1.1).
+      this.closed = true;
+      return ["* BYE mailbox was rebuilt on the server; reconnect to resync"];
+    }
     const out = delta.expunged.map((seq) => `* ${seq} EXPUNGE`);
     if (delta.exists || delta.expunged.length) out.push(`* ${view.uids.length} EXISTS`);
     for (const uid of delta.flagChanged) {
