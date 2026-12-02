@@ -32,15 +32,26 @@ export class ImapSession {
   private readonly api: BridgeApi;
   private readonly password: string;
   private readonly cache: MessageCache;
+  /** Whether this listener can run STARTTLS; when it can, LOGIN waits for it. */
+  private readonly tlsAvailable: boolean;
+  /** TLS is up on this connection. */
+  secure = false;
+  /** Set by STARTTLS: the connection must start TLS right after writing the OK. */
+  wantsTls = false;
 
-  constructor(api: BridgeApi, password: string, cache = new MessageCache()) {
+  constructor(api: BridgeApi, password: string, options: { tls?: boolean; cache?: MessageCache } = {}) {
     this.api = api;
     this.password = password;
-    this.cache = cache;
+    this.cache = options.cache ?? new MessageCache();
+    this.tlsAvailable = options.tls ?? false;
+  }
+
+  capabilities(): string {
+    return this.tlsAvailable && !this.secure ? `${CAPABILITIES} STARTTLS LOGINDISABLED` : CAPABILITIES;
   }
 
   greeting(): string {
-    return `* OK [CAPABILITY ${CAPABILITIES}] Cumulus Mail bridge ready`;
+    return `* OK [CAPABILITY ${this.capabilities()}] Cumulus Mail bridge ready`;
   }
 
   /** One complete command in, response lines out (without CRLF). */
@@ -58,7 +69,12 @@ export class ImapSession {
   }
 
   private async run(tag: string, command: string, args: ImapToken[]): Promise<string[]> {
-    if (command === "CAPABILITY") return [`* CAPABILITY ${CAPABILITIES}`, `${tag} OK CAPABILITY completed`];
+    if (command === "CAPABILITY") return [`* CAPABILITY ${this.capabilities()}`, `${tag} OK CAPABILITY completed`];
+    if (command === "STARTTLS") {
+      if (!this.tlsAvailable || this.secure) return [`${tag} BAD STARTTLS not available`];
+      this.wantsTls = true;
+      return [`${tag} OK Begin TLS negotiation now`];
+    }
     if (command === "NOOP" || command === "CHECK") return [...(await this.poll()), `${tag} OK ${command} completed`];
     if (command === "LOGOUT") {
       this.closed = true;
@@ -90,12 +106,13 @@ export class ImapSession {
     if (this.authed) return [`${tag} BAD already logged in`];
     const pass = args[1];
     if (typeof args[0] !== "string" || typeof pass !== "string") throw new ImapParseError("LOGIN needs a user and a password");
+    if (this.tlsAvailable && !this.secure) return [`${tag} NO [PRIVACYREQUIRED] run STARTTLS first`];
     if (this.failures >= 5 || !sameSecret(utf8Of(pass), this.password)) {
       this.failures += 1;
       return [`${tag} NO [AUTHENTICATIONFAILED] wrong bridge password`];
     }
     this.authed = true;
-    return [`${tag} OK [CAPABILITY ${CAPABILITIES}] LOGIN completed`];
+    return [`${tag} OK [CAPABILITY ${this.capabilities()}] LOGIN completed`];
   }
 
   private async folderList(): Promise<BridgeFolderInfo[]> {

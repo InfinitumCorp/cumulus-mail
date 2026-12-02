@@ -144,12 +144,20 @@ read-only on 127.0.0.1:
 
 | Piece | Where |
 |---|---|
-| Command framing, literals (`{n}` with continuation, `{n+}`), 1 MB command cap | `bridge/imap-connection.ts` |
+| Command framing, literals (`{n}` with continuation, `{n+}`), 1 MB command cap, IDLE/DONE, STARTTLS switch | `bridge/imap-connection.ts` |
 | Session: LOGIN (constant-time, 5 failures lock the connection), CAPABILITY, LIST/LSUB with SPECIAL-USE, STATUS, SELECT/EXAMINE (always READ-ONLY), CLOSE/UNSELECT, FETCH / UID FETCH, SEARCH / UID SEARCH, NOOP/CHECK as untagged EXPUNGE/EXISTS/FLAGS updates, every write `NO [CANNOT]` | `bridge/imap-session.ts` |
 | Parser, modified UTF-7 names, SEARCH tree, MIME/ENVELOPE/BODYSTRUCTURE, sections and partials | `imap-parse.ts`, `imap-util.ts`, `imap-mime.ts`, `imap-fetch.ts` |
 | Folder view from `/sync`, message cache over `/fetch`, search over `/search` | `imap-folder.ts`, `imap-search-run.ts`, `client.ts` |
 
-IDLE long-polls `/api/bridge/idle` and pushes EXPUNGE/EXISTS/FLAGS until DONE. Not yet: STARTTLS, keychain storage of the token,
+IDLE long-polls `/api/bridge/idle` and pushes EXPUNGE/EXISTS/FLAGS until DONE.
+
+STARTTLS is required before LOGIN (`LOGINDISABLED`, `NO [PRIVACYREQUIRED]` in plaintext). The bridge makes an
+ECDSA P-256 key and a self-signed certificate for localhost / 127.0.0.1 on first start
+(`~/.cumulus-bridge/`, or `MAIL_BRIDGE_HOME`; key file mode 0600) and prints its SHA-256 fingerprint for the
+client to pin (`bridge/selfsigned.ts`, no dependency). Commands a client sent in plaintext after STARTTLS
+are dropped, not run.
+
+Not yet: keychain storage of the token,
 packaging (phase 4).
 
 ## Owner decisions

@@ -8,7 +8,12 @@ import { ImapSession } from "./imap-session.ts";
 /** A command (literals included) larger than this closes the connection: a read-only client never needs it. */
 export const MAX_COMMAND_OCTETS = 1024 * 1024;
 
-export type Wire = { write(data: string): void; end(): void };
+export type Wire = {
+  write(data: string): void;
+  end(): void;
+  /** Switch the connection to TLS (STARTTLS); received octets keep arriving through the same feed. */
+  startTls?(): void;
+};
 
 export class CommandFramer {
   private buffer = "";
@@ -18,6 +23,13 @@ export class CommandFramer {
 
   constructor(onContinue: () => void) {
     this.onContinue = onContinue;
+  }
+
+  /** Drop anything buffered (used when the connection switches to TLS). */
+  reset(): void {
+    this.buffer = "";
+    this.pending = "";
+    this.asked = false;
   }
 
   /** Octets in (as a binary string); complete commands out. Throws when a command grows past the cap. */
@@ -63,6 +75,8 @@ const out = (lines: string[]) => lines.map((line) => line + CRLF).join("");
 export function serveConnection(session: ImapSession, wire: Wire, retryMs = 5000): (chunk: string) => void {
   let queue = Promise.resolve();
   let idle: { tag: string; controller: AbortController; loop: Promise<void> } | null = null;
+  // Bumped when TLS starts: a command that arrived in plaintext before then is never run.
+  let epoch = 0;
   const framer = new CommandFramer(() => wire.write(out(["+ Ready for literal"])));
   wire.write(out([session.greeting()]));
   const step = async (command: string) => {
@@ -91,6 +105,14 @@ export function serveConnection(session: ImapSession, wire: Wire, retryMs = 5000
     }
     wire.write(out(await session.handle(command)));
     if (session.closed) wire.end();
+    else if (session.wantsTls && wire.startTls) {
+      // Octets the client sent after STARTTLS in plaintext must not run as commands (RFC 3501 §6.2.1).
+      session.wantsTls = false;
+      session.secure = true;
+      framer.reset();
+      epoch += 1;
+      wire.startTls();
+    }
   };
   return (chunk) => {
     let commands: string[];
@@ -101,7 +123,10 @@ export function serveConnection(session: ImapSession, wire: Wire, retryMs = 5000
       wire.end();
       return;
     }
-    for (const command of commands) queue = queue.then(() => step(command));
+    const arrived = epoch;
+    for (const command of commands) {
+      queue = queue.then(() => (arrived === epoch ? step(command) : undefined));
+    }
   };
 }
 

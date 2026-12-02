@@ -9,11 +9,16 @@
  * the account dialog. The mailbox key never leaves the browser. SMTP submission is not opened: sending
  * stays in the web app, which can seal mail. In Russia use MAIL_BRIDGE_SERVER=https://ru.mail.cumuluscloud.app.
  */
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import tls from "node:tls";
 import { assertLoopback } from "../src/lib/mail/bridge/imap-core.ts";
 import { httpBridgeApi } from "../src/lib/mail/bridge/client.ts";
 import { ImapSession } from "../src/lib/mail/bridge/imap-session.ts";
 import { serveConnection } from "../src/lib/mail/bridge/imap-connection.ts";
+import { fingerprintOf, makeBridgeCertificate } from "../src/lib/mail/bridge/selfsigned.ts";
 
 const host = process.env.MAIL_BRIDGE_BIND || "127.0.0.1";
 const port = Number(process.env.MAIL_BRIDGE_IMAP_PORT || 1143);
@@ -31,18 +36,42 @@ if (!token.startsWith("cmb_")) {
 }
 const api = httpBridgeApi(server, token);
 
+// The bridge's own certificate, made once per install. STARTTLS is required before LOGIN.
+const home = process.env.MAIL_BRIDGE_HOME || path.join(os.homedir(), ".cumulus-bridge");
+const keyFile = path.join(home, "bridge-key.pem");
+const certFile = path.join(home, "bridge-cert.pem");
+if (!existsSync(keyFile) || !existsSync(certFile)) {
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  const made = makeBridgeCertificate();
+  writeFileSync(keyFile, made.keyPem, { mode: 0o600 });
+  writeFileSync(certFile, made.certPem, { mode: 0o644 });
+}
+const key = readFileSync(keyFile, "utf8");
+const cert = readFileSync(certFile, "utf8");
+const secureContext = tls.createSecureContext({ key, cert, minVersion: "TLSv1.2" });
+
 const listener = net.createServer((socket) => {
   socket.setTimeout(30 * 60 * 1000, () => socket.destroy());
   socket.on("error", () => socket.destroy());
-  const session = new ImapSession(api, password);
+  const session = new ImapSession(api, password, { tls: true });
+  let stream = socket;
+  const onData = (chunk) => feed(chunk.toString("latin1"));
   const feed = serveConnection(session, {
     write: (data) => {
-      if (!socket.destroyed) socket.write(Buffer.from(data, "latin1"));
+      if (!stream.destroyed) stream.write(Buffer.from(data, "latin1"));
     },
-    end: () => socket.end(),
+    end: () => stream.end(),
+    startTls: () => {
+      socket.removeListener("data", onData);
+      const secure = new tls.TLSSocket(socket, { isServer: true, secureContext });
+      secure.on("error", () => socket.destroy());
+      secure.on("data", onData);
+      stream = secure;
+    },
   });
-  socket.on("data", (chunk) => feed(chunk.toString("latin1")));
+  socket.on("data", onData);
 });
 listener.listen(port, host, () => {
-  console.log(`IMAP on ${host}:${port}, mailbox at ${new URL(server).host} (read-only)`);
+  console.log(`IMAP on ${host}:${port}, mailbox at ${new URL(server).host} (read-only, STARTTLS required)`);
+  console.log(`Certificate SHA-256 ${fingerprintOf(cert)} (accept this one in the mail client)`);
 });

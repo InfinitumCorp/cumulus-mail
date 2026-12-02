@@ -193,3 +193,26 @@ test("the HTTP client talks https (or http to this computer) and sends the token
   assert.deepEqual(seen[0], { url: "https://ru.mail.cumuluscloud.app/api/bridge/folders", auth: "Bearer cmb_x", body: "{}" });
   await assert.rejects(api.search("inbox", { text: "a" }), (e: unknown) => e instanceof BridgeApiError && e.status === 429);
 });
+
+test("STARTTLS: LOGIN waits for TLS, and plaintext sent after STARTTLS is never run", async () => {
+  const { api } = fakeApi(rows());
+  const written: string[] = [];
+  let switched = 0;
+  const session = new ImapSession(api, "bridge-pass", { tls: true });
+  const feed = serveConnection(session, { write: (d) => written.push(d), end: () => {}, startTls: () => (switched += 1) });
+  assert.match(written[0]!, /STARTTLS LOGINDISABLED/);
+  feed("a LOGIN me bridge-pass\r\nb STARTTLS\r\nc LOGIN me bridge-pass\r\n");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const plain = written.join("");
+  assert.match(plain, /a NO \[PRIVACYREQUIRED\]/);
+  assert.match(plain, /b OK Begin TLS/);
+  assert.doesNotMatch(plain, /^c /m);
+  assert.equal(switched, 1);
+  assert.equal(session.authed, false);
+  feed("d CAPABILITY\r\ne LOGIN me bridge-pass\r\nf STARTTLS\r\n");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const secure = written.join("").slice(plain.length);
+  assert.match(secure, /\* CAPABILITY IMAP4rev1 LITERAL\+ SPECIAL-USE UNSELECT IDLE\r\n/);
+  assert.match(secure, /e OK/);
+  assert.match(secure, /f BAD STARTTLS not available/);
+});
