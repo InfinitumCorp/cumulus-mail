@@ -59,9 +59,29 @@ export const MAIL_SCHEDULED_EVENT = "mail.schedule";
 
 export type UsageEvent = { name: string; props?: Record<string, string | number | boolean> };
 
-/** A view change as a usage event, or null for an unknown view id (nothing is sent). */
+/**
+ * A view change as HRVST's catalog event `screen.view` (HRVST src/harvest-catalog.ts: `route` required,
+ * no ids or queries), so it lands in HRVST's navigation and paths reports. Null for an unknown view id.
+ */
 export function viewEvent(view: string): UsageEvent | null {
-  return USAGE_VIEWS.has(view) ? { name: "view", props: { section: view } } : null;
+  return USAGE_VIEWS.has(view) ? { name: "screen.view", props: { route: `/${view}` } } : null;
+}
+
+export type UsagePlatform = "web" | "android" | "ios";
+
+/**
+ * Where this page runs: the Capacitor shells (apps/capacitor) load the site with the native bridge, which
+ * answers getPlatform(); anything else is the web app. Never a device model or browser string.
+ */
+export function usagePlatform(capacitor: unknown): UsagePlatform {
+  const get = (capacitor as { getPlatform?: () => unknown } | null | undefined)?.getPlatform;
+  const p = typeof get === "function" ? get.call(capacitor) : null;
+  return p === "android" || p === "ios" ? p : "web";
+}
+
+/** HRVST's catalog event `app.open`, sent once per page load while signed in. */
+export function appOpenEvent(platform: UsagePlatform): UsageEvent {
+  return { name: "app.open", props: { platform } };
 }
 
 export function validEventName(name: string): boolean {

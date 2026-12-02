@@ -1,6 +1,0 @@
-{
-  "appId": "com.cumulus.mail",
-  "appName": "Cumulus Mail",
-  "webDir": "../web",
-  "bundledWebRuntime": false
-}

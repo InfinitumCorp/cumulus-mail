@@ -8,7 +8,7 @@
  * answers 204 and the collector is never started. Events recorded before it starts wait here (at most 50).
  */
 import type { HrvstUsage, HrvstUsageProps } from "./hrvst-usage";
-import { validEventName } from "./config.ts";
+import { appOpenEvent, usagePlatform, validEventName, type UsagePlatform } from "./config.ts";
 
 type TokenAnswer = { app: string; endpoint: string; token: string; expiresAt: string | null };
 
@@ -24,6 +24,8 @@ export type UsageClientDeps = {
   now: () => number;
   setTimer: (fn: () => void, ms: number) => unknown;
   onTokenChange: () => void;
+  /** web, or android / ios inside the Capacitor shells. */
+  platform?: () => UsagePlatform;
 };
 
 export function createUsageClient(deps: UsageClientDeps) {
@@ -77,6 +79,8 @@ export function createUsageClient(deps: UsageClientDeps) {
         const collector = await deps.loadCollector();
         usage = collector.init({ app: answer.app, endpoint: answer.endpoint, token: () => token });
         schedule(answer.expiresAt);
+        const open = appOpenEvent(deps.platform?.() ?? "web");
+        usage.track(open.name, open.props);
         for (const [name, props] of pending.splice(0)) usage.track(name, props);
       })();
     }
@@ -111,6 +115,7 @@ function browserClient() {
       setTimer: (fn, ms) => window.setTimeout(fn, ms),
       // The collector listens for this to create its collection record with the new token.
       onTokenChange: () => window.dispatchEvent(new CustomEvent("cumulus-id")),
+      platform: () => usagePlatform((window as unknown as { Capacitor?: unknown }).Capacitor),
     });
   }
   return client;

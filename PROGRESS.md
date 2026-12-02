@@ -2,6 +2,23 @@
 
 Branch `feat/suite-12h`. Newest first. Times Europe/Moscow.
 
+## 2 December 2026, seventh pass (Claude Code)
+
+- **HRVST collector re-synced** with HRVST `src/collector/hrvst-usage.js` at `704df99` (it had moved on since
+  `ee5b86d`). The copy is byte-identical again and the SHA-256 test pins the new version. New upstream:
+  a random id on every event so HRVST stores a resent batch once, typed catalog helpers, automatic
+  error and web-vitals capture (error text sent only as an 8-hex hash; no keystrokes, clipboard or form
+  values), and `assign()` for experiments. Types in `hrvst-usage.d.ts` cover the new methods.
+- **Cumulus events now use HRVST's event catalog**: section changes are `screen.view` with `route` `/mail`,
+  `/drive`, … (were the free name `view`), and each signed-in page load sends `app.open` with `platform`
+  only (`android`/`ios` inside the Capacitor shells, `web` otherwise; never a device or browser string).
+  These now show up in HRVST's navigation, paths and overview reports. `mail.send` / `mail.schedule`
+  unchanged. Still nothing from message content. No UI change.
+- Removed the stale `apps/capacitor/capacitor.config.json` (appId `com.cumulus.mail`, `webDir ../web`, which
+  does not exist). The CLI already used `capacitor.config.ts`; `npx cap config` confirms
+  `app.cumuluscloud.mail` and `www`.
+- AdMob unchanged: Google's TEST ids only, marked TEST; no production ids exist in this repo.
+
 ## 2 December 2026, sixth pass (Claude Code)
 
 - **IMAP bridge SMTP submission**, behind switches: `MAIL_BRIDGE_SUBMIT=on` on the server and

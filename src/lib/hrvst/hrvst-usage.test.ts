@@ -4,15 +4,16 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
 import { buildCsp } from "../csp.ts";
-import { HRVST_APP_ID, hrvstUsageTarget, parseUsageUrl, viewEvent } from "./config.ts";
+import { HRVST_APP_ID, appOpenEvent, hrvstUsageTarget, parseUsageUrl, usagePlatform, viewEvent } from "./config.ts";
+import type { HrvstUsage } from "./hrvst-usage";
 import { createUsageClient } from "./usage-client.ts";
 
 const COLLECTOR = new URL("./hrvst-usage.js", import.meta.url);
 /**
- * SHA-256 of Infinitum HRVST src/collector/hrvst-usage.js at ee5b86d, with LF line endings as git stores it
+ * SHA-256 of Infinitum HRVST src/collector/hrvst-usage.js at 704df99, with LF line endings as git stores it
  * (a Windows checkout may have CRLF). Update only by copying that file again.
  */
-const COLLECTOR_SHA256 = "b33b23a5da5a8315b29f88b9ef92060c34914ecb89c7f8566a0e22f91f94aee8";
+const COLLECTOR_SHA256 = "0edf627587d60ecc9854db1579ddea5ad74412b1e6e9c1583bc0a2ba8f43af4c";
 
 test("the collector is the unmodified official HRVST copy", () => {
   const digest = createHash("sha256").update(readFileSync(COLLECTOR, "utf8").replace(/\r\n/g, "\n")).digest("hex");
@@ -47,10 +48,19 @@ test("CSP: connect-src gains the HRVST origin only while configured; scripts nev
   assert.equal(on.split("hrvst.test").length - 1, 1, "only in connect-src");
 });
 
-test("view events carry the section id only, and only for known sections", () => {
-  assert.deepEqual(viewEvent("drive"), { name: "view", props: { section: "drive" } });
+test("view events are HRVST catalog screen.view with the section route only, and only for known sections", () => {
+  assert.deepEqual(viewEvent("drive"), { name: "screen.view", props: { route: "/drive" } });
   assert.equal(viewEvent("someone@example.com"), null);
   assert.match(HRVST_APP_ID, /^[a-z][a-z0-9-]{1,40}$/, "HRVST's app id rule");
+});
+
+test("app.open carries the platform only: android or ios inside the Capacitor shells, web otherwise", () => {
+  assert.equal(usagePlatform({ getPlatform: () => "android" }), "android");
+  assert.equal(usagePlatform({ getPlatform: () => "ios" }), "ios");
+  assert.equal(usagePlatform({ getPlatform: () => "web" }), "web");
+  assert.equal(usagePlatform({ getPlatform: () => "Pixel 9 / Android 15" }), "web", "never a device string");
+  assert.equal(usagePlatform(undefined), "web");
+  assert.deepEqual(appOpenEvent("ios"), { name: "app.open", props: { platform: "ios" } });
 });
 
 /** The real collector in a minimal browser-like context, sending through a recording fetch. */
@@ -84,6 +94,9 @@ function loadCollector() {
     Object,
     String,
     Number,
+    Math,
+    Array,
+    Uint8Array,
   });
   vm.runInContext(readFileSync(COLLECTOR, "utf8"), context);
   const flush = async () => {
@@ -117,7 +130,7 @@ test("signed in and configured: the collector starts with the person's token and
     setTimer: (fn, ms) => timers.push([fn, ms]),
     onTokenChange: () => browser.window.dispatchEvent({ type: "cumulus-id" }),
   });
-  client.track("view", { section: "mail" });
+  client.track("screen.view", { route: "/mail" });
   client.track("Not A Name!");
   assert.equal(client.pendingCount(), 1, "an invalid name is not even queued");
   await client.start();
@@ -131,15 +144,17 @@ test("signed in and configured: the collector starts with the person's token and
   assert.equal(events.length, 1);
   assert.equal(events[0].auth, "Bearer cid-token-1");
   assert.equal(events[0].credentials, "omit", "no cookies go to HRVST");
-  const body = events[0].body as { app: string; events: Array<{ name: string; props?: unknown }> };
+  const body = events[0].body as { app: string; events: Array<{ name: string; props?: unknown; eid?: string }> };
   assert.equal(body.app, "cumulus-mail");
   assert.deepEqual(
     body.events.map((e) => [e.name, e.props]),
     [
-      ["view", { section: "mail" }],
+      ["app.open", { platform: "web" }],
+      ["screen.view", { route: "/mail" }],
       ["mail.send", undefined],
     ],
   );
+  assert.ok(body.events.every((e) => /^[A-Za-z0-9_-]{15,20}$/.test(e.eid ?? "")), "each event has a dedup id");
   assert.equal(timers.length, 1, "a token refresh is scheduled");
 });
 
@@ -173,7 +188,7 @@ test("a refreshed token replaces the old one and wakes the collector", async () 
   let woken = 0;
   const client = createUsageClient({
     fetcher,
-    loadCollector: async () => ({ init: () => ({ track: () => {}, enable: async () => true, isEnabled: () => true }) }),
+    loadCollector: async () => ({ init: () => ({ track: () => {}, enable: async () => true, isEnabled: () => true }) as unknown as HrvstUsage }),
     now: () => 0,
     setTimer: (fn, ms) => timers.push([fn, ms]),
     onTokenChange: () => woken++,
