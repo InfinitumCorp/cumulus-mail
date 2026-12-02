@@ -151,3 +151,30 @@ test("a connection answers commands in order over the wire", async () => {
   assert.ok(all.indexOf("a OK") < all.indexOf("b OK") && all.indexOf("b OK") < all.indexOf("c OK"));
   assert.ok(ended);
 });
+
+test("IDLE pushes new mail as it arrives and DONE ends it", async () => {
+  const data = rows();
+  const { api } = fakeApi(data);
+  let wake: (() => void) | null = null;
+  api.idle = (_folder, _since, signal) =>
+    new Promise((resolve, reject) => {
+      wake = () => resolve({ changed: true });
+      signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+    });
+  const written: string[] = [];
+  const feed = serveConnection(new ImapSession(api, "bridge-pass"), { write: (d) => written.push(d), end: () => {} }, 10);
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
+  feed("a LOGIN me bridge-pass\r\nb IDLE\r\n");
+  await tick();
+  assert.match(written.join(""), /b BAD select a mailbox first/);
+  feed("c SELECT INBOX\r\nd IDLE\r\n");
+  await tick();
+  assert.match(written.join(""), /\+ idling\r\n$/);
+  data.push({ uid: 3, flags: [], date: "2026-12-02T10:00:00.000Z", raw: MAIL, modseq: 3 });
+  wake!();
+  await tick();
+  assert.match(written.join(""), /\* 3 EXISTS\r\n$/);
+  feed("DONE\r\ne NOOP\r\n");
+  await tick();
+  assert.match(written.join(""), /d OK IDLE terminated\r\ne OK NOOP completed\r\n$/);
+});

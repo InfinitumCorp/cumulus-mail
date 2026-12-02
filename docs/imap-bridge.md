@@ -149,7 +149,7 @@ read-only on 127.0.0.1:
 | Parser, modified UTF-7 names, SEARCH tree, MIME/ENVELOPE/BODYSTRUCTURE, sections and partials | `imap-parse.ts`, `imap-util.ts`, `imap-mime.ts`, `imap-fetch.ts` |
 | Folder view from `/sync`, message cache over `/fetch`, search over `/search` | `imap-folder.ts`, `imap-search-run.ts`, `client.ts` |
 
-Not yet: STARTTLS and IDLE in the bridge (the server side of IDLE exists), keychain storage of the token,
+IDLE long-polls `/api/bridge/idle` and pushes EXPUNGE/EXISTS/FLAGS until DONE. Not yet: STARTTLS, keychain storage of the token,
 packaging (phase 4).
 
 ## Owner decisions

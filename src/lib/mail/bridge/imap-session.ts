@@ -10,7 +10,7 @@ import { ImapParseError, imapString, parseCommand, parseSequenceSet, utf8Of, typ
 import { runSearch } from "./imap-search-run.ts";
 import { decodeMailboxName, encodeMailboxName, parseSearch } from "./imap-util.ts";
 
-export const CAPABILITIES = "IMAP4rev1 LITERAL+ SPECIAL-USE UNSELECT";
+export const CAPABILITIES = "IMAP4rev1 LITERAL+ SPECIAL-USE UNSELECT IDLE";
 const WRITES = new Set(["STORE", "COPY", "MOVE", "APPEND", "EXPUNGE", "CREATE", "DELETE", "RENAME", "SUBSCRIBE", "UNSUBSCRIBE"]);
 
 /** Constant-time comparison of the offered password, whatever its length. */
@@ -163,6 +163,19 @@ export class ImapSession {
       `* OK [UIDNEXT ${view.uidNext}] predicted next UID`,
       `${tag} OK [READ-ONLY] ${command} completed`,
     ];
+  }
+
+  /** Whether IDLE can start: logged in with a mailbox selected. */
+  canIdle(): boolean {
+    return this.authed && this.view !== null;
+  }
+
+  /** One IDLE round: wait on the server's long poll, then report what changed (maybe nothing). */
+  async idleRound(signal?: AbortSignal): Promise<string[]> {
+    const view = this.view;
+    if (!view) return [];
+    const answer = await this.api.idle(view.info.id, view.modseq, signal);
+    return answer.changed ? this.poll() : [];
   }
 
   /** Untagged EXPUNGE / EXISTS / FETCH FLAGS for what changed on the server since the last look. */

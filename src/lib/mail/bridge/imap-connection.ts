@@ -56,27 +56,67 @@ export class CommandFramer {
   }
 }
 
+const CRLF = "\r\n";
+const out = (lines: string[]) => lines.map((line) => line + CRLF).join("");
+
 /** Serve one connection. Returns the function to feed received octets (binary string) into. */
-export function serveConnection(session: ImapSession, wire: Wire): (chunk: string) => void {
+export function serveConnection(session: ImapSession, wire: Wire, retryMs = 5000): (chunk: string) => void {
   let queue = Promise.resolve();
-  const framer = new CommandFramer(() => wire.write("+ Ready for literal\r\n"));
-  wire.write(`${session.greeting()}\r\n`);
+  let idle: { tag: string; controller: AbortController; loop: Promise<void> } | null = null;
+  const framer = new CommandFramer(() => wire.write(out(["+ Ready for literal"])));
+  wire.write(out([session.greeting()]));
+  const step = async (command: string) => {
+    if (session.closed) return;
+    if (idle) {
+      // The line after IDLE ends it: DONE, or anything else as a protocol error.
+      const { tag, controller, loop } = idle;
+      idle = null;
+      controller.abort();
+      await loop;
+      const done = command.trim().toUpperCase() === "DONE";
+      wire.write(out([done ? `${tag} OK IDLE terminated` : `${tag} BAD expected DONE`]));
+      return;
+    }
+    const idleMatch = /^(\S+) IDLE$/i.exec(command.trim());
+    if (idleMatch) {
+      const tag = idleMatch[1]!;
+      if (!session.canIdle()) {
+        wire.write(out([`${tag} BAD select a mailbox first`]));
+        return;
+      }
+      const controller = new AbortController();
+      wire.write(out(["+ idling"]));
+      idle = { tag, controller, loop: idleLoop(session, wire, controller.signal, retryMs) };
+      return;
+    }
+    wire.write(out(await session.handle(command)));
+    if (session.closed) wire.end();
+  };
   return (chunk) => {
     let commands: string[];
     try {
       commands = framer.push(chunk);
     } catch {
-      wire.write("* BYE command too large\r\n");
+      wire.write(out(["* BYE command too large"]));
       wire.end();
       return;
     }
-    for (const command of commands) {
-      queue = queue.then(async () => {
-        if (session.closed) return;
-        const lines = await session.handle(command);
-        wire.write(lines.map((line) => `${line}\r\n`).join(""));
-        if (session.closed) wire.end();
+    for (const command of commands) queue = queue.then(() => step(command));
+  };
+}
+
+/** IDLE: long-poll the server until aborted, writing untagged updates as they come; back off on errors. */
+async function idleLoop(session: ImapSession, wire: Wire, signal: AbortSignal, retryMs: number): Promise<void> {
+  while (!signal.aborted) {
+    try {
+      const lines = await session.idleRound(signal);
+      if (lines.length && !signal.aborted) wire.write(out(lines));
+    } catch {
+      if (signal.aborted) return;
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, retryMs);
+        signal.addEventListener("abort", () => (clearTimeout(timer), resolve()), { once: true });
       });
     }
-  };
+  }
 }
