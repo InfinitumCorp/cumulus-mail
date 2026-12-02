@@ -1,5 +1,13 @@
 apply plugin: 'com.android.application'
 
+// AdMob. These defaults are Google's official TEST ids (they only ever serve test ads). Production ids go in
+// ~/.gradle/gradle.properties or -P flags (ADMOB_APP_ID, ADMOB_BANNER_ID, ADMOB_INTERSTITIAL_ID), never in git.
+// Debug builds always use the TEST ids. ADMOB_ENABLED=false builds the app with no ads at all.
+def ADMOB_TEST_APP_ID = 'ca-app-pub-3940256099942544~3347511713'          // TEST
+def ADMOB_TEST_BANNER_ID = 'ca-app-pub-3940256099942544/6300978111'       // TEST
+def ADMOB_TEST_INTERSTITIAL_ID = 'ca-app-pub-3940256099942544/1033173712' // TEST
+def admob = { String name, String fallback -> (project.findProperty(name) ?: fallback).toString().trim() }
+
 android {
     namespace = "app.cumuluscloud.mail"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -10,13 +18,25 @@ android {
         versionCode 1
         versionName "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        manifestPlaceholders = [admobAppId: admob('ADMOB_APP_ID', ADMOB_TEST_APP_ID)]
+        buildConfigField "boolean", "ADMOB_ENABLED", admob('ADMOB_ENABLED', 'true') == 'false' ? 'false' : 'true'
+        buildConfigField "String", "ADMOB_BANNER_ID", "\"${admob('ADMOB_BANNER_ID', ADMOB_TEST_BANNER_ID)}\""
+        buildConfigField "String", "ADMOB_INTERSTITIAL_ID", "\"${admob('ADMOB_INTERSTITIAL_ID', ADMOB_TEST_INTERSTITIAL_ID)}\""
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    buildFeatures {
+        buildConfig = true
+    }
     buildTypes {
+        debug {
+            manifestPlaceholders = [admobAppId: ADMOB_TEST_APP_ID]
+            buildConfigField "String", "ADMOB_BANNER_ID", "\"${ADMOB_TEST_BANNER_ID}\""
+            buildConfigField "String", "ADMOB_INTERSTITIAL_ID", "\"${ADMOB_TEST_INTERSTITIAL_ID}\""
+        }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
@@ -36,6 +56,8 @@ dependencies {
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation project(':capacitor-android')
+    implementation "com.google.android.gms:play-services-ads:$playServicesAdsVersion"
+    implementation "com.google.android.ump:user-messaging-platform:$userMessagingPlatformVersion"
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"

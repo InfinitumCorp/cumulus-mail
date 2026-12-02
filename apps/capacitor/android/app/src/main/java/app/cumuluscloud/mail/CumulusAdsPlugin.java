@@ -1,0 +1,24 @@
+package app.cumuluscloud.mail;
+
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+
+/**
+ * The interstitial hook for the web app: `Capacitor.Plugins.CumulusAds.showInterstitial()` resolves
+ * `{ shown: boolean }`. Nothing calls it on its own; the banner needs no call.
+ */
+@CapacitorPlugin(name = "CumulusAds")
+public class CumulusAdsPlugin extends Plugin {
+    @PluginMethod
+    public void showInterstitial(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            JSObject answer = new JSObject();
+            CumulusAds ads = getActivity() instanceof MainActivity ? ((MainActivity) getActivity()).ads() : null;
+            answer.put("shown", ads != null && ads.showInterstitial());
+            call.resolve(answer);
+        });
+    }
+}

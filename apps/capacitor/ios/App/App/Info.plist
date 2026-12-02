@@ -22,6 +22,21 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>GADApplicationIdentifier</key>
+	<string>$(ADMOB_APP_ID)</string>
+	<key>CumulusAdMobEnabled</key>
+	<string>$(ADMOB_ENABLED)</string>
+	<key>CumulusAdMobBannerID</key>
+	<string>$(ADMOB_BANNER_ID)</string>
+	<key>CumulusAdMobInterstitialID</key>
+	<string>$(ADMOB_INTERSTITIAL_ID)</string>
+	<key>SKAdNetworkItems</key>
+	<array>
+		<dict>
+			<key>SKAdNetworkIdentifier</key>
+			<string>cstr6suwn9.skadnetwork</string>
+		</dict>
+	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>
