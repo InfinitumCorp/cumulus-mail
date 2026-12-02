@@ -20,6 +20,7 @@ export type FetchedMail = { uid: number; flags: string[]; internalDate: string; 
 export type MoveAnswer = { uidvalidity: number; moved: Array<[number, number]> };
 export type AppendAnswer = { uidvalidity: number; uid: number };
 export type FlagsAnswer = { messages: Array<{ uid: number; flags: string[] }> };
+export type SubmitAnswer = { messageId: string; duplicate: boolean; uidvalidity: number; uid: number };
 
 export interface BridgeApi {
   folders(): Promise<BridgeFolderInfo[]>;
@@ -33,6 +34,8 @@ export interface BridgeApi {
   flags?(folder: string, uids: number[], change: { seen?: boolean; flagged?: boolean }): Promise<FlagsAnswer>;
   /** APPEND of a raw RFC 822 message (Sent only, on the server's side). */
   append?(folder: string, raw: Uint8Array, flags: { seen: boolean; flagged: boolean }): Promise<AppendAnswer>;
+  /** SMTP submission: the raw message and its envelope recipients (needs MAIL_BRIDGE_SUBMIT=on on the server). */
+  submit?(raw: Uint8Array, recipients: string[]): Promise<SubmitAnswer>;
 }
 
 export class BridgeApiError extends Error {
@@ -87,6 +90,10 @@ export function httpBridgeApi(server: string, token: string, fetcher: typeof fet
     append: async (folder, raw, flags) => {
       const query = new URLSearchParams({ folder, seen: flags.seen ? "1" : "0", flagged: flags.flagged ? "1" : "0" });
       return (await send(`/api/bridge/append?${query}`, new Blob([raw as BlobPart]), "message/rfc822")) as AppendAnswer;
+    },
+    submit: async (raw, recipients) => {
+      const query = new URLSearchParams(recipients.map((rcpt) => ["rcpt", rcpt]));
+      return (await send(`/api/bridge/submit?${query}`, new Blob([raw as BlobPart]), "message/rfc822")) as SubmitAnswer;
     },
   };
 }

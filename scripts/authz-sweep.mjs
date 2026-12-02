@@ -85,6 +85,10 @@ export const ROUTES = {
     { method: "POST", path: "/api/bridge/flags", ok: (s) => s === 401 },
     { method: "POST", path: "/api/bridge/flags", headers: { authorization: "Bearer forged" }, ok: (s) => s === 401 },
   ],
+  "bridge/submit": [
+    { method: "POST", path: "/api/bridge/submit", ok: (s) => s === 401 },
+    { method: "POST", path: "/api/bridge/submit", headers: { authorization: "Bearer forged" }, ok: (s) => s === 401 },
+  ],
   "hrvst/token": [
     // Signed out (or HRVST not configured): nothing at all, never a token.
     { method: "GET", path: "/api/hrvst/token", ok: (s, body) => s === 204 && body === "" },

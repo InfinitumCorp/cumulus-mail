@@ -6,8 +6,12 @@
  *     node --experimental-strip-types bridge/cumulus-bridge.mjs
  *
  * The password is the one the mail client uses against localhost. The token is an app password from
- * the account dialog. The mailbox key never leaves the browser. SMTP submission is not opened: sending
- * stays in the web app, which can seal mail. In Russia use MAIL_BRIDGE_SERVER=https://ru.mail.cumuluscloud.app.
+ * the account dialog. The mailbox key never leaves the browser. In Russia use
+ * MAIL_BRIDGE_SERVER=https://ru.mail.cumuluscloud.app.
+ *
+ * MAIL_BRIDGE_SMTP=on (with MAIL_BRIDGE_WRITE=on) also opens SMTP submission on 127.0.0.1:1025
+ * (MAIL_BRIDGE_SMTP_PORT): STARTTLS, then AUTH PLAIN or LOGIN with the same bridge password. The server must
+ * have MAIL_BRIDGE_SUBMIT=on. Mail sent this way is plain mail (no Bcc); the web app can still seal mail.
  *
  *   MAIL_BRIDGE_TOKEN=cmb_... node bridge/cumulus-bridge.mjs --save-token
  *
@@ -27,6 +31,7 @@ import { httpBridgeApi } from "../src/lib/mail/bridge/client.ts";
 import { ImapSession, LoginGuard } from "../src/lib/mail/bridge/imap-session.ts";
 import { MessageCache } from "../src/lib/mail/bridge/imap-folder.ts";
 import { serveConnection } from "../src/lib/mail/bridge/imap-connection.ts";
+import { serveSmtp } from "../src/lib/mail/bridge/smtp-session.ts";
 import { fingerprintOf, makeBridgeCertificate } from "../src/lib/mail/bridge/selfsigned.ts";
 import { loadToken, saveToken } from "../src/lib/mail/bridge/keychain.ts";
 
@@ -50,6 +55,9 @@ const token = process.env.MAIL_BRIDGE_TOKEN || (await loadToken({ home })) || ""
 const server = process.env.MAIL_BRIDGE_SERVER || "https://mail.cumuluscloud.app";
 // MOVE and APPEND (to Sent) go to the server only when asked for; the token needs write access too.
 const writes = (process.env.MAIL_BRIDGE_WRITE || "").trim().toLowerCase() === "on";
+// SMTP submission is a write: it opens only with writes on, and the server decides whether it sends.
+const smtp = writes && (process.env.MAIL_BRIDGE_SMTP || "").trim().toLowerCase() === "on";
+const smtpPort = Number(process.env.MAIL_BRIDGE_SMTP_PORT || 1025);
 assertLoopback(host);
 if (password.length < 8) {
   console.error("Set MAIL_BRIDGE_PASSWORD to at least 8 characters.");
@@ -78,13 +86,13 @@ const key = readFileSync(keyFile, "utf8");
 const cert = readFileSync(certFile, "utf8");
 const secureContext = tls.createSecureContext({ key, cert, minVersion: "TLSv1.2" });
 
-const listener = net.createServer((socket) => {
+/** One local connection: octets go to `serve`'s feed, STARTTLS swaps the socket for TLS in place. */
+function accept(socket, serve) {
   socket.setTimeout(30 * 60 * 1000, () => socket.destroy());
   socket.on("error", () => socket.destroy());
-  const session = new ImapSession(api, password, { tls: true, cache, guard, writes });
   let stream = socket;
   const onData = (chunk) => feed(chunk.toString("latin1"));
-  const feed = serveConnection(session, {
+  const feed = serve({
     write: (data) => {
       if (!stream.destroyed) stream.write(Buffer.from(data, "latin1"));
     },
@@ -98,10 +106,21 @@ const listener = net.createServer((socket) => {
     },
   });
   socket.on("data", onData);
-});
+}
+
+const listener = net.createServer((socket) =>
+  accept(socket, (wire) => serveConnection(new ImapSession(api, password, { tls: true, cache, guard, writes }), wire)),
+);
 // Mail clients use a handful of connections; more than this is a runaway local process.
 listener.maxConnections = 20;
 listener.listen(port, host, () => {
   console.log(`IMAP on ${host}:${port}, mailbox at ${new URL(server).host} (${writes ? "MOVE and APPEND on" : "read-only"}, STARTTLS required)`);
   console.log(`Certificate SHA-256 ${fingerprintOf(cert)} (accept this one in the mail client)`);
 });
+if (smtp) {
+  const submission = net.createServer((socket) => accept(socket, (wire) => serveSmtp({ api, password, guard, tls: true }, wire)));
+  submission.maxConnections = 10;
+  submission.listen(smtpPort, host, () => {
+    console.log(`SMTP submission on ${host}:${smtpPort} (STARTTLS, then AUTH with the bridge password)`);
+  });
+}

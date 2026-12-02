@@ -27,6 +27,7 @@ import { Route as ApiBridgeFoldersRouteImport } from './routes/api/bridge/folder
 import { Route as ApiBridgeIdleRouteImport } from './routes/api/bridge/idle'
 import { Route as ApiBridgeMoveRouteImport } from './routes/api/bridge/move'
 import { Route as ApiBridgeSearchRouteImport } from './routes/api/bridge/search'
+import { Route as ApiBridgeSubmitRouteImport } from './routes/api/bridge/submit'
 import { Route as ApiBridgeSyncRouteImport } from './routes/api/bridge/sync'
 import { Route as ApiCalendarTokenRouteImport } from './routes/api/calendar/$token'
 import { Route as ApiCronTickRouteImport } from './routes/api/cron/tick'
@@ -125,6 +126,11 @@ const ApiBridgeSearchRoute = ApiBridgeSearchRouteImport.update({
   path: '/api/bridge/search',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiBridgeSubmitRoute = ApiBridgeSubmitRouteImport.update({
+  id: '/api/bridge/submit',
+  path: '/api/bridge/submit',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiBridgeSyncRoute = ApiBridgeSyncRouteImport.update({
   id: '/api/bridge/sync',
   path: '/api/bridge/sync',
@@ -181,6 +187,7 @@ export interface FileRoutesByFullPath {
   '/api/bridge/idle': typeof ApiBridgeIdleRoute
   '/api/bridge/move': typeof ApiBridgeMoveRoute
   '/api/bridge/search': typeof ApiBridgeSearchRoute
+  '/api/bridge/submit': typeof ApiBridgeSubmitRoute
   '/api/bridge/sync': typeof ApiBridgeSyncRoute
   '/api/calendar/$token': typeof ApiCalendarTokenRoute
   '/api/cron/tick': typeof ApiCronTickRoute
@@ -208,6 +215,7 @@ export interface FileRoutesByTo {
   '/api/bridge/idle': typeof ApiBridgeIdleRoute
   '/api/bridge/move': typeof ApiBridgeMoveRoute
   '/api/bridge/search': typeof ApiBridgeSearchRoute
+  '/api/bridge/submit': typeof ApiBridgeSubmitRoute
   '/api/bridge/sync': typeof ApiBridgeSyncRoute
   '/api/calendar/$token': typeof ApiCalendarTokenRoute
   '/api/cron/tick': typeof ApiCronTickRoute
@@ -236,6 +244,7 @@ export interface FileRoutesById {
   '/api/bridge/idle': typeof ApiBridgeIdleRoute
   '/api/bridge/move': typeof ApiBridgeMoveRoute
   '/api/bridge/search': typeof ApiBridgeSearchRoute
+  '/api/bridge/submit': typeof ApiBridgeSubmitRoute
   '/api/bridge/sync': typeof ApiBridgeSyncRoute
   '/api/calendar/$token': typeof ApiCalendarTokenRoute
   '/api/cron/tick': typeof ApiCronTickRoute
@@ -265,6 +274,7 @@ export interface FileRouteTypes {
     | '/api/bridge/idle'
     | '/api/bridge/move'
     | '/api/bridge/search'
+    | '/api/bridge/submit'
     | '/api/bridge/sync'
     | '/api/calendar/$token'
     | '/api/cron/tick'
@@ -292,6 +302,7 @@ export interface FileRouteTypes {
     | '/api/bridge/idle'
     | '/api/bridge/move'
     | '/api/bridge/search'
+    | '/api/bridge/submit'
     | '/api/bridge/sync'
     | '/api/calendar/$token'
     | '/api/cron/tick'
@@ -319,6 +330,7 @@ export interface FileRouteTypes {
     | '/api/bridge/idle'
     | '/api/bridge/move'
     | '/api/bridge/search'
+    | '/api/bridge/submit'
     | '/api/bridge/sync'
     | '/api/calendar/$token'
     | '/api/cron/tick'
@@ -347,6 +359,7 @@ export interface RootRouteChildren {
   ApiBridgeIdleRoute: typeof ApiBridgeIdleRoute
   ApiBridgeMoveRoute: typeof ApiBridgeMoveRoute
   ApiBridgeSearchRoute: typeof ApiBridgeSearchRoute
+  ApiBridgeSubmitRoute: typeof ApiBridgeSubmitRoute
   ApiBridgeSyncRoute: typeof ApiBridgeSyncRoute
   ApiCalendarTokenRoute: typeof ApiCalendarTokenRoute
   ApiCronTickRoute: typeof ApiCronTickRoute
@@ -484,6 +497,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiBridgeSearchRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/bridge/submit': {
+      id: '/api/bridge/submit'
+      path: '/api/bridge/submit'
+      fullPath: '/api/bridge/submit'
+      preLoaderRoute: typeof ApiBridgeSubmitRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/bridge/sync': {
       id: '/api/bridge/sync'
       path: '/api/bridge/sync'
@@ -555,6 +575,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiBridgeIdleRoute: ApiBridgeIdleRoute,
   ApiBridgeMoveRoute: ApiBridgeMoveRoute,
   ApiBridgeSearchRoute: ApiBridgeSearchRoute,
+  ApiBridgeSubmitRoute: ApiBridgeSubmitRoute,
   ApiBridgeSyncRoute: ApiBridgeSyncRoute,
   ApiCalendarTokenRoute: ApiCalendarTokenRoute,
   ApiCronTickRoute: ApiCronTickRoute,

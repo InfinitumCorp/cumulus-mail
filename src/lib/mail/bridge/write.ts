@@ -25,8 +25,17 @@ import { appendMaxBytes } from "./config.ts";
 import { imapFlags } from "./sync.ts";
 import { expungeMessage, folderState, touchMessage } from "./uids.ts";
 import { isCustomFolderId, isSystemFolderId } from "../folders.ts";
+import { messageIdHeader, submittedId } from "./submit-id.ts";
 
-export type BridgeWriteCode = "bad_folder" | "not_allowed" | "too_large" | "not_own_address" | "mailbox_full" | "bad_message";
+export type BridgeWriteCode =
+  | "bad_folder"
+  | "not_allowed"
+  | "too_large"
+  | "not_own_address"
+  | "mailbox_full"
+  | "bad_message"
+  | "bad_recipients"
+  | "bcc_unsupported";
 
 export class BridgeWriteError extends Error {
   readonly code: BridgeWriteCode;
@@ -188,6 +197,18 @@ export async function appendSentCopy(
   if (existing[0]) return { uidvalidity: state.uidvalidity, uid: Number(existing[0].uid), messageId: id, duplicate: true };
 
   const parsed = parseMime(request.raw);
+  // The copy a client files after sending through the bridge (submit.ts) is that message, not a second one.
+  const headerId = messageIdHeader(parsed.headers);
+  if (headerId) {
+    const sentId = submittedId(tenantId, headerId, request.raw);
+    const sent = await db.query<{ uid: number | string }>(
+      `select u.uid from cumulus_mail.messages m
+         join cumulus_mail.message_uids u on u.tenant_id = m.tenant_id and u.message_id = m.id and u.folder = m.folder
+        where m.tenant_id = $1 and m.id = $2 and m.folder = 'sent' and u.expunged = false`,
+      [tenantId, sentId],
+    );
+    if (sent[0]) return { uidvalidity: state.uidvalidity, uid: Number(sent[0].uid), messageId: sentId, duplicate: true };
+  }
   const fromAddress = parsed.from.email.trim().toLowerCase();
   if (!fromAddress) throw new BridgeWriteError("bad_message", "The message has no From address.");
   if ((await findTenantByAddress(db, fromAddress)) !== tenantId) {
