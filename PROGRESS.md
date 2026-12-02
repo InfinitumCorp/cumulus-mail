@@ -25,6 +25,11 @@ Branch `feat/suite-12h`. Newest first. Times Europe/Moscow.
   `SMALL`, `STDEV`, `STDEVP`, `VAR`, `VARP`, `FIND`, `SEARCH`, `SUBSTITUTE`, `REPLACE`, `REPT`, `EXACT`,
   `PROPER`, `TEXTJOIN`, `ISBLANK`, `ISNUMBER`, `ISTEXT`, `ISLOGICAL`, `ISERROR`, `ISNA`, `CHOOSE`, `XOR`), and
   `IFS`, `SWITCH`, `IFNA` evaluated lazily like `IF`.
+- **CI e2e was red** on every run since before this pass: the Sheets 400-cell test pressed Escape on row 200 and
+  only passed where the browser fires blur on a removed input, which then saved the edit Escape had cancelled.
+  Escape now cancels reliably, and the test saves row 200 with Enter. CI green on all five jobs.
+- **Lint**: 0 errors and 0 warnings (the security-key unlock moved out of the component file). CI actions are on
+  v5 (Node 24).
 - **i18n check**: the extractor reads every file as TSX, so a generic arrow (`async <T>(…) =>`) in a non-UI
   module looked like JSX text and failed the Russian-coverage test. The bridge client uses a function declaration.
 
