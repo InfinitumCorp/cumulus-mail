@@ -213,6 +213,8 @@ function SheetGrid({ sheet, onCells }: { sheet: SuiteSheet; onCells: (cells: Rec
   const { cols, rows } = gridExtent([...Object.keys(sheet.cells), ...(editing ? [editing] : [])], GRID_COLS, GRID_ROWS);
 
   const cellInput = useRef<HTMLInputElement | null>(null);
+  // Escape cancels. Some browsers fire blur when the input is removed, which must not save what Escape dropped.
+  const cancelled = useRef(false);
   const commit = (key: string, next: string | null = null, fromBlur = false) => {
     // Skip the save when nothing changed: a blur after Enter or Tab would otherwise write twice.
     if (draft !== (sheet.cells[key] ?? "")) {
@@ -279,6 +281,7 @@ function SheetGrid({ sheet, onCells }: { sheet: SuiteSheet; onCells: (cells: Rec
                           setDraft(event.target.value);
                         }}
                         onBlur={() => {
+                          if (cancelled.current) return;
                           if (editing === key) commit(key, null, true);
                         }}
                         onKeyDown={(event) => {
@@ -291,7 +294,10 @@ function SheetGrid({ sheet, onCells }: { sheet: SuiteSheet; onCells: (cells: Rec
                             event.preventDefault();
                             commit(key, moveCell(key, event.shiftKey ? -1 : 1, 0));
                           }
-                          if (event.key === "Escape") setEditing(null);
+                          if (event.key === "Escape") {
+                            cancelled.current = true;
+                            setEditing(null);
+                          }
                         }}
                       />
                     ) : (
@@ -299,6 +305,7 @@ function SheetGrid({ sheet, onCells }: { sheet: SuiteSheet; onCells: (cells: Rec
                         type="button"
                         className="h-9 w-full min-w-24 px-2 text-left font-mono text-xs"
                         onClick={() => {
+                          cancelled.current = false;
                           setEditing(key);
                           setDraft(sheet.cells[key] ?? "");
                         }}

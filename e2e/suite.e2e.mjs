@@ -129,13 +129,14 @@ test("sheets: a cell past the 400-cell cap stays in the editor with a note, not 
   await page.getByRole("heading", { name: "Spreadsheets" }).waitFor();
   await page.getByLabel("New sheet title").fill("E2E Full");
   await page.getByRole("button", { name: "New sheet" }).click();
-  // Fill A1:A200 and B1:B200 with Enter, then try C1.
+  // Fill A1:A200 and B1:B200 with Enter (each saves and moves down; on row 200, the last, it saves and closes),
+  // then try C1. Escape would cancel row 200, so it must not be what saves it.
   for (const col of ["A", "B"]) {
     await page.locator(`tbody tr:nth-child(1) td:nth-of-type(${col.charCodeAt(0) - 64}) button`).click();
     for (let row = 1; row <= 200; row += 1) {
       const input = page.getByLabel(`Cell ${col}${row}`);
       await input.fill(String(row));
-      await input.press(row === 200 ? "Escape" : "Enter");
+      await input.press("Enter");
     }
   }
   await page.getByText("400 cells").first().waitFor();
