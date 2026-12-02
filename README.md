@@ -54,6 +54,20 @@ set, so it can never share one user across a real database. Without `MAIL_BLOB_K
 
 TanStack Start, React 19, Tailwind 4. `npm run build` produces the Vercel output.
 
+## HRVST usage
+
+Usage goes to the signed-in person's Infinitum user file at HRVST, through the official collector
+(`src/lib/hrvst/hrvst-usage.js`, an unmodified copy of HRVST's `src/collector/hrvst-usage.js`; a test checks
+its SHA-256). Built in, no switch, no UI. Set `HRVST_USAGE_URL` (for example `https://<hrvst host>/v1/usage`;
+`HRVST_USAGE_URL_RU` for the Russia copy) to turn it on; unset, nothing is sent and the CSP is unchanged.
+HRVST must list this copy's origin in its `HRVST_USAGE_ORIGINS`.
+
+- `/api/hrvst/token` gives the tab the endpoint and the person's own Cumulus ID token (same origin only,
+  `no-store`); HRVST checks the token at Cumulus ID. The CSP's `connect-src` gains the HRVST origin only.
+- Events: `view` with `section` (mail, calendar, contacts, tasks, drive, docs, sheets, meet), `mail.send` and
+  `mail.schedule`. No content, subjects, addresses, file names or search text. Export and erase are HRVST's
+  (`GET /v1/me/export`, `POST /v1/me/erase`). The privacy notice must say this collection exists.
+
 ## Labyrinth
 
 An explicit artifact SDK and same-origin relay require real Cumulus ID credentials,

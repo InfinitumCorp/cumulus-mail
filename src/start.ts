@@ -18,7 +18,9 @@ const cspMiddleware = createMiddleware().server(async ({ next, request }) => {
     // The platform extensions script is allowed by its exact URL only while it is on, and never on the
     // Russia copy (the head injector leaves it out there, #116; until then the CSP blocks it).
     const extensionsScript = readGrokExtensionsEnabled() && regionFor(host) !== "ru";
-    result.response.headers.set(cspHeaderName(mode), buildCsp({ nonce, extensionsScript }));
+    const { hrvstUsageTarget } = await import("./lib/hrvst/config");
+    const hrvstOrigin = hrvstUsageTarget(regionFor(host))?.origin ?? null;
+    result.response.headers.set(cspHeaderName(mode), buildCsp({ nonce, extensionsScript, hrvstOrigin }));
     result.response.headers.set("reporting-endpoints", CSP_REPORTING_ENDPOINTS);
   }
   return result;

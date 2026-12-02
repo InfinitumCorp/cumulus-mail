@@ -30,6 +30,7 @@ import { Route as ApiBridgeSearchRouteImport } from './routes/api/bridge/search'
 import { Route as ApiBridgeSyncRouteImport } from './routes/api/bridge/sync'
 import { Route as ApiCalendarTokenRouteImport } from './routes/api/calendar/$token'
 import { Route as ApiCronTickRouteImport } from './routes/api/cron/tick'
+import { Route as ApiHrvstTokenRouteImport } from './routes/api/hrvst/token'
 import { Route as ApiMailboxDeltaRouteImport } from './routes/api/mailbox/delta'
 import { Route as ApiAccountExportTokenRouteImport } from './routes/api/account/export/$token'
 import { Route as ApiImportProviderCallbackRouteImport } from './routes/api/import/$provider.callback'
@@ -139,6 +140,11 @@ const ApiCronTickRoute = ApiCronTickRouteImport.update({
   path: '/api/cron/tick',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiHrvstTokenRoute = ApiHrvstTokenRouteImport.update({
+  id: '/api/hrvst/token',
+  path: '/api/hrvst/token',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiMailboxDeltaRoute = ApiMailboxDeltaRouteImport.update({
   id: '/api/mailbox/delta',
   path: '/api/mailbox/delta',
@@ -178,6 +184,7 @@ export interface FileRoutesByFullPath {
   '/api/bridge/sync': typeof ApiBridgeSyncRoute
   '/api/calendar/$token': typeof ApiCalendarTokenRoute
   '/api/cron/tick': typeof ApiCronTickRoute
+  '/api/hrvst/token': typeof ApiHrvstTokenRoute
   '/api/mailbox/delta': typeof ApiMailboxDeltaRoute
   '/api/account/export/$token': typeof ApiAccountExportTokenRoute
   '/api/import/$provider/callback': typeof ApiImportProviderCallbackRoute
@@ -204,6 +211,7 @@ export interface FileRoutesByTo {
   '/api/bridge/sync': typeof ApiBridgeSyncRoute
   '/api/calendar/$token': typeof ApiCalendarTokenRoute
   '/api/cron/tick': typeof ApiCronTickRoute
+  '/api/hrvst/token': typeof ApiHrvstTokenRoute
   '/api/mailbox/delta': typeof ApiMailboxDeltaRoute
   '/api/account/export/$token': typeof ApiAccountExportTokenRoute
   '/api/import/$provider/callback': typeof ApiImportProviderCallbackRoute
@@ -231,6 +239,7 @@ export interface FileRoutesById {
   '/api/bridge/sync': typeof ApiBridgeSyncRoute
   '/api/calendar/$token': typeof ApiCalendarTokenRoute
   '/api/cron/tick': typeof ApiCronTickRoute
+  '/api/hrvst/token': typeof ApiHrvstTokenRoute
   '/api/mailbox/delta': typeof ApiMailboxDeltaRoute
   '/api/account/export/$token': typeof ApiAccountExportTokenRoute
   '/api/import/$provider/callback': typeof ApiImportProviderCallbackRoute
@@ -259,6 +268,7 @@ export interface FileRouteTypes {
     | '/api/bridge/sync'
     | '/api/calendar/$token'
     | '/api/cron/tick'
+    | '/api/hrvst/token'
     | '/api/mailbox/delta'
     | '/api/account/export/$token'
     | '/api/import/$provider/callback'
@@ -285,6 +295,7 @@ export interface FileRouteTypes {
     | '/api/bridge/sync'
     | '/api/calendar/$token'
     | '/api/cron/tick'
+    | '/api/hrvst/token'
     | '/api/mailbox/delta'
     | '/api/account/export/$token'
     | '/api/import/$provider/callback'
@@ -311,6 +322,7 @@ export interface FileRouteTypes {
     | '/api/bridge/sync'
     | '/api/calendar/$token'
     | '/api/cron/tick'
+    | '/api/hrvst/token'
     | '/api/mailbox/delta'
     | '/api/account/export/$token'
     | '/api/import/$provider/callback'
@@ -338,6 +350,7 @@ export interface RootRouteChildren {
   ApiBridgeSyncRoute: typeof ApiBridgeSyncRoute
   ApiCalendarTokenRoute: typeof ApiCalendarTokenRoute
   ApiCronTickRoute: typeof ApiCronTickRoute
+  ApiHrvstTokenRoute: typeof ApiHrvstTokenRoute
   ApiMailboxDeltaRoute: typeof ApiMailboxDeltaRoute
   ApiAccountExportTokenRoute: typeof ApiAccountExportTokenRoute
   ApiImportProviderCallbackRoute: typeof ApiImportProviderCallbackRoute
@@ -492,6 +505,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiCronTickRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/hrvst/token': {
+      id: '/api/hrvst/token'
+      path: '/api/hrvst/token'
+      fullPath: '/api/hrvst/token'
+      preLoaderRoute: typeof ApiHrvstTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/mailbox/delta': {
       id: '/api/mailbox/delta'
       path: '/api/mailbox/delta'
@@ -538,6 +558,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiBridgeSyncRoute: ApiBridgeSyncRoute,
   ApiCalendarTokenRoute: ApiCalendarTokenRoute,
   ApiCronTickRoute: ApiCronTickRoute,
+  ApiHrvstTokenRoute: ApiHrvstTokenRoute,
   ApiMailboxDeltaRoute: ApiMailboxDeltaRoute,
   ApiAccountExportTokenRoute: ApiAccountExportTokenRoute,
   ApiImportProviderCallbackRoute: ApiImportProviderCallbackRoute,
@@ -545,3 +566,13 @@ const rootRouteChildren: RootRouteChildren = {
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
   ._addFileTypes<FileRouteTypes>()
+
+import type { getRouter } from './router.tsx'
+import type { startInstance } from './start.ts'
+declare module '@tanstack/react-start' {
+  interface Register {
+    ssr: true
+    router: Awaited<ReturnType<typeof getRouter>>
+    config: Awaited<ReturnType<typeof startInstance.getOptions>>
+  }
+}

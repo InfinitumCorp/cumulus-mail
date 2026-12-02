@@ -2,6 +2,7 @@ import { createRootRoute, HeadContent, Outlet, Scripts } from "@tanstack/react-r
 import { AuthProvider } from "@/lib/auth/provider";
 import { PreviewHostBridge } from "@/components/preview-host-bridge";
 import { AmplitudeInit } from "@/lib/amplitude-init";
+import { HrvstInit } from "@/lib/hrvst/hrvst-init";
 import { Language } from "@/components/language";
 import { ServiceWorker } from "@/components/service-worker";
 import { ThemeBoot } from "@/components/theme";
@@ -39,6 +40,7 @@ export const Route = createRootRoute({
       <body>
         <PreviewHostBridge />
         <AmplitudeInit />
+        <HrvstInit />
         <Language />
         <ServiceWorker />
         <ThemeBoot />

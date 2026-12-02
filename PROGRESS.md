@@ -2,6 +2,24 @@
 
 Branch `feat/suite-12h`. Newest first. Times Europe/Moscow.
 
+## 2 December 2026, fifth pass (Claude Code)
+
+- **HRVST usage collection** through the official collector, copied byte-for-byte from HRVST
+  (`src/lib/hrvst/hrvst-usage.js`, SHA-256 checked by a test). On when `HRVST_USAGE_URL` is set
+  (`HRVST_USAGE_URL_RU` for the Russia copy); off and invisible otherwise. `/api/hrvst/token` hands the tab
+  the endpoint and the person's Cumulus ID token; the collector starts after load, when idle, in its own
+  chunk. CSP `connect-src` gains only the HRVST origin, only while configured. Events: section views,
+  `mail.send`, `mail.schedule`; nothing from message content. No UI change. Tests run the real collector
+  against a recording fetch: record creation, Bearer token, `credentials: omit`, queued events, token
+  refresh, and nothing at all when signed out or unconfigured.
+- **IMAP bridge STORE**: with writes on, mail clients set read and starred (`\Seen`, `\Flagged`) through
+  `POST /api/bridge/flags`; other flags stay refused.
+- **AdMob** (previous pass, unchanged): Capacitor Android and iOS shells with Google's TEST ids only, marked
+  TEST; production ids still to be supplied.
+
+Checks: typecheck clean, lint clean, unit tests pass, `build:node` succeeds, client bundle guard clean.
+`csp:check` could not run on DESKTOP-TUMOL3M (Playwright's headless Chromium is not installed there).
+
 ## 2 December 2026, fourth pass (Claude Code)
 
 - **IMAP bridge program works.** `bridge/cumulus-bridge.mjs` (`npm run bridge`) was a stub that served an empty

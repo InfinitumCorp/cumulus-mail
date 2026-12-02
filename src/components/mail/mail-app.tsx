@@ -81,6 +81,8 @@ import { applyTheme } from "@/lib/theme";
 import { useInterfaceLanguage } from "@/lib/interface-language";
 import { LanguageSlot } from "@/components/language";
 import { saveFile } from "@/lib/save-file";
+import { MAIL_SCHEDULED_EVENT, MAIL_SENT_EVENT, viewEvent } from "@/lib/hrvst/config";
+import { trackUsage } from "@/lib/hrvst/usage-client";
 
 function localInput(iso?: string): string {
   if (!iso) return "";
@@ -184,6 +186,12 @@ export function MailApp() {
   useEffect(() => {
     hydrate();
   }, [hydrate]);
+
+  // HRVST usage (src/lib/hrvst): which section is open. The section id only.
+  useEffect(() => {
+    const event = viewEvent(view);
+    if (event) trackUsage(event.name, event.props);
+  }, [view]);
 
   // Back from Gmail or Outlook (/api/import/<provider>/callback): say how it went where it started, in the
   // account dialog, and take the marker out of the address so a reload does not say it again.
@@ -557,6 +565,7 @@ export function MailApp() {
       extra = { ...extra, heldUntil: new Date(Date.now() + (settings?.undoSendSeconds ?? 10) * 1000).toISOString() };
     }
     remember(folder === "drafts" ? "Scheduled." : "Message sent.");
+    trackUsage(folder === "drafts" ? MAIL_SCHEDULED_EVENT : MAIL_SENT_EVENT);
     if (composer.draftId) remove(composer.draftId);
     const delivery = planDelivery(recipients, { password: Boolean(composer.passwordProtected) });
     const sent = {

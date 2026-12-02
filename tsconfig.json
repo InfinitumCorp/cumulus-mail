@@ -34,5 +34,5 @@
     "server",
     "workers"
   ],
-  "exclude": ["src/i18n/*.js"]
+  "exclude": ["src/i18n/*.js", "src/lib/hrvst/hrvst-usage.js"]
 }
