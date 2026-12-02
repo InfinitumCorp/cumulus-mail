@@ -154,7 +154,7 @@ function asSheet(value: unknown): SuiteSheet | null {
 
 export type CellValue = number | string | boolean | CellError;
 
-export type CellError = { error: "#DIV/0!" | "#VALUE!" | "#NAME?" | "#CYCLE!" | "#NUM!" };
+export type CellError = { error: "#DIV/0!" | "#VALUE!" | "#NAME?" | "#CYCLE!" | "#NUM!" | "#N/A" | "#REF!" };
 
 const isError = (value: unknown): value is CellError => typeof value === "object" && value !== null && "error" in value;
 
@@ -700,9 +700,151 @@ function callMoreFunctions(name: string, args: Arg[], evaluateArg: ArgValues, co
       if (name === "SUMIF") return finish(sum);
       return count ? finish(sum / count) : err("#DIV/0!");
     }
+    case "VLOOKUP":
+    case "HLOOKUP":
+    case "INDEX":
+    case "MATCH":
+      return callLookup(name, args, evaluateArg, number);
+    case "SUMIFS":
+    case "COUNTIFS":
+    case "AVERAGEIFS": {
+      // SUMIFS(totals, range1, criterion1, …) / COUNTIFS(range1, criterion1, …): every pair must match.
+      const first = name === "COUNTIFS" ? 0 : 1;
+      if (args.length < first + 2 || (args.length - first) % 2 !== 0) return err("#VALUE!");
+      const totals = first ? evaluateArg(args[0]!) : null;
+      if (totals && isError(totals)) return totals;
+      const pairs: Array<{ range: CellValue[]; criterion: CellValue }> = [];
+      for (let index = first; index < args.length; index += 2) {
+        const range = evaluateArg(args[index]!);
+        if (isError(range)) return range;
+        const criterion = scalar(index + 1);
+        if (isError(criterion)) return criterion;
+        pairs.push({ range, criterion });
+      }
+      const size = totals ? totals.length : pairs[0]!.range.length;
+      if (pairs.some((pair) => pair.range.length !== size)) return err("#VALUE!");
+      let sum = 0;
+      let count = 0;
+      for (let index = 0; index < size; index += 1) {
+        if (!pairs.every((pair) => matchesCriterion(pair.range[index]!, pair.criterion))) continue;
+        if (!totals) {
+          count += 1;
+          continue;
+        }
+        const total = totals[index];
+        const value = typeof total === "number" ? total : typeof total === "string" && total.trim() && Number.isFinite(Number(total)) ? Number(total) : null;
+        if (value === null) continue;
+        sum += value;
+        count += 1;
+      }
+      if (name === "COUNTIFS") return count;
+      if (name === "SUMIFS") return finish(sum);
+      return count ? finish(sum / count) : err("#DIV/0!");
+    }
     default:
       return err("#NAME?");
   }
+}
+
+/** A range argument's cells as rows, or null when the argument is not a range. */
+function rangeRows(arg: Arg | undefined, evaluateArg: ArgValues): CellValue[][] | CellError | null {
+  if (!arg || !("range" in arg)) return null;
+  const from = parseCell(arg.range[0]);
+  const to = parseCell(arg.range[1]);
+  if (!from || !to) return err("#VALUE!");
+  const width = Math.abs(to.col - from.col) + 1;
+  const values = evaluateArg(arg);
+  if (isError(values)) return values;
+  const rows: CellValue[][] = [];
+  for (let index = 0; index < values.length; index += width) rows.push(values.slice(index, index + width));
+  return rows;
+}
+
+/** Equal for a lookup: numbers by value, text without case, TRUE/FALSE as themselves. */
+function sameValue(a: CellValue, b: CellValue): boolean {
+  if (isError(a) || isError(b)) return false;
+  const compared = compareValues(a, b);
+  return !isError(compared) && compared === 0 && (typeof a === "string") === (typeof b === "string");
+}
+
+/**
+ * The position (0-based) of `target` in `list`: exact (`mode` 0), or for a sorted list the last item
+ * not past it (`mode` 1) / the last not before it in a descending list (`mode` -1). -1 when absent.
+ */
+function findIn(list: CellValue[], target: CellValue, mode: number): number {
+  if (mode === 0) {
+    if (typeof target === "string" && /[*?~]/.test(target)) {
+      return list.findIndex((value) => typeof value === "string" && matchesCriterion(value, target));
+    }
+    return list.findIndex((value) => sameValue(value, target));
+  }
+  let found = -1;
+  for (let index = 0; index < list.length; index += 1) {
+    const value = list[index]!;
+    if (typeof value === "string" && value === "") continue;
+    const compared = compareValues(value, target);
+    if (isError(compared)) continue;
+    if (mode > 0 ? compared <= 0 : compared >= 0) found = index;
+    else break;
+  }
+  return found;
+}
+
+/** VLOOKUP, HLOOKUP, INDEX and MATCH, like the big spreadsheets (approximate match on by default for V/HLOOKUP). */
+function callLookup(name: string, args: Arg[], evaluateArg: ArgValues, number: (index: number) => number | CellError): CellValue {
+  if (name === "INDEX") {
+    if (args.length < 2 || args.length > 3) return err("#VALUE!");
+    const rows = rangeRows(args[0], evaluateArg);
+    if (rows === null) return err("#VALUE!");
+    if (isError(rows)) return rows;
+    let row = number(1);
+    if (isError(row)) return row;
+    let col = args[2] ? number(2) : 1;
+    if (isError(col)) return col;
+    row = Math.trunc(row);
+    col = Math.trunc(col);
+    // One row or one column: the single index walks along it.
+    if (!args[2] && rows.length === 1 && rows[0]!.length > 1) [row, col] = [1, row];
+    if (row < 1 || col < 1 || row > rows.length || col > rows[0]!.length) return err("#REF!");
+    return rows[row - 1]![col - 1]!;
+  }
+  if (name === "MATCH") {
+    if (args.length < 2 || args.length > 3) return err("#VALUE!");
+    const target = scalarOf(evaluateArg(args[0]!));
+    if (isError(target)) return target;
+    const rows = rangeRows(args[1], evaluateArg);
+    if (rows === null) return err("#VALUE!");
+    if (isError(rows)) return rows;
+    if (rows.length > 1 && rows[0]!.length > 1) return err("#N/A");
+    const mode = args[2] ? number(2) : 1;
+    if (isError(mode)) return mode;
+    const found = findIn(rows.flat(), target, Math.sign(Math.trunc(mode)));
+    return found < 0 ? err("#N/A") : found + 1;
+  }
+  // VLOOKUP(value, range, column, [sorted]) / HLOOKUP(value, range, row, [sorted])
+  if (args.length < 3 || args.length > 4) return err("#VALUE!");
+  const target = scalarOf(evaluateArg(args[0]!));
+  if (isError(target)) return target;
+  const rows = rangeRows(args[1], evaluateArg);
+  if (rows === null) return err("#VALUE!");
+  if (isError(rows)) return rows;
+  const at = number(2);
+  if (isError(at)) return at;
+  const index = Math.trunc(at);
+  let sorted = true;
+  if (args[3]) {
+    const flag = scalarOf(evaluateArg(args[3]));
+    if (isError(flag)) return flag;
+    sorted = truthy(flag);
+  }
+  const vertical = name === "VLOOKUP";
+  const keys = vertical ? rows.map((row) => row[0]!) : rows[0]!;
+  const span = vertical ? rows[0]!.length : rows.length;
+  if (index < 1) return err("#VALUE!");
+  if (index > span) return err("#REF!");
+  const found = findIn(keys, target, sorted ? 1 : 0);
+  if (found < 0) return err("#N/A");
+  return vertical ? rows[found]![index - 1]! : rows[index - 1]![found]!;
 }
 
 /**

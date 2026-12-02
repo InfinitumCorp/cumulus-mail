@@ -281,3 +281,43 @@ test("the grid grows to every used cell and stays inside the sheet", async () =>
   assert.deepEqual(gridExtent(["A1", "C31", "J2"], 8, 30), { cols: 10, rows: 31 });
   assert.deepEqual(gridExtent(["Z200", "junk"], 8, 30), { cols: SHEET_COLS, rows: SHEET_ROWS });
 });
+
+test("VLOOKUP, HLOOKUP, INDEX and MATCH find values like the big spreadsheets", () => {
+  const cells = {
+    A1: "apple", B1: "1.5", C1: "red",
+    A2: "banana", B2: "0.5", C2: "yellow",
+    A3: "cherry", B3: "4", C3: "red",
+    E1: "10", E2: "20", E3: "30",
+  };
+  assert.equal(value('=VLOOKUP("banana", A1:C3, 2, FALSE)', cells), "0.5");
+  assert.equal(value('=VLOOKUP("BANANA", A1:C3, 3, 0)', cells), "yellow");
+  assert.equal(value('=VLOOKUP("kiwi", A1:C3, 2, FALSE)', cells), "#N/A");
+  assert.equal(value('=VLOOKUP("b*", A1:C3, 3, FALSE)', cells), "yellow");
+  assert.equal(value('=VLOOKUP("apple", A1:C3, 4, FALSE)', cells), "#REF!");
+  assert.equal(value('=VLOOKUP("apple", A1:C3, 0, FALSE)', cells), "#VALUE!");
+  // Approximate (sorted) match: the last key not past the value.
+  assert.equal(value("=VLOOKUP(25, E1:E3, 1)", cells), "20");
+  assert.equal(value("=VLOOKUP(5, E1:E3, 1)", cells), "#N/A");
+  assert.equal(value('=HLOOKUP("banana", A1:C3, 1, FALSE)', { A1: "apple", B1: "banana", A2: "1", B2: "2" }), "banana");
+  assert.equal(value('=HLOOKUP("banana", A1:B2, 2, FALSE)', { A1: "apple", B1: "banana", A2: "1", B2: "2" }), "2");
+  assert.equal(value("=INDEX(A1:C3, 3, 3)", cells), "red");
+  assert.equal(value("=INDEX(E1:E3, 2)", cells), "20");
+  assert.equal(value("=INDEX(A1:C1, 2)", cells), "1.5");
+  assert.equal(value("=INDEX(A1:C3, 4, 1)", cells), "#REF!");
+  assert.equal(value('=MATCH("cherry", A1:A3, 0)', cells), "3");
+  assert.equal(value("=MATCH(25, E1:E3)", cells), "2");
+  assert.equal(value("=MATCH(1, E1:E3, 0)", cells), "#N/A");
+  assert.equal(value('=INDEX(C1:C3, MATCH("cherry", A1:A3, 0))', cells), "red");
+  assert.equal(value('=IFERROR(VLOOKUP("kiwi", A1:C3, 2, FALSE), "none")', cells), "none");
+  assert.equal(value('=VLOOKUP("apple", A1, 2, FALSE)', cells), "#VALUE!");
+});
+
+test("SUMIFS, COUNTIFS and AVERAGEIFS need every criterion to match", () => {
+  const cells = { A1: "red", A2: "red", A3: "blue", B1: "1", B2: "5", B3: "7", C1: "10", C2: "20", C3: "30" };
+  assert.equal(value('=SUMIFS(C1:C3, A1:A3, "red", B1:B3, ">2")', cells), "20");
+  assert.equal(value('=COUNTIFS(A1:A3, "red", B1:B3, ">0")', cells), "2");
+  assert.equal(value('=AVERAGEIFS(C1:C3, A1:A3, "red")', cells), "15");
+  assert.equal(value('=AVERAGEIFS(C1:C3, A1:A3, "green")', cells), "#DIV/0!");
+  assert.equal(value('=SUMIFS(C1:C3, A1:A2, "red")', cells), "#VALUE!");
+  assert.equal(value('=COUNTIFS(A1:A3)', cells), "#VALUE!");
+});
