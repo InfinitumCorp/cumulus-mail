@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { BridgeApiError, checkServerUrl, httpBridgeApi, type BridgeApi, type SyncPage } from "./client.ts";
 import { CommandFramer, serveConnection } from "./imap-connection.ts";
 import { ImapSession } from "./imap-session.ts";
+import { loadFolder, MessageCache } from "./imap-folder.ts";
 
 type Row = { uid: number; flags: string[]; date: string; raw: string; expunged?: boolean; modseq: number };
 
@@ -273,4 +274,16 @@ test("IDLE ends the connection when the app password is refused", async () => {
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.match(written.join(""), /BYE the app password was refused/);
   assert.ok(ended);
+});
+
+test("the message cache keeps to its message and byte budgets", async () => {
+  const data = rows();
+  data.push({ uid: 3, flags: [], date: "2026-12-02T10:00:00.000Z", raw: "x".repeat(5000), modseq: 3 });
+  const { api } = fakeApi(data);
+  const view = await loadFolder(api, { id: "inbox", name: "INBOX" });
+  const cache = new MessageCache(2, 4000);
+  const got = await cache.get(api, view, [1, 2, 3]);
+  assert.equal(got.size, 3);
+  assert.ok(cache.size.messages <= 2 && cache.size.bytes <= 4000);
+  assert.equal(cache.size.messages, 2); // the 5000-octet message is served but not kept
 });

@@ -22,6 +22,7 @@ import tls from "node:tls";
 import { assertLoopback } from "../src/lib/mail/bridge/imap-core.ts";
 import { httpBridgeApi } from "../src/lib/mail/bridge/client.ts";
 import { ImapSession } from "../src/lib/mail/bridge/imap-session.ts";
+import { MessageCache } from "../src/lib/mail/bridge/imap-folder.ts";
 import { serveConnection } from "../src/lib/mail/bridge/imap-connection.ts";
 import { fingerprintOf, makeBridgeCertificate } from "../src/lib/mail/bridge/selfsigned.ts";
 import { loadToken, saveToken } from "../src/lib/mail/bridge/keychain.ts";
@@ -54,6 +55,8 @@ if (!token.startsWith("cmb_")) {
   process.exit(1);
 }
 const api = httpBridgeApi(server, token);
+// One message cache for every connection: mail clients open several at once.
+const cache = new MessageCache();
 
 // The bridge's own certificate, made once per install. STARTTLS is required before LOGIN.
 const keyFile = path.join(home, "bridge-key.pem");
@@ -71,7 +74,7 @@ const secureContext = tls.createSecureContext({ key, cert, minVersion: "TLSv1.2"
 const listener = net.createServer((socket) => {
   socket.setTimeout(30 * 60 * 1000, () => socket.destroy());
   socket.on("error", () => socket.destroy());
-  const session = new ImapSession(api, password, { tls: true });
+  const session = new ImapSession(api, password, { tls: true, cache });
   let stream = socket;
   const onData = (chunk) => feed(chunk.toString("latin1"));
   const feed = serveConnection(session, {

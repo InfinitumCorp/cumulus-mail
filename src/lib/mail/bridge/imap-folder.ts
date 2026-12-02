@@ -81,8 +81,34 @@ export async function refreshFolder(api: BridgeApi, view: FolderView): Promise<F
 export class MessageCache {
   private entries = new Map<string, string>();
   private readonly limit: number;
-  constructor(limit = 64) {
+  private readonly maxBytes: number;
+  private bytes = 0;
+  /** At most `limit` messages and `maxBytes` octets kept; the oldest go first. */
+  constructor(limit = 64, maxBytes = 64 * 1024 * 1024) {
     this.limit = limit;
+    this.maxBytes = maxBytes;
+  }
+
+  private remember(key: string, bytes: string): void {
+    const old = this.entries.get(key);
+    if (old !== undefined) {
+      this.bytes -= old.length;
+      this.entries.delete(key);
+    }
+    // A message bigger than the whole budget is served but not kept.
+    if (bytes.length > this.maxBytes) return;
+    this.entries.set(key, bytes);
+    this.bytes += bytes.length;
+    while (this.entries.size > this.limit || this.bytes > this.maxBytes) {
+      const [oldest, value] = this.entries.entries().next().value!;
+      this.entries.delete(oldest);
+      this.bytes -= value.length;
+    }
+  }
+
+  /** Octets held, for tests. */
+  get size(): { messages: number; bytes: number } {
+    return { messages: this.entries.size, bytes: this.bytes };
   }
 
   async get(api: BridgeApi, view: FolderView, uids: number[]): Promise<Map<number, string>> {
@@ -100,8 +126,7 @@ export class MessageCache {
       for (const message of answer.messages) {
         const bytes = Buffer.from(message.rfc822Base64, "base64").toString("latin1");
         out.set(message.uid, bytes);
-        this.entries.set(key(message.uid), bytes);
-        if (this.entries.size > this.limit) this.entries.delete(this.entries.keys().next().value!);
+        this.remember(key(message.uid), bytes);
       }
       const retry = new Set(answer.more);
       // A UID the server did not answer and did not defer is gone: do not ask again.
