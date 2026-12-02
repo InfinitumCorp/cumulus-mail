@@ -2,6 +2,28 @@
 
 Branch `feat/suite-12h`. Newest first. Times Europe/Moscow.
 
+## 2 December 2026, third pass (Claude Code)
+
+- **Meet**
+  - A device that leaves takes its video tile with it; before, its frozen picture stayed until you left.
+  - A name sent before the first media track is kept; the tile showed the raw device id before.
+  - Mute and camera-off reset for the next meeting. A double click or a closed view no longer opens a second room
+    or leaves the camera on.
+  - A full meeting (8 devices), or a relay that refuses the device (signed out, not allowed), ends the join with a
+    notice (en and ru) instead of polling forever. Closing a room twice sends one leave.
+- **Sheets**
+  - Enter moves down and Tab right (Shift goes back), Escape cancels. The grid grows past row 30, so every row
+    up to 200 can be reached. An unchanged cell is not saved again.
+  - `VLOOKUP`, `HLOOKUP`, `INDEX`, `MATCH`, `SUMIFS`, `COUNTIFS`, `AVERAGEIFS`, with `#N/A` and `#REF!`.
+- **Drive**: restoring from the trash counts against the 500-file cap, as an upload does.
+- **Tooling**
+  - `npm run build:node` and `build:workers` work on Windows. `with-app-env` now takes leading `NAME=value` pairs,
+    so the scripts no longer need a POSIX shell.
+  - `with-app-env` finds `vite` when plain `node` starts it, as `scripts/e2e.mjs` does.
+
+Checks: typecheck clean, lint 0 errors, unit tests pass, `npm run test:e2e` 71/71 in Chromium. `build:node`,
+`build:workers` and `build:inbound` succeed on Windows.
+
 ## 2 December 2026, second pass (Claude Code)
 
 - **CI was red on every push** since before this pass: `npm ci` on Node 22 / npm 10 refused the lock file
