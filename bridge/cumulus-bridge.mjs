@@ -8,6 +8,11 @@
  * The password is the one the mail client uses against localhost. The token is an app password from
  * the account dialog. The mailbox key never leaves the browser. SMTP submission is not opened: sending
  * stays in the web app, which can seal mail. In Russia use MAIL_BRIDGE_SERVER=https://ru.mail.cumuluscloud.app.
+ *
+ *   MAIL_BRIDGE_TOKEN=cmb_... node bridge/cumulus-bridge.mjs --save-token
+ *
+ * stores the app password in the OS keychain (macOS Keychain, Windows DPAPI, Linux Secret Service); later
+ * starts read it from there when MAIL_BRIDGE_TOKEN is not set.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
@@ -19,11 +24,25 @@ import { httpBridgeApi } from "../src/lib/mail/bridge/client.ts";
 import { ImapSession } from "../src/lib/mail/bridge/imap-session.ts";
 import { serveConnection } from "../src/lib/mail/bridge/imap-connection.ts";
 import { fingerprintOf, makeBridgeCertificate } from "../src/lib/mail/bridge/selfsigned.ts";
+import { loadToken, saveToken } from "../src/lib/mail/bridge/keychain.ts";
+
+const home = process.env.MAIL_BRIDGE_HOME || path.join(os.homedir(), ".cumulus-bridge");
+mkdirSync(home, { recursive: true, mode: 0o700 });
+if (process.argv.includes("--save-token")) {
+  try {
+    await saveToken(process.env.MAIL_BRIDGE_TOKEN || "", { home });
+    console.log("App password saved in the system keychain. Start the bridge without MAIL_BRIDGE_TOKEN from now on.");
+    process.exit(0);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
+}
 
 const host = process.env.MAIL_BRIDGE_BIND || "127.0.0.1";
 const port = Number(process.env.MAIL_BRIDGE_IMAP_PORT || 1143);
 const password = process.env.MAIL_BRIDGE_PASSWORD || "";
-const token = process.env.MAIL_BRIDGE_TOKEN || "";
+const token = process.env.MAIL_BRIDGE_TOKEN || (await loadToken({ home })) || "";
 const server = process.env.MAIL_BRIDGE_SERVER || "https://mail.cumuluscloud.app";
 assertLoopback(host);
 if (password.length < 8) {
@@ -31,17 +50,15 @@ if (password.length < 8) {
   process.exit(1);
 }
 if (!token.startsWith("cmb_")) {
-  console.error("Set MAIL_BRIDGE_TOKEN to an app password (cmb_...) from the account dialog.");
+  console.error("Set MAIL_BRIDGE_TOKEN to an app password (cmb_...) from the account dialog, or save one with --save-token.");
   process.exit(1);
 }
 const api = httpBridgeApi(server, token);
 
 // The bridge's own certificate, made once per install. STARTTLS is required before LOGIN.
-const home = process.env.MAIL_BRIDGE_HOME || path.join(os.homedir(), ".cumulus-bridge");
 const keyFile = path.join(home, "bridge-key.pem");
 const certFile = path.join(home, "bridge-cert.pem");
 if (!existsSync(keyFile) || !existsSync(certFile)) {
-  mkdirSync(home, { recursive: true, mode: 0o700 });
   const made = makeBridgeCertificate();
   writeFileSync(keyFile, made.keyPem, { mode: 0o600 });
   writeFileSync(certFile, made.certPem, { mode: 0o644 });

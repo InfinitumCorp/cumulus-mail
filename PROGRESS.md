@@ -16,6 +16,8 @@ Branch `feat/suite-12h`. Newest first. Times Europe/Moscow.
   - NOOP/CHECK report EXPUNGE, EXISTS and flag changes; IDLE long-polls the server until DONE.
   - STARTTLS is required before LOGIN. A self-signed P-256 certificate for localhost/127.0.0.1 is made on first
     start (no new dependency) and its fingerprint printed; plaintext a client sends after STARTTLS is dropped.
+  - `--save-token` keeps the app password in the OS keychain (macOS Keychain, Windows DPAPI, Linux Secret
+    Service), passed over stdin; later starts read it from there.
   - Every write answers `NO [CANNOT] read-only bridge`. Client setup is in `docs/imap-bridge.md`.
 - **Sheets**: 31 more functions (`SIGN`, `TRUNC`, `CEILING`, `FLOOR`, `EXP`, `LN`, `LOG`, `LOG10`, `PI`, `LARGE`,
   `SMALL`, `STDEV`, `STDEVP`, `VAR`, `VARP`, `FIND`, `SEARCH`, `SUBSTITUTE`, `REPLACE`, `REPT`, `EXACT`,
@@ -109,5 +111,4 @@ hydration.
 - Drive has no "move to folder" or "delete folder" control. The server already supports moves
   (`updateDriveFile` with `folder`). Adding the controls is a UI change, so it needs the owner's word.
 - Paid plans: `docs/plans.md`.
-- IMAP bridge: the token is read from the environment, not the OS keychain; no signed packages yet (phase 4);
-  no SMTP (sending stays in the web app).
+- IMAP bridge: no signed packages yet (phase 4); no SMTP (sending stays in the web app).
