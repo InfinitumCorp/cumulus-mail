@@ -26,7 +26,8 @@ export const SYSTEM_FOLDERS: BridgeFolderInfo[] = [
 
 /** A folder name as an IMAP mailbox name: no hierarchy delimiter, no control characters, not a system name. */
 export function mailboxName(name: string, taken: Set<string>): string {
-  let clean = name.replace(/[\u0000-\u001f\u007f/%*\\"]/g, " ").replace(/\s+/g, " ").trim().slice(0, 100) || "Folder";
+  const printable = [...name].map((ch) => (ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f ? " " : ch)).join("");
+  let clean = printable.replace(/[/%*\\"]/g, " ").replace(/\s+/g, " ").trim().slice(0, 100) || "Folder";
   let candidate = clean;
   for (let n = 2; taken.has(candidate.toLowerCase()); n += 1) candidate = `${clean} (${n})`;
   clean = candidate;
