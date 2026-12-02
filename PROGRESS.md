@@ -19,12 +19,18 @@ Branch `feat/suite-12h`. Newest first. Times Europe/Moscow.
   - `--save-token` keeps the app password in the OS keychain (macOS Keychain, Windows DPAPI, Linux Secret
     Service), passed over stdin; later starts read it from there.
   - Every write answers `NO [CANNOT] read-only bridge`. Client setup is in `docs/imap-bridge.md`.
+  - Hardening: failed LOGINs count across connections (10 a minute); at most 20 connections; one message cache
+    for all connections, capped at 64 messages and 64 MB; a revoked app password (401/403) ends the session
+    with BYE, also during IDLE, and a rate limit (429) asks the client to wait; a folder rebuilt on the server
+    (new UIDVALIDITY) ends the session so the client resyncs; STATUS polls sync incrementally; ID and
+    NAMESPACE answered for Apple Mail and Outlook; FETCH BINARY (not advertised) is refused.
   - `npm run build:bridge` bundles it into one 50 KB file (`dist/bridge/cumulus-bridge.mjs`, plus its SHA-256)
     that runs on plain Node 20+ with no checkout or install.
 - **Sheets**: 31 more functions (`SIGN`, `TRUNC`, `CEILING`, `FLOOR`, `EXP`, `LN`, `LOG`, `LOG10`, `PI`, `LARGE`,
   `SMALL`, `STDEV`, `STDEVP`, `VAR`, `VARP`, `FIND`, `SEARCH`, `SUBSTITUTE`, `REPLACE`, `REPT`, `EXACT`,
   `PROPER`, `TEXTJOIN`, `ISBLANK`, `ISNUMBER`, `ISTEXT`, `ISLOGICAL`, `ISERROR`, `ISNA`, `CHOOSE`, `XOR`), and
-  `IFS`, `SWITCH`, `IFNA` evaluated lazily like `IF`.
+  `IFS`, `SWITCH`, `IFNA` evaluated lazily like `IF`, and dates as day serials (`DATE`, `DATEVALUE`, `YEAR`,
+  `MONTH`, `DAY`, `WEEKDAY`, `DAYS`, `EDATE`, `TODAY`).
 - **CI e2e was red** on every run since before this pass: the Sheets 400-cell test pressed Escape on row 200 and
   only passed where the browser fires blur on a removed input, which then saved the edit Escape had cancelled.
   Escape now cancels reliably, and the test saves row 200 with Enter. CI green on all five jobs.
