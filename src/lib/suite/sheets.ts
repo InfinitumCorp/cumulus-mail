@@ -982,7 +982,7 @@ function callTextFunctions(
       return counted.filter(truthy).length % 2 === 1;
     }
     default:
-      return err("#NAME?");
+      return callDateFunctions(name, args, scalar, number);
   }
 }
 
@@ -1398,5 +1398,108 @@ function evaluateFormulaWithLookup(source: string, lookup: (key: string) => Cell
     return evaluateNode(tree, lookup, visiting);
   } catch {
     return err("#VALUE!");
+  }
+}
+
+const DAY_MS = 86_400_000;
+const EPOCH = Date.UTC(1899, 11, 30);
+
+/** A day serial (days since 1899-12-30, as the big spreadsheets count) from a date at UTC midnight. */
+function serialOf(year: number, month: number, day: number): number {
+  return Math.round((Date.UTC(year, month - 1, day) - EPOCH) / DAY_MS);
+}
+
+function dateOfSerial(serial: number): Date {
+  return new Date(EPOCH + Math.floor(serial) * DAY_MS);
+}
+
+/** A cell value as a day serial: a number is one already; text must be a date (`2026-12-01`, `Dec 1, 2026`). */
+function toSerial(value: CellValue): number | CellError {
+  if (isError(value)) return value;
+  if (typeof value === "number") return value;
+  if (typeof value === "boolean") return err("#VALUE!");
+  const text = value.trim();
+  if (!text) return 0;
+  if (Number.isFinite(Number(text))) return Number(text);
+  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(text);
+  if (iso) return serialOf(Number(iso[1]), Number(iso[2]), Number(iso[3]));
+  const parsed = Date.parse(`${text} UTC`);
+  if (Number.isNaN(parsed)) return err("#VALUE!");
+  const date = new Date(parsed);
+  return serialOf(date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate());
+}
+
+/** Dates as day serials. TODAY is the current UTC day. */
+function callDateFunctions(name: string, args: Arg[], scalar: (index: number) => CellValue, number: (index: number) => number | CellError): CellValue {
+  const arity = (min: number, max: number) => args.length >= min && args.length <= max;
+  switch (name) {
+    case "TODAY": {
+      if (args.length) return err("#VALUE!");
+      const now = new Date();
+      return serialOf(now.getUTCFullYear(), now.getUTCMonth() + 1, now.getUTCDate());
+    }
+    case "DATE": {
+      if (!arity(3, 3)) return err("#VALUE!");
+      const parts = [number(0), number(1), number(2)];
+      const bad = parts.find(isError);
+      if (bad) return bad;
+      const [year, month, day] = (parts as number[]).map(Math.trunc) as [number, number, number];
+      // Years 0-1899 are counted from 1900, and months and days carry over, as the big spreadsheets do.
+      const full = year < 1900 ? year + 1900 : year;
+      if (full > 9999 || full < 1900) return err("#NUM!");
+      const serial = serialOf(full, month, day);
+      return serial < 0 ? err("#NUM!") : serial;
+    }
+    case "DATEVALUE": {
+      if (!arity(1, 1)) return err("#VALUE!");
+      const value = scalar(0);
+      if (typeof value !== "string") return isError(value) ? value : err("#VALUE!");
+      return toSerial(value);
+    }
+    case "YEAR":
+    case "MONTH":
+    case "DAY":
+    case "WEEKDAY": {
+      if (name === "WEEKDAY" ? !arity(1, 2) : !arity(1, 1)) return err("#VALUE!");
+      const serial = toSerial(scalar(0));
+      if (isError(serial)) return serial;
+      if (serial < 0) return err("#NUM!");
+      const date = dateOfSerial(serial);
+      if (name === "YEAR") return date.getUTCFullYear();
+      if (name === "MONTH") return date.getUTCMonth() + 1;
+      if (name === "DAY") return date.getUTCDate();
+      // WEEKDAY type 1: Sunday 1 … Saturday 7; type 2: Monday 1 … Sunday 7; type 3: Monday 0 … Sunday 6.
+      const type = args[1] ? number(1) : 1;
+      if (isError(type)) return type;
+      const sunday0 = date.getUTCDay();
+      if (type === 1) return sunday0 + 1;
+      if (type === 2) return ((sunday0 + 6) % 7) + 1;
+      if (type === 3) return (sunday0 + 6) % 7;
+      return err("#NUM!");
+    }
+    case "DAYS": {
+      if (!arity(2, 2)) return err("#VALUE!");
+      const end = toSerial(scalar(0));
+      const start = toSerial(scalar(1));
+      if (isError(end)) return end;
+      if (isError(start)) return start;
+      return Math.floor(end) - Math.floor(start);
+    }
+    case "EDATE": {
+      if (!arity(2, 2)) return err("#VALUE!");
+      const start = toSerial(scalar(0));
+      const months = number(1);
+      if (isError(start)) return start;
+      if (isError(months)) return months;
+      const date = dateOfSerial(start);
+      const target = date.getUTCMonth() + Math.trunc(months);
+      const year = date.getUTCFullYear() + Math.floor(target / 12);
+      const month = ((target % 12) + 12) % 12;
+      // The same day of the month, or the month's last day when it is shorter.
+      const last = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+      return serialOf(year, month + 1, Math.min(date.getUTCDate(), last));
+    }
+    default:
+      return err("#NAME?");
   }
 }

@@ -386,3 +386,26 @@ test("IFS, SWITCH and IFNA evaluate only the branch they take", () => {
   assert.equal(value('=IFNA(MATCH("z", B1:B2, 0), "none")'), "none");
   assert.equal(value('=IFNA(1/0, "none")'), "#DIV/0!");
 });
+
+test("dates are day serials like the big spreadsheets: DATE, DATEVALUE, YEAR/MONTH/DAY, WEEKDAY, DAYS, EDATE", () => {
+  const cells = { A1: "2026-12-01", A2: "=DATE(2026, 12, 1)", A3: "2024-01-31" };
+  assert.equal(value("=DATE(2026, 12, 1)"), "46357");
+  assert.equal(value("=DATE(1900, 3, 1)"), "61");
+  assert.equal(value("=DATE(2026, 13, 1)"), value("=DATE(2027, 1, 1)"));
+  assert.equal(value("=DATE(2026, 3, 0)"), value("=DATE(2026, 2, 28)"));
+  assert.equal(value('=DATEVALUE("2026-12-01")'), "46357");
+  assert.equal(value('=DATEVALUE("Dec 1, 2026")'), "46357");
+  assert.equal(value('=DATEVALUE("soon")'), "#VALUE!");
+  assert.equal(value("=YEAR(A1)", cells), "2026");
+  assert.equal(value("=MONTH(A2)", cells), "12");
+  assert.equal(value("=DAY(A1)", cells), "1");
+  assert.equal(value("=WEEKDAY(A1)", cells), "3");
+  assert.equal(value("=WEEKDAY(A1, 2)", cells), "2");
+  assert.equal(value("=WEEKDAY(A1, 3)", cells), "1");
+  assert.equal(value('=DAYS("2026-12-31", A1)', cells), "30");
+  assert.equal(value("=DAY(EDATE(A3, 1))", cells), "29");
+  assert.equal(value("=MONTH(EDATE(A3, -2))", cells), "11");
+  assert.equal(value("=YEAR(EDATE(A3, -2))", cells), "2023");
+  assert.ok(Number(value("=TODAY()")) > 46000);
+  assert.equal(value("=YEAR(-1)"), "#NUM!");
+});
