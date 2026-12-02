@@ -125,6 +125,8 @@ test("bad syntax answers BAD, never crashes", async () => {
   assert.match((await session.handle('b LIST "" "(*"'))[0]!, /^b /);
   assert.match((await session.handle("c SELECT INBOX"))[0]!, /^\* /);
   assert.match((await session.handle("d FETCH x (FLAGS)"))[0]!, /^d BAD/);
+  // BINARY is not advertised, so it is refused rather than answered under another name.
+  assert.match((await session.handle("e FETCH 1 (BINARY.PEEK[1])"))[0]!, /^e BAD unsupported fetch item/);
 });
 
 test("framer waits for literals and sends one continuation", () => {

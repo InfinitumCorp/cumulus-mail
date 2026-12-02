@@ -33,7 +33,7 @@ export function parseFetchItems(token: ImapToken | undefined): FetchItem[] {
       items.push({ kind: upper } as FetchItem);
       continue;
     }
-    const match = /^(?:BODY|BODY\.PEEK|BINARY|BINARY\.PEEK)\[([^\]]*)\](?:<(\d+)\.(\d+)>)?$/i.exec(raw);
+    const match = /^(?:BODY|BODY\.PEEK)\[([^\]]*)\](?:<(\d+)\.(\d+)>)?$/i.exec(raw);
     if (!match) throw new ImapParseError(`unsupported fetch item ${raw}`);
     items.push({
       kind: "section",
