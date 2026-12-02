@@ -14,8 +14,10 @@ export function isDriveShareHref(href: string): boolean {
 }
 
 /**
- * Placeholder for Cumulus://Cloud. It returns an expiring Drive link and does not
- * upload bytes. A live Drive transfer is not available from this app.
+ * Placeholder for Cumulus://Cloud. It returns an expiring Drive link and does not upload bytes, so the
+ * composer no longer uses it (files over 25 MB are refused; see attach-plan.ts). It stays for the shape
+ * of `cloudLinks` that older stored messages carry. A real Drive transfer needs share links that outlive
+ * a mail's delivery: Drive's `POST /v1/shares` caps them at 900 seconds today.
  */
 export function stubCloudLinks(now = Date.now()): CloudLinkProvider {
   return {

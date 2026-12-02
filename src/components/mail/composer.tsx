@@ -1,12 +1,9 @@
 import { useRef, useState } from "react";
 import { Paperclip, Sparkles, X } from "lucide-react";
 import { bytesToBase64 } from "@/lib/mail/bytes";
-import { stubCloudLinks } from "@/lib/mail/cloud-link";
+import { planAttachments } from "@/lib/mail/attach-plan";
 import type { Attachment, CloudLinkRef } from "@/lib/mail/model";
 import { formatSize } from "@/lib/mail/logic";
-
-const MAX_FILE = 25 * 1024 * 1024;
-const MAX_FILES = 8;
 
 export type DraftForm = {
   draftId?: string;
@@ -65,20 +62,11 @@ export function Composer({ form, error, assisting, onChange, onSend, onSave, onC
 
   async function addFiles(list: FileList | null) {
     if (!list) return;
+    const files = [...list];
+    const plan = planAttachments(files, form.attachments.length);
     const next = [...form.attachments];
-    const links = [...(form.cloudLinks ?? [])];
-    let note = "";
-    for (const file of list) {
-      if (file.size > MAX_FILE) {
-        const link = await stubCloudLinks().create({ name: file.name, size: file.size }, 7 * 24 * 60 * 60 * 1000);
-        links.push(link);
-        note = "Files over 25 MB are a Cumulus://Cloud link. This preview does not upload the bytes.";
-        continue;
-      }
-      if (next.length >= MAX_FILES) {
-        note = "Eight files is the limit on a message.";
-        break;
-      }
+    for (const index of plan.take) {
+      const file = files[index];
       const bytes = new Uint8Array(await file.arrayBuffer());
       next.push({
         name: file.name,
@@ -87,8 +75,9 @@ export function Composer({ form, error, assisting, onChange, onSend, onSave, onC
         dataBase64: bytesToBase64(bytes),
       });
     }
+    const note = plan.note;
     setFileNote(note);
-    onChange({ ...form, attachments: next, cloudLinks: links });
+    onChange({ ...form, attachments: next });
     if (picker.current) picker.current.value = "";
   }
 

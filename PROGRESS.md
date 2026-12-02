@@ -12,6 +12,11 @@ Branch `feat/suite-12h`. Newest first. Times Europe/Moscow.
   client's APPENDed Sent copy, is the same message and is not sent twice. Size capped at MAIL SIZE and while
   reading DATA; a revoked app password ends the session. Authz sweep probes the new route (401).
   `docs/imap-bridge.md` updated. Production use waits on the outbound path (#40).
+- **Large files no longer get a dead link.** A file over 25 MB used to become a
+  `drive.cumuluscloud.app/s/…` link with nothing behind it, kept only in the sender's copy, so the file
+  silently never went out. The composer now refuses it with a note (en and ru). A real Drive hand-off waits on
+  Drive: its `POST /v1/shares` caps links at 900 seconds and files at 50 MB. Choice of files is
+  `src/lib/mail/attach-plan.ts`, with tests.
 - HRVST collector re-checked byte-identical to HRVST's `src/collector/hrvst-usage.js`; AdMob still TEST ids only.
 
 Checks: typecheck clean, lint clean, `npm test` 0 failures (308 script tests, 789 unit tests).
