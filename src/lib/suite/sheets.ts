@@ -57,6 +57,31 @@ export function refLabel(col: number, row: number): string {
   return `${columnLabel(col)}${row + 1}`;
 }
 
+/**
+ * The cell a key press moves to from `key` (Enter: down, Tab: right, Shift reverses),
+ * held inside the sheet's SHEET_COLS × SHEET_ROWS. Null for a key that is not a cell.
+ */
+export function moveCell(key: string, cols: number, rows: number): string | null {
+  const match = CELL_KEY.exec(key);
+  if (!match) return null;
+  const col = Math.min(SHEET_COLS - 1, Math.max(0, match[1].charCodeAt(0) - 65 + cols));
+  const row = Math.min(SHEET_ROWS, Math.max(1, Number(match[2]) + rows));
+  return `${columnLabel(col)}${row}`;
+}
+
+/** Column count and row count the grid shows: at least the minimums, and every used or active cell. */
+export function gridExtent(keys: Iterable<string>, minCols: number, minRows: number): { cols: number; rows: number } {
+  let cols = minCols;
+  let rows = minRows;
+  for (const key of keys) {
+    const match = CELL_KEY.exec(key);
+    if (!match) continue;
+    cols = Math.max(cols, match[1].charCodeAt(0) - 64);
+    rows = Math.max(rows, Number(match[2]));
+  }
+  return { cols: Math.min(cols, SHEET_COLS), rows: Math.min(rows, SHEET_ROWS) };
+}
+
 /** Save one edit. An empty value removes the cell, so sheets stay small. */
 /** Room for one more sheet; past MAX_SHEETS the server would drop the oldest on save (sanitizeSheets). */
 export function canAddSheet(sheets: SuiteSheet[]): boolean {

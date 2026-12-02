@@ -134,3 +134,14 @@ test("the CLI still runs when invoked through a symlinked path", async () => {
   );
   assert.equal(stdout, "false");
 });
+
+test("withLocalBin puts node_modules/.bin first on PATH once, keeping the key's spelling", async () => {
+  const { withLocalBin } = await import("./with-app-env.mjs");
+  const { delimiter, join } = await import("node:path");
+  const bin = join("/repo", "node_modules", ".bin");
+  const windows = withLocalBin({ Path: `C:\Windows${delimiter}C:\node` }, "/repo");
+  assert.equal(windows.Path, `${bin}${delimiter}C:\Windows${delimiter}C:\node`);
+  assert.equal("PATH" in windows, false);
+  assert.equal(withLocalBin(windows, "/repo").Path, windows.Path, "not added twice");
+  assert.equal(withLocalBin({}, "/repo").PATH, bin);
+});

@@ -22,7 +22,7 @@
 import { spawn } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { constants as osConstants } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const APP_ENV_REL_PATH = ".grok/app-env.json";
@@ -104,6 +104,19 @@ export function isMainModule(moduleUrl) {
   }
 }
 
+/**
+ * Put the project's node_modules/.bin first on PATH, as `npm run` does, so `vite` resolves when this
+ * wrapper is started by plain `node` (scripts/e2e.mjs, a CI step) rather than through npm. Windows
+ * spells the variable `Path`; the existing key is kept.
+ */
+export function withLocalBin(env, root) {
+  const key = Object.keys(env).find((name) => name.toUpperCase() === "PATH") ?? "PATH";
+  const bin = join(root, "node_modules", ".bin");
+  const current = env[key] ?? "";
+  if (current.split(delimiter).includes(bin)) return env;
+  return { ...env, [key]: current ? `${bin}${delimiter}${current}` : bin };
+}
+
 function main(argv) {
   const [command, ...args] = argv;
   if (!command) {
@@ -111,7 +124,7 @@ function main(argv) {
     process.exit(2);
   }
   const root = process.env.GROK_APP_ENV_ROOT?.trim() || projectRoot();
-  const env = mergeAppEnv(readAppEnv(root), process.env);
+  const env = withLocalBin(mergeAppEnv(readAppEnv(root), process.env), root);
   // On Windows the bare commands npm puts on PATH (vite, …) are .cmd shims, which spawn only finds
   // through a shell. A full path (node.exe) is started directly, so spaces in it are no problem.
   const viaShell = process.platform === "win32" && !/[\\/]/.test(command);

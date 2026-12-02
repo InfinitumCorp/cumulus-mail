@@ -7,9 +7,10 @@ import {
   canAddSheet,
   columnLabel,
   evaluateSheet,
+  gridExtent,
   MAX_SHEETS,
+  moveCell,
   newSheet,
-  SHEET_COLS,
   sortSheets,
   withCell,
   withSheetTitle,
@@ -203,12 +204,18 @@ function SheetGrid({ sheet, onCells }: { sheet: SuiteSheet; onCells: (cells: Rec
   const values = useMemo(() => evaluateSheet(sheet.cells), [sheet.cells]);
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
-  const cols = Math.max(GRID_COLS, ...Object.keys(sheet.cells).map((key) => key.charCodeAt(0) - 64));
-  const rows = Math.max(GRID_ROWS, ...Object.keys(sheet.cells).map((key) => Number(key.slice(1))));
+  // The grid grows to every used cell and to the one being edited, so Enter on row 30 reaches row 31.
+  const { cols, rows } = gridExtent([...Object.keys(sheet.cells), ...(editing ? [editing] : [])], GRID_COLS, GRID_ROWS);
 
-  const commit = (key: string) => {
-    onCells(withCell(sheet, key, draft).cells);
-    setEditing(null);
+  const commit = (key: string, next: string | null = null) => {
+    // Skip the save when nothing changed: a blur after Enter or Tab would otherwise write twice.
+    if (draft !== (sheet.cells[key] ?? "")) onCells(withCell(sheet, key, draft).cells);
+    if (next && next !== key) {
+      setEditing(next);
+      setDraft(sheet.cells[next] ?? "");
+    } else {
+      setEditing(null);
+    }
   };
   return (
     <div className="mt-4 overflow-x-auto border border-line">
@@ -216,7 +223,7 @@ function SheetGrid({ sheet, onCells }: { sheet: SuiteSheet; onCells: (cells: Rec
         <thead>
           <tr>
             <th className="sticky left-0 z-10 w-10 border-b border-r border-line bg-paper px-2 py-1 font-mono text-xs text-muted" />
-            {Array.from({ length: Math.min(cols, SHEET_COLS) }, (_, index) => (
+            {Array.from({ length: cols }, (_, index) => (
               <th key={index} className="min-w-24 border-b border-r border-line bg-paper px-2 py-1 text-center font-mono text-xs text-muted">
                 {columnLabel(index)}
               </th>
@@ -227,7 +234,7 @@ function SheetGrid({ sheet, onCells }: { sheet: SuiteSheet; onCells: (cells: Rec
           {Array.from({ length: rows }, (_, row) => (
             <tr key={row}>
               <th className="sticky left-0 z-10 border-b border-r border-line bg-paper px-2 py-1 text-center font-mono text-xs text-muted">{row + 1}</th>
-              {Array.from({ length: Math.min(cols, SHEET_COLS) }, (_, col) => {
+              {Array.from({ length: cols }, (_, col) => {
                 const key = `${columnLabel(col)}${row + 1}`;
                 const isEditing = editing === key;
                 return (
@@ -239,9 +246,19 @@ function SheetGrid({ sheet, onCells }: { sheet: SuiteSheet; onCells: (cells: Rec
                         value={draft}
                         aria-label={`Cell ${key}`}
                         onChange={(event) => setDraft(event.target.value)}
-                        onBlur={() => commit(key)}
+                        onBlur={() => {
+                          if (editing === key) commit(key);
+                        }}
                         onKeyDown={(event) => {
-                          if (event.key === "Enter") commit(key);
+                          // Like the big spreadsheets: Enter moves down, Tab right, Shift goes back.
+                          if (event.key === "Enter") {
+                            event.preventDefault();
+                            commit(key, moveCell(key, 0, event.shiftKey ? -1 : 1));
+                          }
+                          if (event.key === "Tab") {
+                            event.preventDefault();
+                            commit(key, moveCell(key, event.shiftKey ? -1 : 1, 0));
+                          }
                           if (event.key === "Escape") setEditing(null);
                         }}
                       />

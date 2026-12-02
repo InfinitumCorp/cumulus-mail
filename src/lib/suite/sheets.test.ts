@@ -263,3 +263,21 @@ test("a formula nested past the stack shows an error in its cell, not a crash", 
   assert.doesNotThrow(() => evaluateSheet({ A1: deep, A2: "=1+1" }));
   assert.equal(evaluateSheet({ A1: deep, A2: "=1+1" }).A2, "2");
 });
+
+test("Enter and Tab move to the next cell and stop at the sheet's edge", async () => {
+  const { moveCell, SHEET_ROWS } = await import("./sheets.ts");
+  assert.equal(moveCell("A1", 0, 1), "A2");
+  assert.equal(moveCell("A1", 1, 0), "B1");
+  assert.equal(moveCell("B3", -1, 0), "A3");
+  assert.equal(moveCell("A1", -1, -1), "A1");
+  assert.equal(moveCell("Z5", 1, 0), "Z5");
+  assert.equal(moveCell(`C${SHEET_ROWS}`, 0, 1), `C${SHEET_ROWS}`);
+  assert.equal(moveCell("not a cell", 0, 1), null);
+});
+
+test("the grid grows to every used cell and stays inside the sheet", async () => {
+  const { gridExtent, SHEET_COLS, SHEET_ROWS } = await import("./sheets.ts");
+  assert.deepEqual(gridExtent([], 8, 30), { cols: 8, rows: 30 });
+  assert.deepEqual(gridExtent(["A1", "C31", "J2"], 8, 30), { cols: 10, rows: 31 });
+  assert.deepEqual(gridExtent(["Z200", "junk"], 8, 30), { cols: SHEET_COLS, rows: SHEET_ROWS });
+});

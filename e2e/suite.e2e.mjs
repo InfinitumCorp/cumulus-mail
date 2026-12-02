@@ -97,16 +97,28 @@ test("sheets: a formula shows its value in the grid", async () => {
 
   await page.getByLabel("New sheet title").fill("E2E Budget");
   await page.getByRole("button", { name: "New sheet" }).click();
-  const cell = async (key, value) => {
-    await page.locator(`tbody tr:nth-child(${Number(key.slice(1))}) td:nth-of-type(${key.charCodeAt(0) - 64}) button`).click();
-    await page.getByLabel(`Cell ${key}`).fill(value);
-    await page.getByLabel(`Cell ${key}`).press("Enter");
-  };
-  await cell("A1", "2");
-  await cell("A2", "3");
-  await cell("A3", "=SUM(A1:A2)");
-  const shown = await page.locator("tbody tr:nth-child(3) td:nth-of-type(1) button").innerText();
-  assert.equal(shown, "5", "the evaluated sum shows in the cell");
+  const at = (key) => page.locator(`tbody tr:nth-child(${Number(key.slice(1))}) td:nth-of-type(${key.charCodeAt(0) - 64}) button`);
+  // Enter saves and moves down, like the big spreadsheets: three cells in one go.
+  await at("A1").click();
+  await page.getByLabel("Cell A1").fill("2");
+  await page.getByLabel("Cell A1").press("Enter");
+  await page.getByLabel("Cell A2").fill("3");
+  await page.getByLabel("Cell A2").press("Enter");
+  await page.getByLabel("Cell A3").fill("=SUM(A1:A2)");
+  // Tab saves and moves right.
+  await page.getByLabel("Cell A3").press("Tab");
+  await page.getByLabel("Cell B3").fill("=A3*2");
+  await page.getByLabel("Cell B3").press("Escape");
+  assert.equal(await at("A3").innerText(), "5", "the evaluated sum shows in the cell");
+  assert.equal(await at("B3").innerText(), "", "Escape leaves a cell unsaved");
+
+  // Enter on the last shown row opens the next one: row 31 is reachable.
+  await at("A30").click();
+  await page.getByLabel("Cell A30").fill("30");
+  await page.getByLabel("Cell A30").press("Enter");
+  await page.getByLabel("Cell A31").fill("31");
+  await page.getByLabel("Cell A31").press("Escape");
+  assert.equal(await at("A30").innerText(), "30");
   assert.deepEqual(errors, []);
   await context.close();
 });
