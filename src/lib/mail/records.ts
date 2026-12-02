@@ -435,6 +435,20 @@ export async function readMessages(db: MailQuery, tenantId: string): Promise<Mai
   return messages.map((row) => rowToMessage(row, [], tenantId));
 }
 
+/** Only the messages with these ids, as readMessages reads them (no attachments). */
+export async function readMessagesByIds(db: MailQuery, tenantId: string, ids: string[]): Promise<MailMessage[]> {
+  assertTenantId(tenantId);
+  if (!ids.length) return [];
+  const messages = await db.query<MessageRow>(
+    `select id, thread_id, folder, from_name, from_email, to_json, cc_json, subject, body, sent_at,
+            unread, starred, labels_json, snooze_until, delivery_json, raw_key, auth_json,
+            snippet_enc, headers_enc, extras_enc, geo_json
+     from cumulus_mail.messages where tenant_id = $1 and id = any($2::text[])`,
+    [tenantId, ids],
+  );
+  return messages.map((row) => rowToMessage(row, [], tenantId));
+}
+
 export async function findMessageIds(
   db: MailQuery,
   tenantId: string,

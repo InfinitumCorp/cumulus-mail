@@ -21,6 +21,7 @@ import { Route as PTokenRouteImport } from './routes/p.$token'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
 import { Route as ApiBillingWebhookRouteImport } from './routes/api/billing/webhook'
 import { Route as ApiBridgeAppendRouteImport } from './routes/api/bridge/append'
+import { Route as ApiBridgeFetchRouteImport } from './routes/api/bridge/fetch'
 import { Route as ApiBridgeIdleRouteImport } from './routes/api/bridge/idle'
 import { Route as ApiBridgeMoveRouteImport } from './routes/api/bridge/move'
 import { Route as ApiBridgeSyncRouteImport } from './routes/api/bridge/sync'
@@ -90,6 +91,11 @@ const ApiBridgeAppendRoute = ApiBridgeAppendRouteImport.update({
   path: '/api/bridge/append',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiBridgeFetchRoute = ApiBridgeFetchRouteImport.update({
+  id: '/api/bridge/fetch',
+  path: '/api/bridge/fetch',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiBridgeIdleRoute = ApiBridgeIdleRouteImport.update({
   id: '/api/bridge/idle',
   path: '/api/bridge/idle',
@@ -145,6 +151,7 @@ export interface FileRoutesByFullPath {
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/billing/webhook': typeof ApiBillingWebhookRoute
   '/api/bridge/append': typeof ApiBridgeAppendRoute
+  '/api/bridge/fetch': typeof ApiBridgeFetchRoute
   '/api/bridge/idle': typeof ApiBridgeIdleRoute
   '/api/bridge/move': typeof ApiBridgeMoveRoute
   '/api/bridge/sync': typeof ApiBridgeSyncRoute
@@ -167,6 +174,7 @@ export interface FileRoutesByTo {
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/billing/webhook': typeof ApiBillingWebhookRoute
   '/api/bridge/append': typeof ApiBridgeAppendRoute
+  '/api/bridge/fetch': typeof ApiBridgeFetchRoute
   '/api/bridge/idle': typeof ApiBridgeIdleRoute
   '/api/bridge/move': typeof ApiBridgeMoveRoute
   '/api/bridge/sync': typeof ApiBridgeSyncRoute
@@ -190,6 +198,7 @@ export interface FileRoutesById {
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/billing/webhook': typeof ApiBillingWebhookRoute
   '/api/bridge/append': typeof ApiBridgeAppendRoute
+  '/api/bridge/fetch': typeof ApiBridgeFetchRoute
   '/api/bridge/idle': typeof ApiBridgeIdleRoute
   '/api/bridge/move': typeof ApiBridgeMoveRoute
   '/api/bridge/sync': typeof ApiBridgeSyncRoute
@@ -214,6 +223,7 @@ export interface FileRouteTypes {
     | '/api/auth/$'
     | '/api/billing/webhook'
     | '/api/bridge/append'
+    | '/api/bridge/fetch'
     | '/api/bridge/idle'
     | '/api/bridge/move'
     | '/api/bridge/sync'
@@ -236,6 +246,7 @@ export interface FileRouteTypes {
     | '/api/auth/$'
     | '/api/billing/webhook'
     | '/api/bridge/append'
+    | '/api/bridge/fetch'
     | '/api/bridge/idle'
     | '/api/bridge/move'
     | '/api/bridge/sync'
@@ -258,6 +269,7 @@ export interface FileRouteTypes {
     | '/api/auth/$'
     | '/api/billing/webhook'
     | '/api/bridge/append'
+    | '/api/bridge/fetch'
     | '/api/bridge/idle'
     | '/api/bridge/move'
     | '/api/bridge/sync'
@@ -281,6 +293,7 @@ export interface RootRouteChildren {
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
   ApiBillingWebhookRoute: typeof ApiBillingWebhookRoute
   ApiBridgeAppendRoute: typeof ApiBridgeAppendRoute
+  ApiBridgeFetchRoute: typeof ApiBridgeFetchRoute
   ApiBridgeIdleRoute: typeof ApiBridgeIdleRoute
   ApiBridgeMoveRoute: typeof ApiBridgeMoveRoute
   ApiBridgeSyncRoute: typeof ApiBridgeSyncRoute
@@ -377,6 +390,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiBridgeAppendRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/bridge/fetch': {
+      id: '/api/bridge/fetch'
+      path: '/api/bridge/fetch'
+      fullPath: '/api/bridge/fetch'
+      preLoaderRoute: typeof ApiBridgeFetchRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/bridge/idle': {
       id: '/api/bridge/idle'
       path: '/api/bridge/idle'
@@ -449,6 +469,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiAuthSplatRoute: ApiAuthSplatRoute,
   ApiBillingWebhookRoute: ApiBillingWebhookRoute,
   ApiBridgeAppendRoute: ApiBridgeAppendRoute,
+  ApiBridgeFetchRoute: ApiBridgeFetchRoute,
   ApiBridgeIdleRoute: ApiBridgeIdleRoute,
   ApiBridgeMoveRoute: ApiBridgeMoveRoute,
   ApiBridgeSyncRoute: ApiBridgeSyncRoute,
