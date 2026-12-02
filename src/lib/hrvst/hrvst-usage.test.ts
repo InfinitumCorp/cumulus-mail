@@ -15,9 +15,7 @@ const COLLECTOR = new URL("./hrvst-usage.js", import.meta.url);
 const COLLECTOR_SHA256 = "b33b23a5da5a8315b29f88b9ef92060c34914ecb89c7f8566a0e22f91f94aee8";
 
 test("the collector is the unmodified official HRVST copy", () => {
-  const digest = createHash("sha256").update(readFileSync(COLLECTOR, "utf8").replace(/
-/g, "
-")).digest("hex");
+  const digest = createHash("sha256").update(readFileSync(COLLECTOR, "utf8").replace(/\r\n/g, "\n")).digest("hex");
   assert.equal(digest, COLLECTOR_SHA256);
 });
 
