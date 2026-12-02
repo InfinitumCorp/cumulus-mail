@@ -66,6 +66,30 @@ test("docs: write a document, and it is still there after a reload", async () =>
   await context.close();
 });
 
+test("docs: an edit made just before leaving the view, and a title changed meanwhile, both survive", async () => {
+  const { context, page, errors } = await open();
+  await page.getByRole("button", { name: "Docs", exact: true }).first().click();
+  await page.getByLabel("New document title").fill("E2E Quick");
+  await page.getByRole("button", { name: "New document" }).click();
+  // Type, then rename before the body's pause ends: the title save must not drop the body.
+  await page.getByLabel("Document body").fill("Typed then renamed.");
+  await page.getByLabel("Document title").fill("E2E Renamed");
+  await page.getByLabel("Document body").click();
+  // Type again and leave for another view at once: the waiting edit is saved, not dropped.
+  await page.getByLabel("Document body").fill("Typed then left.");
+  await page.getByRole("button", { name: "Sheets", exact: true }).first().click();
+  await page.getByRole("heading", { name: "Spreadsheets" }).waitFor();
+  await settle(page);
+
+  await page.reload({ waitUntil: "networkidle" });
+  await page.locator("[data-row-id]").first().waitFor();
+  await page.getByRole("button", { name: "Docs", exact: true }).first().click();
+  await page.getByText("E2E Renamed").first().click();
+  assert.equal(await page.getByLabel("Document body").inputValue(), "Typed then left.");
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
 test("sheets: a formula shows its value in the grid", async () => {
   const { context, page, errors } = await open();
   await page.getByRole("button", { name: "Sheets", exact: true }).first().click();

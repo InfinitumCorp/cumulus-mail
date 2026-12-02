@@ -50,31 +50,37 @@ export function DocsPanel({
   // commit is a mailbox save (store.ts schedulePush).
   const [bodyDraft, setBodyDraft] = useState<string | null>(null);
   const commitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The edit waiting for its pause, and the newest list and callback: a commit always applies to
+  // the latest documents (a title saved meanwhile is kept), and one still waiting when the editor
+  // closes or the view unmounts is saved instead of dropped.
+  const pending = useRef<{ id: string; body: string } | null>(null);
+  const latest = useRef({ docs, onChange });
+  latest.current = { docs, onChange };
+  const flush = useCallback(() => {
+    if (commitTimer.current) clearTimeout(commitTimer.current);
+    commitTimer.current = null;
+    const edit = pending.current;
+    pending.current = null;
+    if (edit) latest.current.onChange(withDocBody(latest.current.docs, edit.id, edit.body));
+  }, []);
   useEffect(() => {
     setBodyDraft(null);
-    return () => {
-      if (commitTimer.current) clearTimeout(commitTimer.current);
-      commitTimer.current = null;
-    };
-  }, [openId]);
+    return flush;
+  }, [openId, flush]);
 
   if (open) {
     const doc = open;
     const editBody = (value: string) => {
       setBodyDraft(value);
+      pending.current = { id: doc.id, body: value };
       if (commitTimer.current) clearTimeout(commitTimer.current);
       commitTimer.current = setTimeout(() => {
-        commitTimer.current = null;
         setBodyDraft(null);
-        onChange(withDocBody(docs, doc.id, value));
+        flush();
       }, 800);
     };
     const closeEditor = () => {
-      if (commitTimer.current) {
-        clearTimeout(commitTimer.current);
-        commitTimer.current = null;
-        if (bodyDraft !== null) onChange(withDocBody(docs, doc.id, bodyDraft));
-      }
+      flush();
       setBodyDraft(null);
       setOpenId(null);
     };
@@ -92,7 +98,17 @@ export function DocsPanel({
             aria-label="Document title"
             onBlur={(event) => {
               const title = event.target.value.trim();
-              if (title && title !== doc.title) onChange(withDocTitle(docs, doc.id, title));
+              if (!title || title === doc.title) return;
+              // A body edit still waiting goes in with the title, so neither save overwrites the other.
+              const edit = pending.current?.id === doc.id ? pending.current : null;
+              if (edit) {
+                if (commitTimer.current) clearTimeout(commitTimer.current);
+                commitTimer.current = null;
+                pending.current = null;
+                setBodyDraft(null);
+              }
+              const base = edit ? withDocBody(docs, doc.id, edit.body) : docs;
+              onChange(withDocTitle(base, doc.id, title));
             }}
           />
           <p className="mt-2 font-mono text-xs text-muted">
@@ -112,6 +128,7 @@ export function DocsPanel({
               onClick={() => {
                 if (commitTimer.current) clearTimeout(commitTimer.current);
                 commitTimer.current = null;
+                pending.current = null;
                 setBodyDraft(null);
                 onChange(docs.filter((item) => item.id !== doc.id));
                 setOpenId(null);
