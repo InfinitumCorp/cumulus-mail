@@ -171,6 +171,9 @@ are dropped, not run.
    fingerprint matches the one printed.
 4. Sending stays in the web app; there is no SMTP on the bridge.
 
+`npm run build:bridge` writes `dist/bridge/cumulus-bridge.mjs`, one 50 KB file with no dependencies that runs on
+plain Node 20+ (`node cumulus-bridge.mjs`), and its SHA-256. That is the file to hand out or wrap.
+
 Not yet: signed packages (phase 4).
 
 ## Owner decisions

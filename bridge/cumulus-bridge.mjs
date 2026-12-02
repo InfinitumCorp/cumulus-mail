@@ -27,9 +27,9 @@ import { fingerprintOf, makeBridgeCertificate } from "../src/lib/mail/bridge/sel
 import { loadToken, saveToken } from "../src/lib/mail/bridge/keychain.ts";
 
 const home = process.env.MAIL_BRIDGE_HOME || path.join(os.homedir(), ".cumulus-bridge");
-mkdirSync(home, { recursive: true, mode: 0o700 });
 if (process.argv.includes("--save-token")) {
   try {
+    mkdirSync(home, { recursive: true, mode: 0o700 });
     await saveToken(process.env.MAIL_BRIDGE_TOKEN || "", { home });
     console.log("App password saved in the system keychain. Start the bridge without MAIL_BRIDGE_TOKEN from now on.");
     process.exit(0);
@@ -59,6 +59,7 @@ const api = httpBridgeApi(server, token);
 const keyFile = path.join(home, "bridge-key.pem");
 const certFile = path.join(home, "bridge-cert.pem");
 if (!existsSync(keyFile) || !existsSync(certFile)) {
+  mkdirSync(home, { recursive: true, mode: 0o700 });
   const made = makeBridgeCertificate();
   writeFileSync(keyFile, made.keyPem, { mode: 0o600 });
   writeFileSync(certFile, made.certPem, { mode: 0o644 });

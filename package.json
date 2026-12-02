@@ -35,6 +35,7 @@
     "deploy:dry-run": "node scripts/deploy-dry-run.mjs",
     "build:workers": "node scripts/with-app-env.mjs NITRO_PRESET=cloudflare-module vite build",
     "build:inbound": "node scripts/build-inbound.mjs",
+    "build:bridge": "node scripts/build-bridge.mjs",
     "build:node": "node scripts/with-app-env.mjs NITRO_PRESET=node-server vite build",
     "build:dev": "node scripts/with-app-env.mjs vite build --mode development",
     "preview": "node scripts/with-app-env.mjs vite preview",

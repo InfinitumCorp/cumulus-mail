@@ -19,6 +19,8 @@ Branch `feat/suite-12h`. Newest first. Times Europe/Moscow.
   - `--save-token` keeps the app password in the OS keychain (macOS Keychain, Windows DPAPI, Linux Secret
     Service), passed over stdin; later starts read it from there.
   - Every write answers `NO [CANNOT] read-only bridge`. Client setup is in `docs/imap-bridge.md`.
+  - `npm run build:bridge` bundles it into one 50 KB file (`dist/bridge/cumulus-bridge.mjs`, plus its SHA-256)
+    that runs on plain Node 20+ with no checkout or install.
 - **Sheets**: 31 more functions (`SIGN`, `TRUNC`, `CEILING`, `FLOOR`, `EXP`, `LN`, `LOG`, `LOG10`, `PI`, `LARGE`,
   `SMALL`, `STDEV`, `STDEVP`, `VAR`, `VARP`, `FIND`, `SEARCH`, `SUBSTITUTE`, `REPLACE`, `REPT`, `EXACT`,
   `PROPER`, `TEXTJOIN`, `ISBLANK`, `ISNUMBER`, `ISTEXT`, `ISLOGICAL`, `ISERROR`, `ISNA`, `CHOOSE`, `XOR`), and
