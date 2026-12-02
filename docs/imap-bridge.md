@@ -136,7 +136,21 @@ Search limit, by design: IMAP SEARCH is a substring match; the encrypted word in
 words. `SUBJECT invo` finds nothing, `SUBJECT invoice` finds "Your invoice". A criterion with no searchable
 word (punctuation, one letter) matches nothing. End-to-end sealed mail has no body words.
 
-Still to do for phase 3: BODYSTRUCTURE (the bridge can parse it from the FETCH bytes locally).
+## The bridge program (phase 2 core, built)
+
+`bridge/cumulus-bridge.mjs` (run with `node --experimental-strip-types`; env `MAIL_BRIDGE_PASSWORD`,
+`MAIL_BRIDGE_TOKEN`, `MAIL_BRIDGE_SERVER`, `MAIL_BRIDGE_IMAP_PORT`, default 1143) serves the mailbox
+read-only on 127.0.0.1:
+
+| Piece | Where |
+|---|---|
+| Command framing, literals (`{n}` with continuation, `{n+}`), 1 MB command cap | `bridge/imap-connection.ts` |
+| Session: LOGIN (constant-time, 5 failures lock the connection), CAPABILITY, LIST/LSUB with SPECIAL-USE, STATUS, SELECT/EXAMINE (always READ-ONLY), CLOSE/UNSELECT, FETCH / UID FETCH, SEARCH / UID SEARCH, NOOP/CHECK as untagged EXPUNGE/EXISTS/FLAGS updates, every write `NO [CANNOT]` | `bridge/imap-session.ts` |
+| Parser, modified UTF-7 names, SEARCH tree, MIME/ENVELOPE/BODYSTRUCTURE, sections and partials | `imap-parse.ts`, `imap-util.ts`, `imap-mime.ts`, `imap-fetch.ts` |
+| Folder view from `/sync`, message cache over `/fetch`, search over `/search` | `imap-folder.ts`, `imap-search-run.ts`, `client.ts` |
+
+Not yet: STARTTLS and IDLE in the bridge (the server side of IDLE exists), keychain storage of the token,
+packaging (phase 4).
 
 ## Owner decisions
 

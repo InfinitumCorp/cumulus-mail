@@ -1,0 +1,153 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { BridgeApi, SyncPage } from "./client.ts";
+import { CommandFramer, serveConnection } from "./imap-connection.ts";
+import { ImapSession } from "./imap-session.ts";
+
+type Row = { uid: number; flags: string[]; date: string; raw: string; expunged?: boolean; modseq: number };
+
+function fakeApi(rows: Row[]) {
+  const calls: string[] = [];
+  const api: BridgeApi = {
+    folders: async () => [
+      { id: "inbox", name: "INBOX" },
+      { id: "sent", name: "Sent", special: "\\Sent" },
+      { id: "f_1", name: "Счета" },
+    ],
+    sync: async (folder, since): Promise<SyncPage> => {
+      calls.push(`sync ${folder} ${since}`);
+      const live = folder === "inbox" ? rows.filter((r) => r.modseq > since).sort((a, b) => a.modseq - b.modseq) : [];
+      return {
+        folder,
+        uidvalidity: 77,
+        uidNext: Math.max(0, ...rows.map((r) => r.uid)) + 1,
+        modseq: live.at(-1)?.modseq ?? since,
+        more: false,
+        changes: live.map((r) => ({ uid: r.uid, messageId: `m${r.uid}`, modseq: r.modseq, expunged: !!r.expunged, flags: r.flags, internalDate: r.date })),
+      };
+    },
+    fetch: async (_folder, uids) => {
+      calls.push(`fetch ${uids.join(",")}`);
+      return {
+        messages: rows.filter((r) => uids.includes(r.uid) && !r.expunged).map((r) => ({ uid: r.uid, flags: r.flags, internalDate: r.date, rfc822Base64: Buffer.from(r.raw, "utf8").toString("base64") })),
+        more: [],
+      };
+    },
+    search: async (_folder, criteria) => {
+      calls.push(`search ${JSON.stringify(criteria)}`);
+      return { uids: criteria.subject === "invoice" ? [2] : [] };
+    },
+    idle: async () => ({ changed: false }),
+  };
+  return { api, calls };
+}
+
+const MAIL = "From: Ada <ada@example.com>\r\nTo: bea@cumuluscloud.app\r\nSubject: Привет\r\nDate: Mon, 30 Nov 2026 10:00:00 +0000\r\n\r\nТело\r\n";
+const rows = (): Row[] => [
+  { uid: 1, flags: ["\\Seen"], date: "2026-11-30T10:00:00.000Z", raw: MAIL, modseq: 1 },
+  { uid: 2, flags: [], date: "2026-12-01T10:00:00.000Z", raw: MAIL.replace("Привет", "Your invoice"), modseq: 2 },
+];
+
+async function loggedIn(data = rows()) {
+  const fake = fakeApi(data);
+  const session = new ImapSession(fake.api, "bridge-pass");
+  assert.match((await session.handle("a LOGIN me bridge-pass"))[0]!, /^a OK/);
+  return { session, ...fake, data };
+}
+
+test("LOGIN checks the bridge password and gates every mailbox command", async () => {
+  const { api } = fakeApi(rows());
+  const session = new ImapSession(api, "bridge-pass");
+  assert.match((await session.handle("a SELECT INBOX"))[0]!, /^a NO/);
+  assert.match((await session.handle('b LOGIN me "wrong"'))[0]!, /^b NO \[AUTHENTICATIONFAILED\]/);
+  assert.match((await session.handle('c LOGIN me "bridge-pass"'))[0]!, /^c OK/);
+});
+
+test("LIST shows special-use folders and encodes names in modified UTF-7", async () => {
+  const { session } = await loggedIn();
+  const lines = await session.handle('a LIST "" "*"');
+  assert.ok(lines.includes('* LIST (\\HasNoChildren) "/" "INBOX"'));
+  assert.ok(lines.includes('* LIST (\\HasNoChildren \\Sent) "/" "Sent"'));
+  assert.ok(lines.some((l) => l.includes('"&BCEERwQ1BEIEMA-"')));
+  assert.equal(lines.at(-1), "a OK LIST completed");
+});
+
+test("SELECT is read-only and reports counts, UIDVALIDITY and first unseen", async () => {
+  const { session } = await loggedIn();
+  const lines = await session.handle("a SELECT INBOX");
+  assert.ok(lines.includes("* 2 EXISTS"));
+  assert.ok(lines.includes("* OK [UIDVALIDITY 77] UIDs valid"));
+  assert.ok(lines.includes("* OK [UNSEEN 2] first unseen"));
+  assert.equal(lines.at(-1), "a OK [READ-ONLY] SELECT completed");
+  const status = await session.handle("b STATUS INBOX (MESSAGES UNSEEN UIDNEXT)");
+  assert.equal(status[0], '* STATUS "INBOX" (MESSAGES 2 UNSEEN 1 UIDNEXT 3)');
+});
+
+test("UID FETCH serves flags without downloading, and bodies in octets", async () => {
+  const { session, calls } = await loggedIn();
+  await session.handle("a SELECT INBOX");
+  const flags = await session.handle("b UID FETCH 1:* (FLAGS)");
+  assert.deepEqual(flags.slice(0, 2), ["* 1 FETCH (UID 1 FLAGS (\\Seen))", "* 2 FETCH (UID 2 FLAGS ())"]);
+  assert.ok(!calls.some((c) => c.startsWith("fetch")));
+  const body = await session.handle("c UID FETCH 1 (RFC822.SIZE BODY.PEEK[HEADER.FIELDS (SUBJECT)])");
+  const octets = Buffer.byteLength(MAIL, "utf8");
+  assert.match(body[0]!, new RegExp(`^\\* 1 FETCH \\(UID 1 RFC822.SIZE ${octets} BODY\\[HEADER.FIELDS \\(SUBJECT\\)\\] \\{\\d+\\}\\r\\nSubject: `));
+  const env = await session.handle("d FETCH 2 (ENVELOPE)");
+  assert.match(env[0]!, /ENVELOPE \("Mon, 30 Nov 2026 10:00:00 \+0000" "Your invoice" \(\("Ada" NIL "ada" "example.com"\)\)/);
+});
+
+test("SEARCH maps text keys to the word index and flags locally", async () => {
+  const { session, calls } = await loggedIn();
+  await session.handle("a SELECT INBOX");
+  assert.equal((await session.handle("b UID SEARCH SUBJECT invoice"))[0], "* SEARCH 2");
+  assert.ok(calls.includes('search {"subject":"invoice"}'));
+  assert.equal((await session.handle("c SEARCH UNSEEN"))[0], "* SEARCH 2");
+  assert.equal((await session.handle("d SEARCH OR SEEN SUBJECT invoice"))[0], "* SEARCH 1 2");
+  assert.equal((await session.handle("e UID SEARCH SINCE 1-Dec-2026"))[0], "* SEARCH 2");
+});
+
+test("writes are refused; NOOP reports expunges and new mail", async () => {
+  const { session, data } = await loggedIn();
+  await session.handle("a SELECT INBOX");
+  for (const cmd of ["b STORE 1 +FLAGS (\\Seen)", "c UID MOVE 1 Trash", "d EXPUNGE", "e CREATE x"]) {
+    assert.match((await session.handle(cmd))[0]!, /NO \[CANNOT\] read-only bridge/);
+  }
+  data[0]!.expunged = true;
+  data[0]!.modseq = 3;
+  data.push({ uid: 3, flags: [], date: "2026-12-02T10:00:00.000Z", raw: MAIL, modseq: 4 });
+  const lines = await session.handle("f NOOP");
+  assert.deepEqual(lines, ["* 1 EXPUNGE", "* 2 EXISTS", "f OK NOOP completed"]);
+});
+
+test("bad syntax answers BAD, never crashes", async () => {
+  const { session } = await loggedIn();
+  assert.match((await session.handle("a FETCH"))[0]!, /^a BAD/);
+  assert.match((await session.handle('b LIST "" "(*"'))[0]!, /^b /);
+  assert.match((await session.handle("c SELECT INBOX"))[0]!, /^\* /);
+  assert.match((await session.handle("d FETCH x (FLAGS)"))[0]!, /^d BAD/);
+});
+
+test("framer waits for literals and sends one continuation", () => {
+  let asked = 0;
+  const framer = new CommandFramer(() => (asked += 1));
+  assert.deepEqual(framer.push("a LOGIN me {11}\r\n"), []);
+  assert.equal(asked, 1);
+  assert.deepEqual(framer.push("bridge"), []);
+  assert.equal(asked, 1);
+  assert.deepEqual(framer.push("-pass\r\nb NOOP\r\n"), ["a LOGIN me {11}\r\nbridge-pass", "b NOOP"]);
+  assert.deepEqual(framer.push("c LOGIN me {3+}\r\nabc\r\n"), ["c LOGIN me {3+}\r\nabc"]);
+  assert.equal(asked, 1);
+});
+
+test("a connection answers commands in order over the wire", async () => {
+  const { api } = fakeApi(rows());
+  const written: string[] = [];
+  let ended = false;
+  const feed = serveConnection(new ImapSession(api, "bridge-pass"), { write: (d) => written.push(d), end: () => (ended = true) });
+  feed("a LOGIN me bridge-pass\r\nb SELECT INBOX\r\nc LOGOUT\r\n");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const all = written.join("");
+  assert.match(all, /^\* OK \[CAPABILITY/);
+  assert.ok(all.indexOf("a OK") < all.indexOf("b OK") && all.indexOf("b OK") < all.indexOf("c OK"));
+  assert.ok(ended);
+});
