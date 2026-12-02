@@ -884,7 +884,12 @@ const parseCache = new Map<string, Node | null>();
 function parseFormula(source: string): Node | null {
   if (parseCache.has(source)) return parseCache.get(source)!;
   const tokens = tokenize(source);
-  const tree = tokens ? new Parser(tokens).parse() : null;
+  let tree: Node | null = null;
+  try {
+    tree = tokens ? new Parser(tokens).parse() : null;
+  } catch {
+    tree = null; // nested past the stack: unreadable, so #NAME?
+  }
   if (parseCache.size < 2_000) parseCache.set(source, tree);
   return tree;
 }
@@ -947,5 +952,11 @@ function runFormula(source: string, lookup: (key: string) => CellValue, visiting
 function evaluateFormulaWithLookup(source: string, lookup: (key: string) => CellValue, visiting: Set<string>): CellValue {
   const tree = parseFormula(source.slice(1).trim());
   if (!tree) return err("#NAME?");
-  return evaluateNode(tree, lookup, visiting);
+  // One formula that trips something unexpected (a deep nest overflowing the stack, a bad pattern)
+  // shows #VALUE! in its cell instead of taking the whole sheet view down.
+  try {
+    return evaluateNode(tree, lookup, visiting);
+  } catch {
+    return err("#VALUE!");
+  }
 }

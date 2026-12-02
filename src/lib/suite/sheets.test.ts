@@ -257,3 +257,9 @@ test("COUNTIF and SUMIF patterns take * and ? wildcards, and ~ for the character
   assert.equal(value('=COUNTIF(B1:B5,"(")', cells), "0");
   assert.equal(value('=COUNTIF(B1:B5,"x-y/z*")', cells), "0");
 });
+
+test("a formula nested past the stack shows an error in its cell, not a crash", () => {
+  const deep = `=${"(".repeat(20_000)}1${")".repeat(20_000)}`;
+  assert.doesNotThrow(() => evaluateSheet({ A1: deep, A2: "=1+1" }));
+  assert.equal(evaluateSheet({ A1: deep, A2: "=1+1" }).A2, "2");
+});
