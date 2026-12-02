@@ -170,22 +170,60 @@ export async function updateDriveFile(db: MailQuery, tenantId: string, fileId: s
     ...(patch.trashed !== undefined ? { trashed: patch.trashed === true } : {}),
   });
   if (!next) throw new Error("No such file");
+  const isFolder = current.contentType === FOLDER_TYPE;
+  const oldPath = folderRowPath(current);
+  const newPath = folderRowPath(next);
+  if (isFolder && newPath.startsWith(`${oldPath}/`)) {
+    throw new Error("A folder cannot move into itself");
+  }
   await db.query(
     `update cumulus_mail.drive_files
      set name_enc = $3, folder_enc = $4, starred = $5, trashed = $6, updated_at = now()
      where tenant_id = $1 and id = $2`,
     [tenantId, fileId, sealText(tenantId, next.name), sealText(tenantId, next.folder), next.starred, next.trashed],
   );
+  // A folder row carries what is inside it: renaming or moving it rewrites the paths below it,
+  // and trashing or restoring it does the same to its contents, so nothing is left behind in a
+  // folder that no longer shows.
+  if (isFolder && (newPath !== oldPath || next.trashed !== current.trashed)) {
+    for (const child of await listDriveFiles(db, tenantId)) {
+      if (child.id === fileId || !inFolder(child.folder, oldPath)) continue;
+      const folder = driveFolderPath(newPath + child.folder.slice(oldPath.length));
+      // Restoring a folder brings back only what went to the trash with it, not files trashed before.
+      const trashed = next.trashed !== current.trashed ? next.trashed || (child.trashed && child.at < current.at) : child.trashed;
+      if (folder === child.folder && trashed === child.trashed) continue;
+      await db.query(
+        `update cumulus_mail.drive_files set folder_enc = $3, trashed = $4, updated_at = now() where tenant_id = $1 and id = $2`,
+        [tenantId, child.id, sealText(tenantId, folder), trashed],
+      );
+    }
+  }
   return { ...next, at: new Date().toISOString() };
+}
+
+/** The full path a folder row names: its parent plus its own name. */
+function folderRowPath(file: DriveFile): string {
+  return file.folder ? `${file.folder}/${file.name}` : file.name;
+}
+
+function inFolder(folder: string, path: string): boolean {
+  return folder === path || folder.startsWith(`${path}/`);
 }
 
 /** Delete for good: the row and its bytes. Trashing is `updateDriveFile` with `trashed: true`. */
 export async function deleteDriveFile(db: MailQuery, storage: TenantBlobs, tenantId: string, fileId: string): Promise<void> {
   assertTenantId(tenantId);
   assertId(fileId, "drive file id");
+  const target = (await listDriveFiles(db, tenantId)).find((file) => file.id === fileId);
+  // Deleting a folder for good deletes what is inside it too, so no file is left unreachable.
+  const ids = [fileId];
+  if (target?.contentType === FOLDER_TYPE) {
+    const path = folderRowPath(target);
+    for (const file of await listDriveFiles(db, tenantId)) if (file.id !== fileId && inFolder(file.folder, path)) ids.push(file.id);
+  }
   const rows = await db.query<{ object_key: string }>(
-    `delete from cumulus_mail.drive_files where tenant_id = $1 and id = $2 returning object_key`,
-    [tenantId, fileId],
+    `delete from cumulus_mail.drive_files where tenant_id = $1 and id = any($2::text[]) returning object_key`,
+    [tenantId, ids],
   );
   for (const row of rows) if (row.object_key) await storage.delete(row.object_key);
 }

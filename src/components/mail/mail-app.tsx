@@ -80,6 +80,7 @@ import { CumulusBar } from "@/components/cumulus-bar";
 import { applyTheme } from "@/lib/theme";
 import { useInterfaceLanguage } from "@/lib/interface-language";
 import { LanguageSlot } from "@/components/language";
+import { saveFile } from "@/lib/save-file";
 
 function localInput(iso?: string): string {
   if (!iso) return "";
@@ -877,13 +878,7 @@ export function MailApp() {
 
   function downloadBase64(name: string, contentType: string, dataBase64: string) {
     const bytes = base64ToBytes(dataBase64);
-    const blob = new Blob([Uint8Array.from(bytes)], { type: contentType });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = name;
-    link.click();
-    URL.revokeObjectURL(url);
+    saveFile(new Blob([Uint8Array.from(bytes)], { type: contentType }), name);
   }
 
   async function openAttachment(file: Attachment, messageId: string) {
@@ -1391,13 +1386,7 @@ export function MailApp() {
             const key = pgp ?? settings?.mailboxKey;
             if (!key) return;
             const text = which === "public" ? key.publicKey : key.privateKey;
-            const blob = new Blob([text], { type: "application/pgp-keys" });
-            const url = URL.createObjectURL(blob);
-            const link = document.createElement("a");
-            link.href = url;
-            link.download = which === "public" ? "cumulus-public.asc" : "cumulus-private.asc";
-            link.click();
-            URL.revokeObjectURL(url);
+            saveFile(new Blob([text], { type: "application/pgp-keys" }), which === "public" ? "cumulus-public.asc" : "cumulus-private.asc");
           }}
           onFactorUnlocked={() => void useMail.getState().reload()}
           onImportProvider={(provider) => {
@@ -1415,13 +1404,7 @@ export function MailApp() {
           onExport={() => {
             void exportMailboxBackup()
               .then((backup) => {
-                const blob = new Blob([JSON.stringify(backup)], { type: "application/json" });
-                const url = URL.createObjectURL(blob);
-                const link = document.createElement("a");
-                link.href = url;
-                link.download = "cumulus-mail-backup.json";
-                link.click();
-                URL.revokeObjectURL(url);
+                saveFile(new Blob([JSON.stringify(backup)], { type: "application/json" }), "cumulus-mail-backup.json");
                 if (settings) setSettings(recordAudit(settings, "export", "Mailbox backup"));
               })
               .catch((error: unknown) => setDomainNote(error instanceof Error ? error.message : "Could not export."));

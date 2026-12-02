@@ -200,3 +200,67 @@ test("an empty folder is a row with no bytes; it lists, survives a reload, and i
   await deleteDriveFile(db, storage, TENANT, folder.id);
   assert.deepEqual(await listDriveFiles(db, TENANT), []);
 });
+
+test("renaming or moving a folder row carries everything inside it", async (t) => {
+  const { db, storageFor, close } = await setup();
+  t.after(close);
+  const storage = storageFor(TENANT);
+  const folder = await createDriveFolder(db, TENANT, "Work/Plans");
+  const inside = await putDriveFile(db, storage, TENANT, { name: "a.txt", folder: "Work/Plans", dataBase64: enc("a") });
+  const deeper = await putDriveFile(db, storage, TENANT, { name: "b.txt", folder: "Work/Plans/2027", dataBase64: enc("b") });
+  const sibling = await putDriveFile(db, storage, TENANT, { name: "c.txt", folder: "Work/Plans-old", dataBase64: enc("c") });
+
+  await updateDriveFile(db, TENANT, folder.id, { name: "Roadmap" });
+  let byId = new Map((await listDriveFiles(db, TENANT)).map((file) => [file.id, file]));
+  assert.equal(byId.get(inside.id)!.folder, "Work/Roadmap");
+  assert.equal(byId.get(deeper.id)!.folder, "Work/Roadmap/2027");
+  assert.equal(byId.get(sibling.id)!.folder, "Work/Plans-old");
+
+  await updateDriveFile(db, TENANT, folder.id, { folder: "" });
+  byId = new Map((await listDriveFiles(db, TENANT)).map((file) => [file.id, file]));
+  assert.equal(byId.get(inside.id)!.folder, "Roadmap");
+  assert.equal(byId.get(deeper.id)!.folder, "Roadmap/2027");
+  assert.deepEqual(driveFolders([...byId.values()]), ["Roadmap", "Roadmap/2027", "Work", "Work/Plans-old"]);
+
+  await assert.rejects(updateDriveFile(db, TENANT, folder.id, { folder: "Roadmap/2027" }), /into itself/);
+});
+
+test("trashing a folder trashes its contents; restoring brings back only those", async (t) => {
+  const { db, storageFor, close } = await setup();
+  t.after(close);
+  const storage = storageFor(TENANT);
+  const folder = await createDriveFolder(db, TENANT, "Old");
+  const earlier = await putDriveFile(db, storage, TENANT, { name: "gone.txt", folder: "Old", dataBase64: enc("x") });
+  await updateDriveFile(db, TENANT, earlier.id, { trashed: true });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const kept = await putDriveFile(db, storage, TENANT, { name: "kept.txt", folder: "Old", dataBase64: enc("y") });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+
+  await updateDriveFile(db, TENANT, folder.id, { trashed: true });
+  let byId = new Map((await listDriveFiles(db, TENANT)).map((file) => [file.id, file]));
+  assert.equal(byId.get(kept.id)!.trashed, true);
+  assert.deepEqual(driveFolders([...byId.values()]), []);
+
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  await updateDriveFile(db, TENANT, folder.id, { trashed: false });
+  byId = new Map((await listDriveFiles(db, TENANT)).map((file) => [file.id, file]));
+  assert.equal(byId.get(kept.id)!.trashed, false);
+  assert.equal(byId.get(earlier.id)!.trashed, true);
+});
+
+test("deleting a folder for good deletes its contents and their bytes", async (t) => {
+  const { db, storageFor, close } = await setup();
+  t.after(close);
+  const storage = storageFor(TENANT);
+  const folder = await createDriveFolder(db, TENANT, "Scratch");
+  const inside = await putDriveFile(db, storage, TENANT, { name: "s.txt", folder: "Scratch/x", dataBase64: enc("s") });
+  const outside = await putDriveFile(db, storage, TENANT, { name: "o.txt", folder: "", dataBase64: enc("o") });
+  const [{ object_key: key }] = await db.query<{ object_key: string }>(
+    `select object_key from cumulus_mail.drive_files where tenant_id = $1 and id = $2`,
+    [TENANT, inside.id],
+  );
+  await deleteDriveFile(db, storage, TENANT, folder.id);
+  const left = await listDriveFiles(db, TENANT);
+  assert.deepEqual(left.map((file) => file.id), [outside.id]);
+  assert.equal(await storage.get(key!), null);
+});

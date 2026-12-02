@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { mergeContacts, parseContactsFile, toVCards } from "@/lib/mail/contacts-io";
 import type { Contact } from "@/lib/mail/model";
+import { saveFile } from "@/lib/save-file";
 
 /**
  * Import contacts from a vCard (.vcf) or CSV file (Google Contacts, Outlook, or name/email columns),
@@ -33,12 +34,7 @@ export function ContactsTransfer({ contacts, onReplace }: { contacts: Contact[];
 
   const exportAll = () => {
     const blob = new Blob([toVCards(contacts)], { type: "text/vcard;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `cumulus-contacts-${new Date().toISOString().slice(0, 10)}.vcf`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    saveFile(blob, `cumulus-contacts-${new Date().toISOString().slice(0, 10)}.vcf`);
   };
 
   return (

@@ -16,6 +16,7 @@ import {
 import { driveFolders, driveSizeLabel, driveUsage, folderCrumbs, FOLDER_TYPE, planDriveUpload, sortDriveRows, type DriveFile } from "@/lib/suite/drive";
 import { meetDisplayName, meetPeerId, newMeetCode, normalizeMeetCode, MEET_MESH_LIMIT } from "@/lib/meet/room";
 import { P2PRoom, type PeerInfo } from "@/lib/multiplayer/p2p";
+import { saveFile } from "@/lib/save-file";
 
 const BUTTON = "inline-flex h-11 items-center gap-2 border border-line px-4 text-sm hover:border-ink disabled:opacity-40";
 const INPUT = "h-11 min-w-0 flex-1 border border-line bg-transparent px-3 text-sm outline-none";
@@ -419,12 +420,7 @@ export function DrivePanel() {
     try {
       const got = await driveDownload({ data: { fileId: file.id } });
       const bytes = base64ToBytes(got.dataBase64);
-      const url = URL.createObjectURL(new Blob([bytes.buffer as ArrayBuffer], { type: got.contentType }));
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = got.name;
-      anchor.click();
-      URL.revokeObjectURL(url);
+      saveFile(new Blob([bytes.buffer as ArrayBuffer], { type: got.contentType }), got.name);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Download failed.");
     }
