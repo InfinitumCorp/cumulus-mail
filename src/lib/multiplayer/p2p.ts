@@ -57,6 +57,24 @@ export interface P2PRoomOptions {
   onMessage?: (from: string, data: unknown, channel: "state" | "reliable") => void;
   /** Fires once, on the first successful signaling poll (registration). */
   onConnected?: () => void;
+  /**
+   * A poll the relay refused for good (401 signed out, 403 not allowed, 409 room full). The room
+   * stops polling; transient failures (network, 5xx, 429) keep retrying and do not fire this.
+   */
+  onRefused?: (status: number, message: string) => void;
+}
+
+/** Relay answers that a retry cannot change. */
+export function isFinalRefusal(status: number): boolean {
+  return status === 401 || status === 403 || status === 409;
+}
+
+class PollRefused extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
 }
 
 /**
@@ -140,8 +158,9 @@ export class P2PRoom {
   async join(): Promise<void> {
     try {
       await this.pollOnce();
-    } catch {
-      // First poll can fail transiently; the scheduled loop below retries.
+    } catch (error) {
+      // First poll can fail transiently; the scheduled loop below retries. A refusal ends the room.
+      if (this.refused(error)) return;
     }
     if (this.closed) return;
     this.schedulePoll(this.anyPairConnecting() ? FAST_POLL_MS : IDLE_POLL_MS);
@@ -152,6 +171,8 @@ export class P2PRoom {
   }
 
   close(): void {
+    // Once only: a refused room closes itself, and the view's own teardown then calls this again.
+    if (this.closed) return;
     this.closed = true;
     if (this.pollTimer) clearTimeout(this.pollTimer);
     if (this.pingTimer) clearInterval(this.pingTimer);
@@ -190,6 +211,13 @@ export class P2PRoom {
 
   // ── signaling loop ─────────────────────────────────────────────────────────
 
+  private refused(error: unknown): boolean {
+    if (!(error instanceof PollRefused) || this.closed) return false;
+    this.close();
+    this.opts.onRefused?.(error.status, error.message);
+    return true;
+  }
+
   private schedulePoll(delay: number): void {
     if (this.closed) return;
     if (this.pollTimer) clearTimeout(this.pollTimer);
@@ -215,7 +243,10 @@ export class P2PRoom {
     });
     const res = await fetch(`/api/rtc?${params}`, { headers: signalingHeaders() });
     if (this.closed) return;
-    if (!res.ok) throw new Error(`signaling poll failed: ${res.status}`);
+    if (!res.ok) {
+      if (isFinalRefusal(res.status)) throw new PollRefused(res.status, (await res.text().catch(() => "")).slice(0, 200));
+      throw new Error(`signaling poll failed: ${res.status}`);
+    }
     const body = (await res.json()) as RtcPollResponse;
     if (this.closed) return;
     if (!this.everPolled) {
@@ -235,8 +266,9 @@ export class P2PRoom {
     if (this.closed) return;
     try {
       await this.pollOnce();
-    } catch {
-      // Transient poll failures are expected (tab sleep, deploy roll); retry.
+    } catch (error) {
+      // Transient poll failures are expected (tab sleep, deploy roll); retry. A refusal ends the room.
+      if (this.refused(error)) return;
     }
     this.schedulePoll(this.anyPairConnecting() ? FAST_POLL_MS : IDLE_POLL_MS);
   }

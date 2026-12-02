@@ -733,6 +733,11 @@ export function MeetPanel({ displayName }: { displayName: string }) {
         remoteRef.current.set(from, { ...entry, name: clean });
         setRemoteVersion((version) => version + 1);
       },
+      onRefused: (status, message) => {
+        if (roomRef.current !== roomInstance) return;
+        stop();
+        setNotice(status === 409 ? message || "The meeting is full." : status === 401 ? "Sign in again to join the meeting." : "You cannot join this meeting.");
+      },
       onTrack: (from, event) => {
         const rosterName = roomInstance.peerList().find((peer) => peer.id === from)?.name;
         const entry = remoteRef.current.get(from) ?? { name: remoteName(namesRef.current.get(from), rosterName), stream: new MediaStream(), connected: true };
