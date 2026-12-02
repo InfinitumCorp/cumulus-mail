@@ -61,6 +61,10 @@ export const ROUTES = {
     { method: "POST", path: "/api/bridge/append", ok: (s) => s === 401 },
     { method: "POST", path: "/api/bridge/append", headers: { authorization: "Bearer forged" }, ok: (s) => s === 401 },
   ],
+  "bridge/search": [
+    { method: "POST", path: "/api/bridge/search", body: '{"folder":"inbox","criteria":{"text":"invoice"}}', ok: refused },
+    { method: "POST", path: "/api/bridge/search", body: '{"folder":"inbox","criteria":{"text":"invoice"}}', headers: { authorization: "Bearer forged" }, ok: refused },
+  ],
   "bridge/fetch": [
     { method: "POST", path: "/api/bridge/fetch", body: '{"folder":"inbox","uids":[1]}', ok: refused },
     { method: "POST", path: "/api/bridge/fetch", body: '{"folder":"inbox","uids":[1]}', headers: { authorization: "Bearer forged" }, ok: refused },

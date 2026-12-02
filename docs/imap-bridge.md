@@ -66,7 +66,7 @@ do not fit a remote, encrypted store.
 |---|---|---|
 | 1 | ✅ **built** — app-password tokens (S1 variant), S2 UIDs/UIDVALIDITY/modseq, S3 incremental reads, rate limits | done |
 | 2 | Bridge core: IMAP parser/serializer, LOGIN/LIST/SELECT/FETCH/UID, STARTTLS, keychain | ~2 weeks |
-| 3 | S4 raw bodies + BODYSTRUCTURE, S5 search mapping, IDLE polling | ~1 week |
+| 3 | ✅ server side built — S4 raw bodies (`/api/bridge/fetch`), S5 search (`/api/bridge/search`), IDLE (phase 2); BODYSTRUCTURE is the bridge's own parse | bridge side left |
 | 4 | Packaging (macOS/Windows/Linux signing), setup guide, testing with Thunderbird, Apple Mail, Outlook | ~1–2 weeks |
 
 ## What phase 1 actually built
@@ -122,6 +122,21 @@ Still refused through the bridge: STORE (flags), COPY, EXPUNGE, CREATE, DELETE a
 Known limit: the web app saves whole snapshots. A web client holding an older snapshot can therefore put a
 bridge-moved message back on its next save. This already applies to every write outside the web client,
 and needs per-message writes in the app to fix.
+
+## What phase 3 added (server side)
+
+Both read scope, both 404 while `MAIL_BRIDGE` is off, both listed in `scripts/authz-sweep.mjs`.
+
+| Piece | What it does | Where |
+|---|---|---|
+| **FETCH** (S4) — `POST /api/bridge/fetch` `{folder, uids}` | Up to 50 UIDs and about 40 MB a call; the rest come back in `more`. Mail from outside is its stored original; mail written in the app is rebuilt with its attachments, as the data export does. Flags (`\Seen`, `\Flagged`, `\Draft`) and INTERNALDATE come with each. | `bridge/fetch.ts` |
+| **UID SEARCH** (S5) — `POST /api/bridge/search` `{folder, criteria}` | Keys `text`, `subject`, `from`, `to` (TO and CC), `body`, `seen`, `flagged`, `since`, `before`; all must hold. Answers UIDs ascending, at most 10,000 (newest kept, `truncated: true`). Unknown keys are refused with 400, so a client never believes a key was applied. | `bridge/search.ts` |
+
+Search limit, by design: IMAP SEARCH is a substring match; the encrypted word index only answers whole
+words. `SUBJECT invo` finds nothing, `SUBJECT invoice` finds "Your invoice". A criterion with no searchable
+word (punctuation, one letter) matches nothing. End-to-end sealed mail has no body words.
+
+Still to do for phase 3: BODYSTRUCTURE (the bridge can parse it from the FETCH bytes locally).
 
 ## Owner decisions
 
