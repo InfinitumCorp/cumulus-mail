@@ -44,7 +44,8 @@ export function checkServerUrl(value: string): URL {
 
 export function httpBridgeApi(server: string, token: string, fetcher: typeof fetch = fetch): BridgeApi {
   const base = checkServerUrl(server);
-  const call = async <T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> => {
+  // A function declaration, not a generic arrow: the i18n extractor reads every file as TSX.
+  async function call<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
     const response = await fetcher(new URL(path, base), {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -53,7 +54,7 @@ export function httpBridgeApi(server: string, token: string, fetcher: typeof fet
     });
     if (!response.ok) throw new BridgeApiError(`${path} answered ${response.status}`, response.status);
     return (await response.json()) as T;
-  };
+  }
   return {
     folders: async () => (await call<{ folders: BridgeFolderInfo[] }>("/api/bridge/folders", {})).folders,
     sync: (folder, sinceModseq) => call<SyncPage>("/api/bridge/sync", { folder, sinceModseq }),

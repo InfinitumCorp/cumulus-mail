@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { BridgeApi, SyncPage } from "./client.ts";
+import { BridgeApiError, checkServerUrl, httpBridgeApi, type BridgeApi, type SyncPage } from "./client.ts";
 import { CommandFramer, serveConnection } from "./imap-connection.ts";
 import { ImapSession } from "./imap-session.ts";
 
@@ -177,4 +177,19 @@ test("IDLE pushes new mail as it arrives and DONE ends it", async () => {
   feed("DONE\r\ne NOOP\r\n");
   await tick();
   assert.match(written.join(""), /d OK IDLE terminated\r\ne OK NOOP completed\r\n$/);
+});
+
+test("the HTTP client talks https (or http to this computer) and sends the token as a bearer", async () => {
+  assert.throws(() => checkServerUrl("http://mail.cumuluscloud.app"));
+  assert.equal(checkServerUrl("http://127.0.0.1:8080").port, "8080");
+  const seen: Array<{ url: string; auth: string | null; body: string }> = [];
+  const fetcher = (async (url: URL, init: RequestInit) => {
+    seen.push({ url: String(url), auth: new Headers(init.headers).get("authorization"), body: String(init.body) });
+    if (String(url).endsWith("/search")) return new Response("no", { status: 429 });
+    return Response.json({ folders: [{ id: "inbox", name: "INBOX" }] });
+  }) as typeof fetch;
+  const api = httpBridgeApi("https://ru.mail.cumuluscloud.app", "cmb_x", fetcher);
+  assert.deepEqual(await api.folders(), [{ id: "inbox", name: "INBOX" }]);
+  assert.deepEqual(seen[0], { url: "https://ru.mail.cumuluscloud.app/api/bridge/folders", auth: "Bearer cmb_x", body: "{}" });
+  await assert.rejects(api.search("inbox", { text: "a" }), (e: unknown) => e instanceof BridgeApiError && e.status === 429);
 });
