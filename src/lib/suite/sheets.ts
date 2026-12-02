@@ -174,7 +174,15 @@ function tokenize(source: string): Token[] | null {
       tokens.push({ kind: "string", value: text.slice(0, MAX_CELL_TEXT) });
       continue;
     }
-    if (/[A-Za-z]/.test(char)) {
+    if (char === "$" || /[A-Za-z]/.test(char)) {
+      // `$A$1`, `A$1`, `$A1`: an absolute reference reads the same cell; there is no fill to keep it from moving.
+      const absolute = /^\$?([A-Za-z])\$?([0-9]{1,3})(?![A-Za-z0-9_])/.exec(source.slice(i));
+      if (absolute && absolute[0].includes("$")) {
+        tokens.push({ kind: "ref", value: `${absolute[1]!.toUpperCase()}${absolute[2]}` });
+        i += absolute[0].length;
+        continue;
+      }
+      if (char === "$") return null;
       const match = /^[A-Za-z]+[0-9]*/.exec(source.slice(i))!;
       const word = match[0];
       const upper = word.toUpperCase();
@@ -189,7 +197,7 @@ function tokenize(source: string): Token[] | null {
       i += op.length;
       continue;
     }
-    if ("+-*/&".includes(char)) {
+    if ("+-*/&^%".includes(char)) {
       tokens.push({ kind: "op", value: char });
       i += 1;
       continue;
@@ -271,13 +279,13 @@ class Parser {
   }
 
   private parseFactor(): Node | null {
-    let left = this.parseUnary();
+    let left = this.parsePower();
     if (!left) return null;
     for (;;) {
       const token = this.peek();
       if (token?.kind === "op" && (token.value === "*" || token.value === "/")) {
         this.pos += 1;
-        const right = this.parseUnary();
+        const right = this.parsePower();
         if (!right) return null;
         left = { kind: "binary", op: token.value, left, right };
         continue;
@@ -286,14 +294,38 @@ class Parser {
     }
   }
 
+  /** `^` binds tighter than `*` and reads left to right, as the big spreadsheets do: 2^3^2 is 64. */
+  private parsePower(): Node | null {
+    let left = this.parseUnary();
+    if (!left) return null;
+    while (this.peek()?.kind === "op" && (this.peek() as { value: string }).value === "^") {
+      this.pos += 1;
+      const right = this.parseUnary();
+      if (!right) return null;
+      left = { kind: "binary", op: "^", left, right };
+    }
+    return left;
+  }
+
+  /** A sign binds tighter than `^`, so -2^2 is 4 like the big spreadsheets. */
   private parseUnary(): Node | null {
     const token = this.peek();
-    if (token?.kind === "op" && token.value === "-") {
+    if (token?.kind === "op" && (token.value === "-" || token.value === "+")) {
       this.pos += 1;
       const operand = this.parseUnary();
-      return operand ? { kind: "unary", op: "-", operand } : null;
+      return operand ? { kind: "unary", op: token.value, operand } : null;
     }
-    return this.parsePrimary();
+    return this.parsePercent();
+  }
+
+  /** `10%` is 0.1. */
+  private parsePercent(): Node | null {
+    let node = this.parsePrimary();
+    while (node && this.peek()?.kind === "op" && (this.peek() as { value: string }).value === "%") {
+      this.pos += 1;
+      node = { kind: "binary", op: "/", left: node, right: { kind: "literal", value: 100 } };
+    }
+    return node;
   }
 
   private parsePrimary(): Node | null {
@@ -381,8 +413,15 @@ function numbersOf(values: CellValue[]): number[] | CellError {
 function compareValues(left: CellValue, right: CellValue): number | CellError {
   if (isError(left)) return left;
   if (isError(right)) return right;
-  if (typeof left === "string" || typeof right === "string") {
-    return String(left).localeCompare(String(right)) < 0 ? -1 : String(left).localeCompare(String(right)) > 0 ? 1 : 0;
+  // Like the big spreadsheets: text ignores case, and across types numbers < text < TRUE/FALSE.
+  const rank = (value: CellValue) => (typeof value === "number" ? 0 : typeof value === "string" ? 1 : 2);
+  if (typeof left === "string" && left === "" && typeof right !== "string") left = typeof right === "boolean" ? false : 0;
+  if (typeof right === "string" && right === "" && typeof left !== "string") right = typeof left === "boolean" ? false : 0;
+  if (rank(left) !== rank(right)) return rank(left) < rank(right) ? -1 : 1;
+  if (typeof left === "string" && typeof right === "string") {
+    const a = left.toLowerCase();
+    const b = right.toLowerCase();
+    return a < b ? -1 : a > b ? 1 : 0;
   }
   const a = toNumber(left);
   const b = toNumber(right);
@@ -397,25 +436,26 @@ function callFunction(name: string, args: Arg[], lookup: (key: string) => CellVa
     const value = evaluateNode(arg.expr, lookup, visiting);
     return isError(value) ? value : [value];
   };
-  const collect = (): CellValue[] | CellError => {
+  // `numeric`: the aggregates skip TRUE/FALSE cells inside a range (SUM(A1:A3)), but count a TRUE typed as an argument.
+  const collect = (numeric = false): CellValue[] | CellError => {
     const out: CellValue[] = [];
     for (const arg of args) {
       const values = evaluateArg(arg);
       if (isError(values)) return values;
-      out.push(...values);
+      out.push(...(numeric && "range" in arg ? values.filter((value) => typeof value !== "boolean") : values));
     }
     return out;
   };
   switch (name) {
     case "SUM": {
-      const values = collect();
+      const values = collect(true);
       if (isError(values)) return values;
       const numbers = numbersOf(values);
       if (isError(numbers)) return numbers;
       return finish(numbers.reduce((total, value) => total + value, 0));
     }
     case "AVERAGE": {
-      const values = collect();
+      const values = collect(true);
       if (isError(values)) return values;
       const numbers = numbersOf(values);
       if (isError(numbers)) return numbers;
@@ -424,7 +464,7 @@ function callFunction(name: string, args: Arg[], lookup: (key: string) => CellVa
     }
     case "MIN":
     case "MAX": {
-      const values = collect();
+      const values = collect(true);
       if (isError(values)) return values;
       const numbers = numbersOf(values);
       if (isError(numbers)) return numbers;
@@ -432,7 +472,7 @@ function callFunction(name: string, args: Arg[], lookup: (key: string) => CellVa
       return name === "MIN" ? Math.min(...numbers) : Math.max(...numbers);
     }
     case "COUNT": {
-      const values = collect();
+      const values = collect(true);
       if (isError(values)) return values;
       const numbers = numbersOf(values);
       if (isError(numbers)) return numbers;
@@ -460,7 +500,9 @@ function callFunction(name: string, args: Arg[], lookup: (key: string) => CellVa
         digits = Math.trunc(value);
       }
       const factor = 10 ** Math.min(Math.max(digits, -15), 15);
-      return finish(Math.round(number * factor) / factor);
+      // Half away from zero (ROUND(-2.5, 0) is -3), and 1.005 is taken as typed, not as its binary neighbour.
+      const scaled = Number((Math.abs(number) * factor).toPrecision(15));
+      return finish((Math.sign(number) * Math.round(scaled)) / factor);
     }
     default:
       return callMoreFunctions(name, args, evaluateArg, collect);
@@ -475,14 +517,14 @@ function scalarOf(values: CellValue[] | CellError): CellValue {
 }
 
 /** Text functions, logic, more maths and the conditional aggregates. Unknown names are #NAME?. */
-function callMoreFunctions(name: string, args: Arg[], evaluateArg: ArgValues, collect: () => CellValue[] | CellError): CellValue {
+function callMoreFunctions(name: string, args: Arg[], evaluateArg: ArgValues, collect: (numeric?: boolean) => CellValue[] | CellError): CellValue {
   const scalar = (index: number): CellValue => (args[index] ? scalarOf(evaluateArg(args[index]!)) : "");
   const number = (index: number): number | CellError => toNumber(scalar(index));
   const arity = (min: number, max: number) => args.length >= min && args.length <= max;
   switch (name) {
     case "PRODUCT":
     case "MEDIAN": {
-      const values = collect();
+      const values = collect(true);
       if (isError(values)) return values;
       const numbers = numbersOf(values);
       if (isError(numbers)) return numbers;
@@ -684,7 +726,7 @@ function evaluateNode(node: Node, lookup: (key: string) => CellValue, visiting: 
       return lookup(node.value);
     case "unary": {
       const value = toNumber(evaluateNode(node.operand, lookup, visiting));
-      return isError(value) ? value : finish(-value);
+      return isError(value) ? value : finish(node.op === "+" ? value : -value);
     }
     case "call": {
       if (node.name === "IF") return evaluateIf(node.args, lookup, visiting);
@@ -723,6 +765,10 @@ function evaluateNode(node: Node, lookup: (key: string) => CellValue, visiting: 
         case "+": return finish(left + right);
         case "-": return finish(left - right);
         case "*": return finish(left * right);
+        case "^":
+          if (left === 0 && right < 0) return err("#DIV/0!");
+          if (left === 0 && right === 0) return err("#NUM!");
+          return finish(left ** right);
         default:
           if (right === 0) return err("#DIV/0!");
           return finish(left / right);
@@ -790,6 +836,16 @@ export function display(value: CellValue): string {
   return value;
 }
 
+/** A typed (non-formula) cell: a number when it reads as one (`1,000` too), TRUE/FALSE as booleans, else the text. */
+function literalValue(raw: string): CellValue {
+  const literal = raw.trim();
+  if (literal === "") return raw;
+  const upper = literal.toUpperCase();
+  if (upper === "TRUE" || upper === "FALSE") return upper === "TRUE";
+  const asNumber = Number(literal.replace(/,/g, ""));
+  return Number.isFinite(asNumber) ? asNumber : raw;
+}
+
 const parseCache = new Map<string, Node | null>();
 
 function parseFormula(source: string): Node | null {
@@ -815,9 +871,7 @@ export function evaluateSheet(cells: Record<string, string>): Record<string, str
     const raw = cells[key];
     if (raw === undefined) return "";
     if (!raw.startsWith("=")) {
-      const literal = raw.trim();
-      const asNumber = literal === "" ? "" : Number(literal.replace(/,/g, ""));
-      const value: CellValue = literal !== "" && Number.isFinite(asNumber) ? asNumber : raw;
+      const value = literalValue(raw);
       memo.set(key, value);
       return value;
     }
@@ -843,11 +897,7 @@ function evaluateWithCells(source: string, cells: Record<string, string>, visiti
   const lookup = (key: string): CellValue => {
     const raw = cells[key];
     if (raw === undefined) return "";
-    if (!raw.startsWith("=")) {
-      const literal = raw.trim();
-      const asNumber = Number(literal.replace(/,/g, ""));
-      return literal !== "" && Number.isFinite(asNumber) ? asNumber : raw;
-    }
+    if (!raw.startsWith("=")) return literalValue(raw);
     if (visiting.has(key)) return err("#CYCLE!");
     visiting.add(key);
     const value = evaluateWithCells(raw, cells, visiting);

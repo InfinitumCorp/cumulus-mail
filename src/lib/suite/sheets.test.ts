@@ -187,3 +187,47 @@ test("SUMIF, COUNTIF and AVERAGEIF take a value or a comparison", () => {
   assert.equal(value('=AVERAGEIF(C1:C3, ">100")', cells), "#DIV/0!");
   assert.equal(value('=COUNTIF(A1:A4, "<p")', cells), "2");
 });
+
+test("powers and percents follow the big spreadsheets' precedence", () => {
+  assert.equal(value("=2^3"), "8");
+  assert.equal(value("=2^3^2"), "64");
+  assert.equal(value("=-2^2"), "4");
+  assert.equal(value("=2*3^2"), "18");
+  assert.equal(value("=10%"), "0.1");
+  assert.equal(value("=50%*4"), "2");
+  assert.equal(value("=+5"), "5");
+  assert.equal(value("=0^-1"), "#DIV/0!");
+  assert.equal(value("=(-8)^(1/3)"), "#NUM!");
+});
+
+test("absolute references read the same cell", () => {
+  const cells = { A1: "2", A2: "3", A3: "4" };
+  assert.equal(value("=$A$1+A$2+$A3", cells), "9");
+  assert.equal(value("=SUM($A$1:$A$3)", cells), "9");
+  assert.equal(value("=$A", cells), "#NAME?");
+});
+
+test("ROUND takes halves away from zero", () => {
+  assert.equal(value("=ROUND(-2.5,0)"), "-3");
+  assert.equal(value("=ROUND(2.5,0)"), "3");
+  assert.equal(value("=ROUND(1.005,2)"), "1.01");
+  assert.equal(value("=ROUND(-1.25,1)"), "-1.3");
+});
+
+test("comparisons ignore case and order numbers before text before TRUE/FALSE", () => {
+  assert.equal(value('="a"="A"'), "TRUE");
+  assert.equal(value('="apple"<"Banana"'), "TRUE");
+  assert.equal(value('=1<"a"'), "TRUE");
+  assert.equal(value('="z"<TRUE'), "TRUE");
+  assert.equal(value("=B9=0", {}), "TRUE");
+});
+
+test("a cell typed TRUE or FALSE is a boolean, skipped by SUM over a range", () => {
+  const cells = { A1: "true", A2: "2", A3: "FALSE" };
+  assert.equal(value("=A1+1", cells), "2");
+  assert.equal(value("=IF(A3,1,0)", cells), "0");
+  assert.equal(value("=SUM(A1:A3)", cells), "2");
+  assert.equal(value("=COUNT(A1:A3)", cells), "1");
+  assert.equal(value("=SUM(A1,A2)", cells), "3");
+  assert.equal(value("=COUNTA(A1:A3)", cells), "3");
+});
