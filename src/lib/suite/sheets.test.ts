@@ -1,11 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  canAddSheet,
   cellKey,
   display,
   evaluateFormula,
   evaluateSheet,
   MAX_CELLS,
+  MAX_SHEETS,
   MAX_CELL_TEXT,
   newSheet,
   refLabel,
@@ -230,4 +232,16 @@ test("a cell typed TRUE or FALSE is a boolean, skipped by SUM over a range", () 
   assert.equal(value("=COUNT(A1:A3)", cells), "1");
   assert.equal(value("=SUM(A1,A2)", cells), "3");
   assert.equal(value("=COUNTA(A1:A3)", cells), "3");
+});
+
+test("a new cell past MAX_CELLS is refused, an existing one can still change", () => {
+  let sheet = newSheet("Full");
+  const cells: Record<string, string> = {};
+  for (let index = 0; index < MAX_CELLS; index += 1) cells[`${String.fromCharCode(65 + (index % 26))}${Math.floor(index / 26) + 1}`] = "1";
+  sheet = { ...sheet, cells };
+  assert.equal(withCell(sheet, "A199", "2"), sheet);
+  assert.equal(withCell(sheet, "A1", "9").cells.A1, "9");
+  assert.equal("A1" in withCell(sheet, "A1", " ").cells, false);
+  assert.equal(canAddSheet(Array.from({ length: MAX_SHEETS }, () => newSheet("s"))), false);
+  assert.equal(canAddSheet([]), true);
 });

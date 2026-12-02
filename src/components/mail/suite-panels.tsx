@@ -2,10 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Copy, FileText, Folder, Mic, MicOff, Plus, Star, Table2, Trash2, Upload, Video, VideoOff, X } from "lucide-react";
 import { driveCreateFolder, driveDelete, driveDownload, driveEmptyTrash, driveList, driveUpdate, driveUpload } from "@/lib/mail/api";
 import { base64ToBytes, bytesToBase64 } from "@/lib/mail/bytes";
-import { docExcerpt, newDoc, sortDocs, wordCount, withDocBody, withDocTitle, type SuiteDoc } from "@/lib/suite/docs";
+import { canAddDoc, docExcerpt, MAX_DOCS, newDoc, sortDocs, wordCount, withDocBody, withDocTitle, type SuiteDoc } from "@/lib/suite/docs";
 import {
+  canAddSheet,
   columnLabel,
   evaluateSheet,
+  MAX_SHEETS,
   newSheet,
   SHEET_COLS,
   sortSheets,
@@ -150,6 +152,7 @@ export function DocsPanel({
           className="mt-8 flex gap-2"
           onSubmit={(event) => {
             event.preventDefault();
+            if (!canAddDoc(docs)) return;
             const title = draftTitle.trim();
             const doc = newDoc(title);
             onChange([...docs, doc]);
@@ -158,7 +161,7 @@ export function DocsPanel({
           }}
         >
           <input className={INPUT} value={draftTitle} maxLength={200} aria-label="New document title" placeholder="New document title" onChange={(event) => setDraftTitle(event.target.value)} />
-          <button type="submit" className={BUTTON}>
+          <button type="submit" className={BUTTON} disabled={!canAddDoc(docs)} title={canAddDoc(docs) ? undefined : `Up to ${MAX_DOCS} documents. Delete one to make room.`}>
             <Plus className="size-4" /> New document
           </button>
         </form>
@@ -326,6 +329,7 @@ export function SheetsPanel({
           className="mt-8 flex gap-2"
           onSubmit={(event) => {
             event.preventDefault();
+            if (!canAddSheet(sheets)) return;
             const sheet = newSheet(draftTitle.trim());
             onChange([...sheets, sheet]);
             setDraftTitle("");
@@ -333,7 +337,7 @@ export function SheetsPanel({
           }}
         >
           <input className={INPUT} value={draftTitle} maxLength={200} aria-label="New sheet title" placeholder="New sheet title" onChange={(event) => setDraftTitle(event.target.value)} />
-          <button type="submit" className={BUTTON}>
+          <button type="submit" className={BUTTON} disabled={!canAddSheet(sheets)} title={canAddSheet(sheets) ? undefined : `Up to ${MAX_SHEETS} sheets. Delete one to make room.`}>
             <Plus className="size-4" /> New sheet
           </button>
         </form>

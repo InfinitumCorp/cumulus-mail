@@ -18,6 +18,14 @@ export const MAX_DOCS = 25;
 export const MAX_DOC_TITLE = 200;
 export const MAX_DOC_BODY = 20_000;
 
+/**
+ * Room for one more document. The server keeps only the newest MAX_DOCS (sanitizeDocs), so a
+ * document made past the cap would silently push the oldest one out on the next save.
+ */
+export function canAddDoc(docs: SuiteDoc[]): boolean {
+  return docs.length < MAX_DOCS;
+}
+
 export function newDoc(title: string, now = new Date()): SuiteDoc {
   return {
     id: newId("doc"),

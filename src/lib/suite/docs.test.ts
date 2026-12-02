@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cleanDocTitle, docExcerpt, MAX_DOC_BODY, newDoc, sanitizeDocs, sortDocs, wordCount, withDocBody, withDocTitle } from "./docs.ts";
+import { canAddDoc, cleanDocTitle, docExcerpt, MAX_DOC_BODY, MAX_DOCS, newDoc, sanitizeDocs, sortDocs, wordCount, withDocBody, withDocTitle } from "./docs.ts";
 
 test("a new document is titled, empty and stamped", () => {
   const doc = newDoc("  Quarterly notes ", new Date("2026-11-29T10:00:00Z"));
@@ -61,4 +61,10 @@ test("a stored payload is sanitized: ids checked, duplicates dropped, caps kept"
   assert.equal(clean[1]!.body, "");
   assert.equal(clean[1]!.at, new Date(0).toISOString());
   assert.deepEqual(sanitizeDocs("not an array"), []);
+});
+
+test("canAddDoc stops at the cap the server keeps", () => {
+  const docs = Array.from({ length: MAX_DOCS - 1 }, (_, index) => newDoc(`d${index}`));
+  assert.equal(canAddDoc(docs), true);
+  assert.equal(canAddDoc([...docs, newDoc("last")]), false);
 });

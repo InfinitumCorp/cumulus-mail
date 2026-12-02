@@ -58,9 +58,19 @@ export function refLabel(col: number, row: number): string {
 }
 
 /** Save one edit. An empty value removes the cell, so sheets stay small. */
+/** Room for one more sheet; past MAX_SHEETS the server would drop the oldest on save (sanitizeSheets). */
+export function canAddSheet(sheets: SuiteSheet[]): boolean {
+  return sheets.length < MAX_SHEETS;
+}
+
+/**
+ * Set or clear one cell. A new cell past MAX_CELLS is refused (the sheet comes back unchanged),
+ * because the server keeps only MAX_CELLS and the extra one would vanish after a reload.
+ */
 export function withCell(sheet: SuiteSheet, key: string, value: string, now = new Date()): SuiteSheet {
   const cells = { ...sheet.cells };
   const clean = value.slice(0, MAX_CELL_TEXT);
+  if (clean.trim() && !(key in cells) && Object.keys(cells).length >= MAX_CELLS) return sheet;
   if (clean.trim()) cells[key] = clean;
   else delete cells[key];
   return { ...sheet, cells, at: now.toISOString() };
