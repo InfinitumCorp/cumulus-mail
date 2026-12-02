@@ -94,6 +94,8 @@ const listener = net.createServer((socket) => {
   });
   socket.on("data", onData);
 });
+// Mail clients use a handful of connections; more than this is a runaway local process.
+listener.maxConnections = 20;
 listener.listen(port, host, () => {
   console.log(`IMAP on ${host}:${port}, mailbox at ${new URL(server).host} (read-only, STARTTLS required)`);
   console.log(`Certificate SHA-256 ${fingerprintOf(cert)} (accept this one in the mail client)`);
