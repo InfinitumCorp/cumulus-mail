@@ -698,5 +698,8 @@
  "Upload failed.": "Не удалось загрузить.",
  "Upload files": "Загрузить файлы",
  "words ·": "слов ·",
- "Write here. The document is sealed with this mailbox.": "Пишите здесь. Документ зашифрован этим почтовым ящиком."
+ "Write here. The document is sealed with this mailbox.": "Пишите здесь. Документ зашифрован этим почтовым ящиком.",
+ "Sign in again to join the meeting.": "Войдите снова, чтобы присоединиться к встрече.",
+ "The meeting is full.": "Встреча заполнена.",
+ "You cannot join this meeting.": "Вы не можете присоединиться к этой встрече."
 }

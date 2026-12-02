@@ -516,6 +516,7 @@ export default {
   "Shortcuts": "Shortcuts",
   "Sieve": "Sieve",
   "Sieve filter": "Sieve filter",
+  "Sign in again to join the meeting.": "Sign in again to join the meeting.",
   "Sign in with Cumulus ID": "Sign in with Cumulus ID",
   "Sign in with Cumulus ID to load your data.": "Sign in with Cumulus ID to load your data.",
   "Sign out": "Sign out",
@@ -580,6 +581,7 @@ export default {
   "The filter could not be read.": "The filter could not be read.",
   "The filter is saved but not applied until this is fixed.": "The filter is saved but not applied until this is fixed.",
   "The link hides its real host behind a Cumulus-looking name.": "The link hides its real host behind a Cumulus-looking name.",
+  "The meeting is full.": "The meeting is full.",
   "The password stays in this browser. The server stores only the sealed message.": "The password stays in this browser. The server stores only the sealed message.",
   "The private key is encrypted with your passphrase and saved with this mailbox. The passphrase is not stored.": "The private key is encrypted with your passphrase and saved with this mailbox. The passphrase is not stored.",
   "This address doesn't lead anywhere in Cumulus://Mail. It may have been mistyped, or the link has expired.": "This address doesn't lead anywhere in Cumulus://Mail. It may have been mistyped, or the link has expired.",
@@ -681,6 +683,7 @@ export default {
   "Write a task after @scalvs.": "Write a task after @scalvs.",
   "Write here. The document is sealed with this mailbox.": "Write here. The document is sealed with this mailbox.",
   "You can add up to": "You can add up to",
+  "You cannot join this meeting.": "You cannot join this meeting.",
   "You don't have access to this data.": "You don't have access to this data.",
   "You're all caught up.": "You're all caught up.",
   "Your address": "Your address",
@@ -1391,6 +1394,9 @@ export default {
   "Upload failed.": "Не удалось загрузить.",
   "Upload files": "Загрузить файлы",
   "words ·": "слов ·",
-  "Write here. The document is sealed with this mailbox.": "Пишите здесь. Документ зашифрован этим почтовым ящиком."
+  "Write here. The document is sealed with this mailbox.": "Пишите здесь. Документ зашифрован этим почтовым ящиком.",
+  "Sign in again to join the meeting.": "Войдите снова, чтобы присоединиться к встрече.",
+  "The meeting is full.": "Встреча заполнена.",
+  "You cannot join this meeting.": "Вы не можете присоединиться к этой встрече."
  }
 };
