@@ -171,8 +171,7 @@ are dropped, not run.
    fingerprint matches the one printed.
 4. Sending stays in the web app; there is no SMTP on the bridge.
 
-Not yet:
-packaging (phase 4).
+Not yet: signed packages (phase 4).
 
 ## Owner decisions
 
