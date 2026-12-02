@@ -2,7 +2,7 @@
  * One IMAP connection of the local bridge: a read-only IMAP4rev1 subset over the server's bridge API.
  * Takes complete commands (literals inlined) and answers response lines. Nothing here writes mail.
  */
-import type { BridgeApi } from "./client.ts";
+import { BridgeApiError, type BridgeApi } from "./client.ts";
 import type { BridgeFolderInfo } from "./folders.ts";
 import { needsBytes, parseFetchItems, renderFetch } from "./imap-fetch.ts";
 import { loadFolder, MessageCache, refreshFolder, type FolderView } from "./imap-folder.ts";
@@ -65,6 +65,12 @@ export class ImapSession {
       return await this.run(command.tag, command.command, command.args);
     } catch (error) {
       if (error instanceof ImapParseError) return [`${tag} BAD ${error.message}`];
+      if (error instanceof BridgeApiError && (error.status === 401 || error.status === 403)) {
+        // The app password was revoked or lost its scope: retrying cannot help, so end the session.
+        this.closed = true;
+        return ["* BYE the app password was refused by the server; make a new one in the web app", `${tag} NO [UNAVAILABLE] app password refused`];
+      }
+      if (error instanceof BridgeApiError && error.status === 429) return [`${tag} NO [UNAVAILABLE] busy, try again in a minute`];
       const message = error instanceof Error ? error.message : "error";
       return [`${tag} NO [UNAVAILABLE] ${message.replace(/[\r\n]/g, " ")}`];
     }

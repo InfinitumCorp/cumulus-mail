@@ -3,6 +3,7 @@
  * included (`{n}` gets a `+` continuation, `{n+}` does not), runs it, and writes the answer. Commands run
  * one at a time, in order.
  */
+import { BridgeApiError } from "./client.ts";
 import { ImapSession } from "./imap-session.ts";
 
 /** A command (literals included) larger than this closes the connection: a read-only client never needs it. */
@@ -140,8 +141,14 @@ async function idleLoop(session: ImapSession, wire: Wire, signal: AbortSignal, r
         wire.end();
         return;
       }
-    } catch {
+    } catch (error) {
       if (signal.aborted) return;
+      if (error instanceof BridgeApiError && (error.status === 401 || error.status === 403)) {
+        session.closed = true;
+        wire.write(out(["* BYE the app password was refused by the server; make a new one in the web app"]));
+        wire.end();
+        return;
+      }
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, retryMs);
         signal.addEventListener("abort", () => (clearTimeout(timer), resolve()), { once: true });

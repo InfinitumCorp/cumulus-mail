@@ -245,3 +245,32 @@ test("STATUS polls are incremental after the first full listing", async () => {
   await session.handle("c SELECT INBOX");
   assert.deepEqual(calls.filter((c) => c.startsWith("sync")), ["sync inbox 0", "sync inbox 2", "sync inbox 2"]);
 });
+
+test("a revoked app password ends the session; a rate limit asks the client to wait", async () => {
+  const { session, api } = await loggedIn();
+  api.sync = async () => {
+    throw new BridgeApiError("/api/bridge/sync answered 429", 429);
+  };
+  assert.deepEqual(await session.handle("a SELECT INBOX"), ["a NO [UNAVAILABLE] busy, try again in a minute"]);
+  assert.equal(session.closed, false);
+  api.sync = async () => {
+    throw new BridgeApiError("/api/bridge/sync answered 401", 401);
+  };
+  const lines = await session.handle("b SELECT INBOX");
+  assert.match(lines[0]!, /^\* BYE the app password was refused/);
+  assert.equal(session.closed, true);
+});
+
+test("IDLE ends the connection when the app password is refused", async () => {
+  const { api } = fakeApi(rows());
+  api.idle = async () => {
+    throw new BridgeApiError("/api/bridge/idle answered 401", 401);
+  };
+  const written: string[] = [];
+  let ended = false;
+  const feed = serveConnection(new ImapSession(api, "bridge-pass"), { write: (d) => written.push(d), end: () => (ended = true) }, 10);
+  feed("a LOGIN me bridge-pass\r\nb SELECT INBOX\r\nc IDLE\r\n");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.match(written.join(""), /BYE the app password was refused/);
+  assert.ok(ended);
+});
