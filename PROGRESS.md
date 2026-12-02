@@ -2,6 +2,25 @@
 
 Branch `feat/suite-12h`. Newest first. Times Europe/Moscow.
 
+## 2 December 2026, second pass (Claude Code)
+
+- **CI was red on every push** since before this pass: `npm ci` on Node 22 / npm 10 refused the lock file
+  (`lru-cache@11.5.4`, an optional peer of nitro's unstorage, missing). The lock now carries it; `npm ci` works
+  under npm 10 and 11. CI also cancels a run superseded by a newer push. First green run: all five jobs.
+- **Docs**: an edit typed in the 0.8 s before leaving the view was dropped; a title change while a body edit
+  waited overwrote it. Both kept now (e2e test fails on the old code).
+- **Docs and Sheets caps**: the server keeps the newest 25 documents and 10 sheets, so a 26th document silently
+  deleted the oldest on save. "New document" / "New sheet" are disabled at the cap (hint in en and ru); a cell
+  past 400 is refused instead of vanishing after a reload.
+- **Drive server**: renaming, moving, trashing, restoring or deleting a folder row carries its contents; a folder
+  cannot move into itself. (No view controls for folders yet — see Open.)
+- **Downloads** (Drive, backup, keys, contacts) share `src/lib/save-file.ts`, which revokes the object URL after
+  the save starts; Firefox and Safari could cancel the download before.
+- **Sheets**: `^`, `%`, `$A$1` references, `ROUND` halves away from zero, case-insensitive text comparison,
+  number < text < TRUE/FALSE ordering, cells typed TRUE/FALSE are booleans (skipped by SUM over a range).
+
+Checks: typecheck clean, lint 0 errors, unit tests pass, Suite e2e 5/5 locally, `vite build` succeeds, CI green.
+
 ## 2 December 2026, 12-hour session (Claude Code)
 
 State at start: `npm run typecheck` failed, the app could not boot, and on Windows `npm test` ran 0 tests
