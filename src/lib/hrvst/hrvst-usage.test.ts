@@ -8,11 +8,16 @@ import { HRVST_APP_ID, hrvstUsageTarget, parseUsageUrl, viewEvent } from "./conf
 import { createUsageClient } from "./usage-client.ts";
 
 const COLLECTOR = new URL("./hrvst-usage.js", import.meta.url);
-/** SHA-256 of Infinitum HRVST src/collector/hrvst-usage.js at ee5b86d. Update only by copying that file again. */
-const COLLECTOR_SHA256 = "20593f1a9f16ef0648cd49eebd3c4035301f3b29952e2b013c057d4aebb0bb1a";
+/**
+ * SHA-256 of Infinitum HRVST src/collector/hrvst-usage.js at ee5b86d, with LF line endings as git stores it
+ * (a Windows checkout may have CRLF). Update only by copying that file again.
+ */
+const COLLECTOR_SHA256 = "b33b23a5da5a8315b29f88b9ef92060c34914ecb89c7f8566a0e22f91f94aee8";
 
 test("the collector is the unmodified official HRVST copy", () => {
-  const digest = createHash("sha256").update(readFileSync(COLLECTOR)).digest("hex");
+  const digest = createHash("sha256").update(readFileSync(COLLECTOR, "utf8").replace(/
+/g, "
+")).digest("hex");
   assert.equal(digest, COLLECTOR_SHA256);
 });
 
