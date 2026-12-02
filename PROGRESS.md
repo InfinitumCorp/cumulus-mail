@@ -2,6 +2,31 @@
 
 Branch `feat/suite-12h`. Newest first. Times Europe/Moscow.
 
+## 2 December 2026, fourth pass (Claude Code)
+
+- **IMAP bridge program works.** `bridge/cumulus-bridge.mjs` (`npm run bridge`) was a stub that served an empty
+  INBOX. It now serves the real mailbox read-only through the bridge API (`/api/bridge/folders`, `sync`, `fetch`,
+  `search`, `idle`):
+  - LOGIN (constant-time, locked after 5 failures), CAPABILITY, LIST/LSUB with SPECIAL-USE and modified UTF-7
+    names, STATUS, SELECT/EXAMINE (always READ-ONLY), CLOSE/UNSELECT.
+  - FETCH / UID FETCH: FLAGS, INTERNALDATE, RFC822.SIZE, ENVELOPE, BODY/BODYSTRUCTURE, BODY[...] sections and
+    partials, sizes in octets. Flags come from the sync, so a flags-only FETCH downloads nothing.
+  - SEARCH / UID SEARCH: text keys go to the encrypted word index, flags, dates, UID and sequence sets locally;
+    AND/OR/NOT.
+  - NOOP/CHECK report EXPUNGE, EXISTS and flag changes; IDLE long-polls the server until DONE.
+  - STARTTLS is required before LOGIN. A self-signed P-256 certificate for localhost/127.0.0.1 is made on first
+    start (no new dependency) and its fingerprint printed; plaintext a client sends after STARTTLS is dropped.
+  - Every write answers `NO [CANNOT] read-only bridge`. Client setup is in `docs/imap-bridge.md`.
+- **Sheets**: 31 more functions (`SIGN`, `TRUNC`, `CEILING`, `FLOOR`, `EXP`, `LN`, `LOG`, `LOG10`, `PI`, `LARGE`,
+  `SMALL`, `STDEV`, `STDEVP`, `VAR`, `VARP`, `FIND`, `SEARCH`, `SUBSTITUTE`, `REPLACE`, `REPT`, `EXACT`,
+  `PROPER`, `TEXTJOIN`, `ISBLANK`, `ISNUMBER`, `ISTEXT`, `ISLOGICAL`, `ISERROR`, `ISNA`, `CHOOSE`, `XOR`), and
+  `IFS`, `SWITCH`, `IFNA` evaluated lazily like `IF`.
+- **i18n check**: the extractor reads every file as TSX, so a generic arrow (`async <T>(…) =>`) in a non-UI
+  module looked like JSX text and failed the Russian-coverage test. The bridge client uses a function declaration.
+
+Checks: typecheck clean, lint 0 errors, `npm test` passes (0 failures), `build:node` succeeds. The bridge was
+also run end to end over real sockets with STARTTLS (TLS 1.3) against a local stand-in server.
+
 ## 2 December 2026, third pass (Claude Code)
 
 - **Meet**
@@ -84,3 +109,5 @@ hydration.
 - Drive has no "move to folder" or "delete folder" control. The server already supports moves
   (`updateDriveFile` with `folder`). Adding the controls is a UI change, so it needs the owner's word.
 - Paid plans: `docs/plans.md`.
+- IMAP bridge: the token is read from the environment, not the OS keychain; no signed packages yet (phase 4);
+  no SMTP (sending stays in the web app).

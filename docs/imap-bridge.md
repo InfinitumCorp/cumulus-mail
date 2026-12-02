@@ -157,6 +157,17 @@ ECDSA P-256 key and a self-signed certificate for localhost / 127.0.0.1 on first
 client to pin (`bridge/selfsigned.ts`, no dependency). Commands a client sent in plaintext after STARTTLS
 are dropped, not run.
 
+### Setting up a mail client (Thunderbird, Apple Mail, Outlook)
+
+1. In the web app, make an app password (account dialog, bridge). It starts with `cmb_` and is shown once.
+2. Start the bridge on the same computer:
+   `MAIL_BRIDGE_TOKEN=cmb_… MAIL_BRIDGE_PASSWORD=<a local password, 8+ characters> npm run bridge`
+   (Russia: add `MAIL_BRIDGE_SERVER=https://ru.mail.cumuluscloud.app`). It prints the certificate fingerprint.
+3. In the client add an IMAP account: server `127.0.0.1`, port `1143`, security **STARTTLS**, normal
+   password, any user name, the local password from step 2. Accept the certificate whose SHA-256
+   fingerprint matches the one printed.
+4. Sending stays in the web app; there is no SMTP on the bridge.
+
 Not yet: keychain storage of the token,
 packaging (phase 4).
 
