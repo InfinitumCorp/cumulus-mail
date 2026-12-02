@@ -40,7 +40,10 @@ Branch `feat/suite-12h`. Newest first. Times Europe/Moscow.
   module looked like JSX text and failed the Russian-coverage test. The bridge client uses a function declaration.
 
 Checks: typecheck clean, lint 0 errors, `npm test` passes (0 failures), `build:node` succeeds. The bridge was
-also run end to end over real sockets with STARTTLS (TLS 1.3) against a local stand-in server.
+also run end to end over real sockets with STARTTLS (TLS 1.3) against a local stand-in server, and with
+Python's `imaplib` as the client: plaintext LOGIN refused, then STARTTLS, LIST (UTF-7 names), SELECT, STATUS,
+FETCH of BODYSTRUCTURE, ENVELOPE, a whole message and a single MIME part (UTF-8 octets intact), SEARCH, and
+STORE refused.
 
 ## 2 December 2026, third pass (Claude Code)
 
