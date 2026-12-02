@@ -172,7 +172,13 @@ are dropped, not run.
 3. In the client add an IMAP account: server `127.0.0.1`, port `1143`, security **STARTTLS**, normal
    password, any user name, the local password from step 2. Accept the certificate whose SHA-256
    fingerprint matches the one printed.
-4. Sending stays in the web app; there is no SMTP on the bridge.
+4. Sending: off by default. With `MAIL_BRIDGE_WRITE=on` and `MAIL_BRIDGE_SMTP=on` on the bridge, and
+   `MAIL_BRIDGE_SUBMIT=on` on the server, the bridge also serves SMTP submission on `127.0.0.1:1025`
+   (`MAIL_BRIDGE_SMTP_PORT`): security **STARTTLS**, then AUTH PLAIN or LOGIN with the same local password.
+   The message is filed in Sent and sent the way the app sends (`POST /api/bridge/submit`). From must be one
+   of the mailbox's own addresses; Bcc is refused (send Bcc mail from the web app). A retry of the same
+   message, or the client's APPENDed Sent copy, is recognised and not sent twice. Mail sent this way is
+   plain mail; the web app can still seal mail.
 
 `npm run build:bridge` writes `dist/bridge/cumulus-bridge.mjs`, one 50 KB file with no dependencies that runs on
 plain Node 20+ (`node cumulus-bridge.mjs`), and its SHA-256. That is the file to hand out or wrap.
@@ -186,5 +192,6 @@ Not yet: signed packages (phase 4).
 - **B3** Plan gating: which plans get the bridge (`docs/plans.md` has no bridge row yet).
 - **B4** Russia: same bridge build pointed at `ru.mail.cumuluscloud.app`, distributed without blocked
   stores/CDNs.
-- **B5** Later: flags (STORE) and SMTP submission (MOVE and APPEND for sent copies are built behind `MAIL_BRIDGE_WRITE`, phase 2) through the bridge, which need the outbound
-  path (#40) live first.
+- **B5** Built behind switches: flags (STORE `\Seen`, `\Flagged`), MOVE and APPEND (`MAIL_BRIDGE_WRITE`), and
+  SMTP submission (`MAIL_BRIDGE_SUBMIT` on the server, `MAIL_BRIDGE_SMTP` on the bridge). Turning submission
+  on in production needs the outbound path (#40) live first.

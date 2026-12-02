@@ -2,6 +2,20 @@
 
 Branch `feat/suite-12h`. Newest first. Times Europe/Moscow.
 
+## 2 December 2026, sixth pass (Claude Code)
+
+- **IMAP bridge SMTP submission**, behind switches: `MAIL_BRIDGE_SUBMIT=on` on the server and
+  `MAIL_BRIDGE_SMTP=on` (with `MAIL_BRIDGE_WRITE=on`) on the bridge open SMTP on `127.0.0.1:1025`: STARTTLS
+  first, then AUTH PLAIN or LOGIN with the bridge password (wrong passwords count in the shared LOGIN guard).
+  `POST /api/bridge/submit` files the message in Sent and sends it the way the app does. From must be one of
+  the mailbox's own addresses; Bcc, and an envelope that leaves out a Cc, are refused. A retry, or the
+  client's APPENDed Sent copy, is the same message and is not sent twice. Size capped at MAIL SIZE and while
+  reading DATA; a revoked app password ends the session. Authz sweep probes the new route (401).
+  `docs/imap-bridge.md` updated. Production use waits on the outbound path (#40).
+- HRVST collector re-checked byte-identical to HRVST's `src/collector/hrvst-usage.js`; AdMob still TEST ids only.
+
+Checks: typecheck clean, lint clean, `npm test` 0 failures (308 script tests, 789 unit tests).
+
 ## 2 December 2026, fifth pass (Claude Code)
 
 - **HRVST usage collection** through the official collector, copied byte-for-byte from HRVST
