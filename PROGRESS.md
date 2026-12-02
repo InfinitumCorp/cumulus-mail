@@ -2,6 +2,12 @@
 
 Branch `feat/suite-12h`. Newest first. Times Europe/Moscow.
 
+## 3 December 2026, Android versionCode (Claude Code)
+
+- **Android `versionCode` 5, `versionName` 1.0.5** (was 1 / 1.0). The test phone has `app.cumuluscloud.mail` at versionCode 4, so 1 was refused as a downgrade.
+- Gate on DESKTOP-TUMOL3M: `cap sync android`, `assembleDebug`, `testDebugUnitTest` and `lint` all pass (BUILD SUCCESSFUL).
+- Device install (`14840705AJ005129`): refused with `INSTALL_FAILED_UPDATE_INCOMPATIBLE` (signatures do not match). The installed v4 is signed with a different key than the debug keystore. Not a downgrade any more; it needs either the original signing key or an uninstall (which wipes the app's data), so I left the phone's app alone. The installed v4 is running, no `FATAL EXCEPTION` in logcat.
+
 ## 2 December 2026, ninth pass (Claude Code)
 
 - **Verification pass, no product change needed.** The HRVST collector is still byte-identical to HRVST's
