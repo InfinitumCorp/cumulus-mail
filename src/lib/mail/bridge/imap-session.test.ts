@@ -214,7 +214,16 @@ test("STARTTLS: LOGIN waits for TLS, and plaintext sent after STARTTLS is never 
   feed("d CAPABILITY\r\ne LOGIN me bridge-pass\r\nf STARTTLS\r\n");
   await new Promise((resolve) => setTimeout(resolve, 20));
   const secure = written.join("").slice(plain.length);
-  assert.match(secure, /\* CAPABILITY IMAP4rev1 LITERAL\+ SPECIAL-USE UNSELECT IDLE\r\n/);
+  assert.match(secure, /\* CAPABILITY IMAP4rev1 LITERAL\+ SPECIAL-USE UNSELECT IDLE ID NAMESPACE\r\n/);
   assert.match(secure, /e OK/);
   assert.match(secure, /f BAD STARTTLS not available/);
+});
+
+test("ID works before login and NAMESPACE after, as Apple Mail and Outlook expect", async () => {
+  const { api } = fakeApi(rows());
+  const session = new ImapSession(api, "bridge-pass");
+  assert.deepEqual(await session.handle('a ID ("name" "Mail")'), ['* ID ("name" "Cumulus Mail bridge")', "a OK ID completed"]);
+  assert.match((await session.handle("b NAMESPACE"))[0]!, /^b NO/);
+  await session.handle("c LOGIN me bridge-pass");
+  assert.deepEqual(await session.handle("d NAMESPACE"), ['* NAMESPACE (("" "/")) NIL NIL', "d OK NAMESPACE completed"]);
 });

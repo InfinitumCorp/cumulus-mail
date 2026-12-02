@@ -10,7 +10,7 @@ import { ImapParseError, imapString, parseCommand, parseSequenceSet, utf8Of, typ
 import { runSearch } from "./imap-search-run.ts";
 import { decodeMailboxName, encodeMailboxName, parseSearch } from "./imap-util.ts";
 
-export const CAPABILITIES = "IMAP4rev1 LITERAL+ SPECIAL-USE UNSELECT IDLE";
+export const CAPABILITIES = "IMAP4rev1 LITERAL+ SPECIAL-USE UNSELECT IDLE ID NAMESPACE";
 const WRITES = new Set(["STORE", "COPY", "MOVE", "APPEND", "EXPUNGE", "CREATE", "DELETE", "RENAME", "SUBSCRIBE", "UNSUBSCRIBE"]);
 
 /** Constant-time comparison of the offered password, whatever its length. */
@@ -80,10 +80,12 @@ export class ImapSession {
       this.closed = true;
       return ["* BYE Cumulus Mail bridge logging out", `${tag} OK LOGOUT completed`];
     }
+    if (command === "ID") return ['* ID ("name" "Cumulus Mail bridge")', `${tag} OK ID completed`];
     if (command === "LOGIN") return this.login(tag, args);
     if (command === "AUTHENTICATE") return [`${tag} NO [CANNOT] use LOGIN`];
     if (!this.authed) return [`${tag} NO [AUTHENTICATIONFAILED] login first`];
     if (WRITES.has(command)) return [`${tag} NO [CANNOT] read-only bridge`];
+    if (command === "NAMESPACE") return ['* NAMESPACE (("" "/")) NIL NIL', `${tag} OK NAMESPACE completed`];
     if (command === "LIST" || command === "LSUB") return this.list(tag, command, args);
     if (command === "STATUS") return this.status(tag, args);
     if (command === "SELECT" || command === "EXAMINE") return this.select(tag, command, args);
