@@ -2,12 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Copy, FileText, Folder, Mic, MicOff, Plus, Star, Table2, Trash2, Upload, Video, VideoOff, X } from "lucide-react";
 import { driveCreateFolder, driveDelete, driveDownload, driveEmptyTrash, driveList, driveUpdate, driveUpload } from "@/lib/mail/api";
 import { base64ToBytes, bytesToBase64 } from "@/lib/mail/bytes";
-import { canAddDoc, docExcerpt, MAX_DOCS, newDoc, sortDocs, wordCount, withDocBody, withDocTitle, type SuiteDoc } from "@/lib/suite/docs";
+import { canAddDoc, docExcerpt, MAX_DOC_BODY, MAX_DOCS, newDoc, sortDocs, wordCount, withDocBody, withDocTitle, type SuiteDoc } from "@/lib/suite/docs";
 import {
   canAddSheet,
   columnLabel,
   evaluateSheet,
   gridExtent,
+  MAX_CELL_TEXT,
   MAX_SHEETS,
   moveCell,
   newSheet,
@@ -101,6 +102,8 @@ export function DocsPanel({
             aria-label="Document title"
             onBlur={(event) => {
               const title = event.target.value.trim();
+              // An emptied title is not saved; the field shows the stored one again.
+              if (!title) event.target.value = doc.title;
               if (!title || title === doc.title) return;
               // A body edit still waiting goes in with the title, so neither save overwrites the other.
               const edit = pending.current?.id === doc.id ? pending.current : null;
@@ -120,6 +123,7 @@ export function DocsPanel({
           <textarea
             className="mt-4 min-h-[50vh] w-full flex-1 resize-y border border-line bg-transparent p-4 text-sm leading-relaxed outline-none"
             value={bodyDraft ?? doc.body}
+            maxLength={MAX_DOC_BODY}
             aria-label="Document body"
             placeholder="Write here. The document is sealed with this mailbox."
             onChange={(event) => editBody(event.target.value)}
@@ -244,6 +248,7 @@ function SheetGrid({ sheet, onCells }: { sheet: SuiteSheet; onCells: (cells: Rec
                         autoFocus
                         className="h-9 w-full min-w-24 bg-transparent px-2 font-mono text-xs outline-none"
                         value={draft}
+                        maxLength={MAX_CELL_TEXT}
                         aria-label={`Cell ${key}`}
                         onChange={(event) => setDraft(event.target.value)}
                         onBlur={() => {
@@ -311,6 +316,7 @@ export function SheetsPanel({
             aria-label="Sheet title"
             onBlur={(event) => {
               const title = event.target.value.trim();
+              if (!title) event.target.value = open.title;
               if (title && title !== open.title) onChange(withSheetTitle(sheets, open.id, title));
             }}
           />
@@ -575,7 +581,10 @@ export function DrivePanel() {
                     className="flex gap-2"
                     onSubmit={(event) => {
                       event.preventDefault();
-                      void run("Could not rename.", () => driveUpdate({ data: { fileId: file.id, name: renameValue } }));
+                      // An empty name would be stored as "file"; leave the name as it was instead.
+                      if (renameValue.trim() && renameValue.trim() !== file.name) {
+                        void run("Could not rename.", () => driveUpdate({ data: { fileId: file.id, name: renameValue } }));
+                      }
                       setRenaming(null);
                     }}
                   >
