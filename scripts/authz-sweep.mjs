@@ -81,6 +81,16 @@ export const ROUTES = {
     { method: "POST", path: "/api/bridge/move", ok: (s) => s === 401 },
     { method: "POST", path: "/api/bridge/move", headers: { authorization: "Bearer forged" }, ok: (s) => s === 401 },
   ],
+  "bridge/flags": [
+    { method: "POST", path: "/api/bridge/flags", ok: (s) => s === 401 },
+    { method: "POST", path: "/api/bridge/flags", headers: { authorization: "Bearer forged" }, ok: (s) => s === 401 },
+  ],
+  "hrvst/token": [
+    // Signed out (or HRVST not configured): nothing at all, never a token.
+    { method: "GET", path: "/api/hrvst/token", ok: (s, body) => s === 204 && body === "" },
+    { method: "GET", path: "/api/hrvst/token", headers: { authorization: "Bearer forged" }, ok: (s, body) => s === 204 && body === "" },
+    { method: "GET", path: "/api/hrvst/token", headers: { cookie: "better-auth.session_token=forged" }, ok: (s, body) => s === 204 && body === "" },
+  ],
   "mailbox/delta": [
     // A closing tab's small save: no session, no change; and never from another site.
     { method: "POST", path: "/api/mailbox/delta", body: '{"base":{},"upsert":[],"remove":[]}', headers: { "content-type": "application/json" }, ok: (s) => s === 401 },
@@ -165,7 +175,7 @@ export function apiRouteFiles(dir = join(root, "src", "routes", "api")) {
     for (const name of readdirSync(path)) {
       const full = join(path, name);
       if (statSync(full).isDirectory()) walk(full);
-      else if (name.endsWith(".ts") && !name.includes(".test.")) files.push(relative(dir, full).replace(/\.ts$/, ""));
+      else if (name.endsWith(".ts") && !name.includes(".test.")) files.push(relative(dir, full).replaceAll("\\", "/").replace(/\.ts$/, "")); // "/" on Windows too
     }
   };
   walk(dir);
