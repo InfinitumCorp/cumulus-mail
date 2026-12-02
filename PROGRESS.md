@@ -2,6 +2,16 @@
 
 Branch `feat/suite-12h`. Newest first. Times Europe/Moscow.
 
+## 2 December 2026, ninth pass (Claude Code)
+
+- **Verification pass, no product change needed.** The HRVST collector is still byte-identical to HRVST's
+  `src/collector/hrvst-usage.js` (unchanged upstream since `d0bcc3d`; later HRVST commits touch other files).
+  AdMob unchanged: Google's TEST ids only, marked TEST; no production ids exist in this repo.
+- `npm run build` and `npm run bundle:check` pass. `npm run csp:check` needs Playwright's Chromium
+  (`npx playwright install`), which is not installed on this machine; not a code failure.
+
+Checks: typecheck clean, lint clean, `npm test` 0 failures (794 pass, 3 skipped).
+
 ## 2 December 2026, eighth pass (Claude Code)
 
 - **HRVST collector re-synced** again, to HRVST `d0bcc3d` (byte-identical; SHA-256 pin updated). New upstream:
