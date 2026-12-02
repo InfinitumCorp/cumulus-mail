@@ -6,14 +6,14 @@ import vm from "node:vm";
 import { buildCsp } from "../csp.ts";
 import { HRVST_APP_ID, appOpenEvent, hrvstUsageTarget, parseUsageUrl, usagePlatform, viewEvent } from "./config.ts";
 import type { HrvstUsage } from "./hrvst-usage";
-import { createUsageClient } from "./usage-client.ts";
+import { HRVST_QUEUE_KEY, createUsageClient } from "./usage-client.ts";
 
 const COLLECTOR = new URL("./hrvst-usage.js", import.meta.url);
 /**
- * SHA-256 of Infinitum HRVST src/collector/hrvst-usage.js at 704df99, with LF line endings as git stores it
+ * SHA-256 of Infinitum HRVST src/collector/hrvst-usage.js at d0bcc3d, with LF line endings as git stores it
  * (a Windows checkout may have CRLF). Update only by copying that file again.
  */
-const COLLECTOR_SHA256 = "0edf627587d60ecc9854db1579ddea5ad74412b1e6e9c1583bc0a2ba8f43af4c";
+const COLLECTOR_SHA256 = "4faa68816382af737bad3b0c9e98519385d317d7b7820dad1a8650088209f797";
 
 test("the collector is the unmodified official HRVST copy", () => {
   const digest = createHash("sha256").update(readFileSync(COLLECTOR, "utf8").replace(/\r\n/g, "\n")).digest("hex");
@@ -64,11 +64,23 @@ test("app.open carries the platform only: android or ios inside the Capacitor sh
 });
 
 /** The real collector in a minimal browser-like context, sending through a recording fetch. */
-function loadCollector() {
+function loadCollector(opts: { localStorage?: Map<string, string>; offline?: boolean } = {}) {
   const sent: Array<{ url: string; auth: string | null; body: unknown; credentials?: string }> = [];
   const listeners = new Map<string, Array<() => void>>();
   const timers: Array<() => void> = [];
-  const window: { HRVSTUsage?: unknown; addEventListener(type: string, fn: () => void): void; dispatchEvent(event: { type: string }): boolean } = {
+  const store = opts.localStorage;
+  const localStorage = store && {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+    removeItem: (k: string) => void store.delete(k),
+  };
+  const window: {
+    HRVSTUsage?: unknown;
+    localStorage?: typeof localStorage;
+    addEventListener(type: string, fn: () => void): void;
+    dispatchEvent(event: { type: string }): boolean;
+  } = {
+    localStorage,
     addEventListener: (type, fn) => void listeners.set(type, [...(listeners.get(type) ?? []), fn]),
     dispatchEvent: (event) => {
       for (const fn of listeners.get(event.type) ?? []) fn();
@@ -80,6 +92,7 @@ function loadCollector() {
     document: { addEventListener: () => {}, visibilityState: "visible" },
     fetch: async (url: string, init: { headers: Record<string, string>; body: string; credentials?: string }) => {
       sent.push({ url, auth: init.headers.authorization ?? null, body: JSON.parse(init.body), credentials: init.credentials });
+      if (opts.offline) throw new TypeError("Failed to fetch");
       return { ok: true, status: 200, json: async () => ({}) };
     },
     setTimeout: (fn: () => void) => {
@@ -200,4 +213,70 @@ test("a refreshed token replaces the old one and wakes the collector", async () 
   for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
   assert.equal(client.currentToken(), "t2");
   assert.equal(woken, 1);
+});
+
+test("the queue key Cumulus clears at sign-out is the one the real collector keeps unsent events under", async () => {
+  const store = new Map<string, string>();
+  const browser = loadCollector({ localStorage: store, offline: true });
+  let token: string | null = "t1";
+  const usage = (browser.window.HRVSTUsage as NonNullable<Window["HRVSTUsage"]>).init({
+    app: "cumulus-mail",
+    endpoint: "https://hrvst.test/v1/usage",
+    token: () => token,
+    owner: () => (token ? "cid-1" : null),
+    auto: false,
+  });
+  usage.track("mail.send");
+  await browser.flush();
+  assert.deepEqual([...store.keys()], [HRVST_QUEUE_KEY], "an unsent event waits on the device under this key");
+  assert.match(store.get(HRVST_QUEUE_KEY) ?? "", /mail\.send/);
+  token = null;
+  browser.window.dispatchEvent({ type: "cumulus-id" });
+  assert.equal(store.has(HRVST_QUEUE_KEY), false, "signed out: the collector drops what waits");
+});
+
+test("signing out (token refresh answers 204) tells the collector, and clear() forgets everything waiting", async () => {
+  const { fetcher } = tokenFetcher([
+    { status: 200, body: { app: "cumulus-mail", endpoint: "https://hrvst.test/v1/usage", token: "t1", expiresAt: null } },
+    { status: 204 },
+  ]);
+  const timers: Array<[() => void, number]> = [];
+  const changes: Array<string | null> = [];
+  let cleared = 0;
+  let forgotten = 0;
+  const client = createUsageClient({
+    fetcher,
+    loadCollector: async () => ({ init: () => ({ track: () => {}, clear: () => cleared++ }) as unknown as HrvstUsage }),
+    now: () => 0,
+    setTimer: (fn, ms) => timers.push([fn, ms]),
+    onTokenChange: () => changes.push(client.currentToken()),
+    forgetStored: () => forgotten++,
+  });
+  await client.start();
+  timers[0][0]();
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(changes, [null], "the collector hears about the sign-out");
+
+  client.clear();
+  assert.equal(cleared, 1);
+  assert.equal(forgotten, 1);
+  assert.equal(client.currentToken(), null);
+});
+
+test("clear() before the collector ever started still empties the waiting list and the device store", () => {
+  let forgotten = 0;
+  const client = createUsageClient({
+    fetcher: (async () => ({ status: 204 })) as unknown as typeof fetch,
+    loadCollector: async () => {
+      throw new Error("not loaded");
+    },
+    now: () => 0,
+    setTimer: () => {},
+    onTokenChange: () => {},
+    forgetStored: () => forgotten++,
+  });
+  client.track("mail.send");
+  client.clear();
+  assert.equal(client.pendingCount(), 0);
+  assert.equal(forgotten, 1);
 });

@@ -8,9 +8,9 @@
  * answers 204 and the collector is never started. Events recorded before it starts wait here (at most 50).
  */
 import type { HrvstUsage, HrvstUsageProps } from "./hrvst-usage";
-import { appOpenEvent, usagePlatform, validEventName, type UsagePlatform } from "./config.ts";
+import { HRVST_APP_ID, appOpenEvent, usagePlatform, validEventName, type UsagePlatform } from "./config.ts";
 
-type TokenAnswer = { app: string; endpoint: string; token: string; expiresAt: string | null };
+type TokenAnswer = { app: string; endpoint: string; token: string; expiresAt: string | null; owner?: string | null };
 
 const MAX_PENDING = 50;
 /** Ask for a fresh token this long before the stored one expires. */
@@ -26,10 +26,14 @@ export type UsageClientDeps = {
   onTokenChange: () => void;
   /** web, or android / ios inside the Capacitor shells. */
   platform?: () => UsagePlatform;
+  /** Removes events the collector kept on this device from an earlier page (it restores them at init). */
+  forgetStored?: () => void;
 };
 
 export function createUsageClient(deps: UsageClientDeps) {
   let token: string | null = null;
+  /** Cumulus ID of the signed-in person: the collector keeps unsent events on the device only under it. */
+  let owner: string | null = null;
   let usage: HrvstUsage | null = null;
   let starting: Promise<void> | null = null;
   const pending: Array<[string, HrvstUsageProps | undefined]> = [];
@@ -54,7 +58,10 @@ export function createUsageClient(deps: UsageClientDeps) {
       const next = answer?.token ?? null;
       const changed = next !== token;
       token = next;
-      if (changed && token) deps.onTokenChange();
+      owner = answer ? (typeof answer.owner === "string" && answer.owner ? answer.owner : owner) : null;
+      // A new token makes the collector create its record; no token (signed out) makes it drop what waits
+      // on this device, so nothing goes out later under the next person's sign-in.
+      if (changed) deps.onTokenChange();
       schedule(answer?.expiresAt ?? null);
     } catch {
       deps.setTimer(() => void refresh(), RETRY_MS);
@@ -76,8 +83,9 @@ export function createUsageClient(deps: UsageClientDeps) {
           return;
         }
         token = answer.token;
+        owner = typeof answer.owner === "string" && answer.owner ? answer.owner : null;
         const collector = await deps.loadCollector();
-        usage = collector.init({ app: answer.app, endpoint: answer.endpoint, token: () => token });
+        usage = collector.init({ app: answer.app, endpoint: answer.endpoint, token: () => token, owner: () => owner });
         schedule(answer.expiresAt);
         const open = appOpenEvent(deps.platform?.() ?? "web");
         usage.track(open.name, open.props);
@@ -97,7 +105,16 @@ export function createUsageClient(deps: UsageClientDeps) {
     if (pending.length > MAX_PENDING) pending.splice(0, pending.length - MAX_PENDING);
   }
 
-  return { start, track, currentToken: () => token, pendingCount: () => pending.length };
+  /** Sign-out: forget the token and everything waiting, here and in the collector's on-device store. */
+  function clear() {
+    token = null;
+    owner = null;
+    pending.length = 0;
+    usage?.clear();
+    deps.forgetStored?.();
+  }
+
+  return { start, track, clear, currentToken: () => token, pendingCount: () => pending.length };
 }
 
 let client: ReturnType<typeof createUsageClient> | null = null;
@@ -116,9 +133,31 @@ function browserClient() {
       // The collector listens for this to create its collection record with the new token.
       onTokenChange: () => window.dispatchEvent(new CustomEvent("cumulus-id")),
       platform: () => usagePlatform((window as unknown as { Capacitor?: unknown }).Capacitor),
+      forgetStored: () => {
+        try {
+          window.localStorage.removeItem(HRVST_QUEUE_KEY);
+        } catch {
+          // storage blocked: the collector kept nothing there either
+        }
+      },
     });
   }
   return client;
+}
+
+/**
+ * Where the official collector keeps unsent events between launches (`hrvst-usage:q:<app>` in
+ * hrvst-usage.js). hrvst-usage.test.ts checks this against the real collector.
+ */
+export const HRVST_QUEUE_KEY = `hrvst-usage:q:${HRVST_APP_ID}`;
+
+/**
+ * Sign-out (src/lib/auth/client.ts): nothing this person did waits on the device to be sent later under
+ * someone else's sign-in. Safe to call when HRVST is off or never started.
+ */
+export function clearHrvstUsage(): void {
+  if (typeof window === "undefined") return;
+  browserClient().clear();
 }
 
 /** Called once per page load (src/lib/hrvst/hrvst-init.tsx). */

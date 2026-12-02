@@ -106,6 +106,8 @@ export async function signIn(
   // browsers when the opener is a cross-origin live-preview iframe.
   const popup = inLivePreview() ? openSignInPopup(providerId) : null;
 
+  // Usage still waiting from a previous person must not go out under the new sign-in.
+  void import("../hrvst/usage-client").then(({ clearHrvstUsage }) => clearHrvstUsage()).catch(() => undefined);
   // Clear any prior session so switching providers actually switches identity.
   // Bounded because the popup is already open — a request that never settles
   // would leave it hanging — but bounded PER ENVIRONMENT: only the server can
@@ -221,6 +223,8 @@ function waitForPopupToken(popup: Window): Promise<string | null> {
 export async function signOut(redirectTo = "/"): Promise<void> {
   // Nothing of the mailbox stays on this device after sign-out (offline-store.ts).
   await import("../mail/offline-store").then(({ clearOfflineBlob }) => clearOfflineBlob()).catch(() => undefined);
+  // Nor usage events waiting to be sent to HRVST under this person's sign-in (usage-client.ts).
+  await import("../hrvst/usage-client").then(({ clearHrvstUsage }) => clearHrvstUsage()).catch(() => undefined);
   await runSignOut({
     livePreview: inLivePreview(),
     hasBearer: Boolean(getBearerToken()),

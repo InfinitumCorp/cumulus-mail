@@ -15,9 +15,14 @@ import { authForRequest, isAuthConfigured } from "./server";
  */
 const CID_PROVIDERS = new Set(SIGN_IN_PROVIDERS.map((p) => p.providerId));
 
-export type StoredCidToken = { accessToken: string | null; accessTokenExpiresAt: Date | null };
+export type StoredCidToken = {
+  accessToken: string | null;
+  accessTokenExpiresAt: Date | null;
+  /** The person's Cumulus ID (the issuer's subject, stored as the account row's accountId). */
+  cid?: string | null;
+};
 
-const NONE: StoredCidToken = { accessToken: null, accessTokenExpiresAt: null };
+const NONE: StoredCidToken = { accessToken: null, accessTokenExpiresAt: null, cid: null };
 
 function requestHeaders(bearerToken?: string): Headers | null {
   const request = getRequest();
@@ -35,7 +40,7 @@ export async function storedCidToken(bearerToken?: string): Promise<StoredCidTok
   if (!request || !headers) return NONE;
   // The instance for this host's region: a refresh goes to the issuer the person signed in through.
   const auth = authForRequest(request);
-  let accounts: Array<{ id: string; providerId: string; updatedAt?: Date | string }>;
+  let accounts: Array<{ id: string; providerId: string; accountId?: string; updatedAt?: Date | string }>;
   try {
     accounts = (await auth.api.listUserAccounts({ headers })) as typeof accounts;
   } catch {
@@ -49,7 +54,7 @@ export async function storedCidToken(bearerToken?: string): Promise<StoredCidTok
       const tokens = await auth.api.getAccessToken({ body: { accountId: account.id }, headers });
       if (tokens?.accessToken) {
         const expires = tokens.accessTokenExpiresAt ? new Date(tokens.accessTokenExpiresAt) : null;
-        return { accessToken: tokens.accessToken, accessTokenExpiresAt: expires };
+        return { accessToken: tokens.accessToken, accessTokenExpiresAt: expires, cid: account.accountId || null };
       }
     } catch {
       // Try the next linked Cumulus://ID account row.

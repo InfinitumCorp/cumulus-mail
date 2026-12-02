@@ -2,6 +2,18 @@
 
 Branch `feat/suite-12h`. Newest first. Times Europe/Moscow.
 
+## 2 December 2026, eighth pass (Claude Code)
+
+- **HRVST collector re-synced** again, to HRVST `d0bcc3d` (byte-identical; SHA-256 pin updated). New upstream:
+  the device queue of unsent events is bound to the signed-in person's Cumulus ID (`owner`), and sign-out or
+  `clear()` empties it.
+- `/api/hrvst/token` now also returns `owner` (the person's Cumulus ID from the linked account row). The usage
+  client passes `owner` to `init`, drops the token and the on-device queue (`hrvst-usage:q:hrvst`) on sign-out
+  and before a new sign-in, so nothing waiting goes out under the next person. No UI change.
+- AdMob unchanged: Google's TEST ids only, marked TEST.
+
+Checks: typecheck clean, lint clean on touched dirs, `npm test` 0 failures (308 script, 797 unit).
+
 ## 2 December 2026, seventh pass (Claude Code)
 
 - **HRVST collector re-synced** with HRVST `src/collector/hrvst-usage.js` at `704df99` (it had moved on since

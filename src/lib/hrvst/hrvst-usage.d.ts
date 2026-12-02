@@ -25,6 +25,11 @@ export type HrvstUsage = {
 
 declare global {
   interface Window {
-    HRVSTUsage?: { init(options: { app: string; endpoint: string; token: () => string | null; auto?: false | { errors?: boolean; vitals?: boolean } }): HrvstUsage };
+    HRVSTUsage?: { init(options: { app: string; endpoint: string; token: () => string | null; auto?: false | { errors?: boolean; vitals?: boolean };
+      /** Signed-in person's Cumulus ID: unsent events are kept on the device only under it, and sent only for it. */
+      owner?: () => string | null;
+      /** Where unsent events wait across closes (default localStorage); null keeps them in memory only. */
+      storage?: Pick<Storage, "getItem" | "setItem" | "removeItem"> | null;
+    }): HrvstUsage };
   }
 }
