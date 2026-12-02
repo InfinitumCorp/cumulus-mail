@@ -707,6 +707,37 @@ export async function easySwitchForSession(
   return { configured: true, url: authorizeUrl(provider, mailAppHost(), importState(provider, tenantId, secret)) };
 }
 
+/**
+ * Where the provider sends the person back (`/api/import/<provider>/callback`): checks the signed state,
+ * that the browser coming back is signed in to the same mailbox that started the import (so a link
+ * carrying someone else's state cannot pour this person's Gmail into another mailbox), trades the code,
+ * reads the provider's newest messages and adds the ones not already here. Answers with the address to
+ * send the browser to: the app, with `?import=<count>` or `?import=failed`.
+ */
+export async function finishEasySwitch(
+  provider: string,
+  query: { code?: string | null; state?: string | null; error?: string | null },
+  fetcher: typeof fetch = fetch,
+): Promise<string> {
+  const failed = "/?import=failed";
+  const { addImportedMail } = await import("./easy-switch-store.ts");
+  const { checkCallback, exchangeCode, listProviderMessages } = await import("./easy-switch.ts");
+  const check = checkCallback(provider, query);
+  if (!check.ok) return `/?import=${check.result}`;
+  try {
+    // The same checks as every other call: the session must be this tenant's, and its second factor passed.
+    const { tenantId, profile } = await sessionMailbox(check.tenantId);
+    if (tenantId !== check.tenantId) return failed;
+    takeAction(tenantId, "import");
+    const token = await exchangeCode(check.provider, check.code, mailAppHost(), process.env, fetcher);
+    const imported = await listProviderMessages(check.provider, token, fetcher);
+    const added = await addImportedMail(await database(), storageFor, tenantId, profile, imported);
+    return `/?import=${added}`;
+  } catch {
+    return failed;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Cumulus Drive (src/lib/suite/drive-store.ts): files this mailbox stores in
 // the shared blob storage. Every call runs through the mailbox session, so a

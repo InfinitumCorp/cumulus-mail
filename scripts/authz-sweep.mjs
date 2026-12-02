@@ -108,6 +108,12 @@ export const ROUTES = {
     },
   ],
   "calendar/$token": [{ method: "GET", path: "/api/calendar/forged-token.ics", ok: (s) => s === 404 }],
+  "import/$provider.callback": [
+    // Gmail / Outlook import return: a forged state, or none, imports nothing and sends the browser back
+    // to the app with ?import=failed. Never a provider call, never a read of any mailbox.
+    { method: "GET", path: "/api/import/google/callback?code=x&state=forged", ok: (s) => s === 303 },
+    { method: "GET", path: "/api/import/microsoft/callback?code=x", ok: (s) => s === 303 },
+  ],
   "cid-events": [
     // Cumulus://ID server-to-server events: HMAC-signed (x-cid-signature). 404 when no secret is set, 401 otherwise.
     { method: "POST", path: "/api/cid-events", body: "{}", headers: { "content-type": "application/json" }, ok: refused },

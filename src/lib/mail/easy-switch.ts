@@ -8,13 +8,12 @@ const GOOGLE_TOKEN = "https://oauth2.googleapis.com/token";
 const GOOGLE_LIST = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
 const MS_AUTH = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize";
 const MS_TOKEN = "https://login.microsoftonline.com/common/oauth2/v2.0/token";
-const MS_LIST = "https://graph.microsoft.com/v1.0/me/messages";
+const MS_LIST = "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages";
 
 /**
  * Off unless MAIL_PROVIDER_IMPORT=on as well as the provider's client: the provider sends the person
- * back to /api/import/<provider>/callback, and that route does not exist yet (nothing calls
- * readImportState, exchangeCode or listProviderMessages). Until it does, starting an import would only
- * end on a 404 after the person granted access to their mail.
+ * back to /api/import/<provider>/callback (src/routes/api/import/$provider.callback.ts), whose
+ * redirect URI must be registered with that client first, or the provider refuses the sign-in.
  */
 export function importConfigured(provider: ImportProvider, env: Record<string, string | undefined> = process.env): boolean {
   if (env.MAIL_PROVIDER_IMPORT?.trim().toLowerCase() !== "on") return false;
@@ -120,27 +119,106 @@ function messageFrom(id: string, from: string, to: string, subject: string, body
   };
 }
 
-export function messagesFromGmail(pages: Array<{ id?: string; payload?: { headers?: Array<{ name: string; value: string }>; body?: { data?: string } } }>): MailMessage[] {
+type GmailPart = { mimeType?: string; body?: { data?: string }; parts?: GmailPart[] };
+
+/** The first text/plain part, else the first text/html part with its tags taken out, else the top body. */
+function gmailBody(payload: GmailPart | undefined): string {
+  if (!payload) return "";
+  const find = (part: GmailPart, type: string): string | null => {
+    if (part.mimeType?.toLowerCase() === type && part.body?.data) return part.body.data;
+    for (const child of part.parts ?? []) {
+      const found = find(child, type);
+      if (found) return found;
+    }
+    return null;
+  };
+  const decode = (data: string) => Buffer.from(data, "base64url").toString("utf8");
+  const plain = find(payload, "text/plain");
+  if (plain) return decode(plain);
+  const html = find(payload, "text/html");
+  if (html) return textFromHtml(decode(html));
+  return payload.body?.data ? decode(payload.body.data) : "";
+}
+
+/** Plain text out of an HTML body: no tags, scripts or styles, common entities decoded. */
+export function textFromHtml(html: string): string {
+  return html
+    .replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, "")
+    .replace(/<br\s*\/?>|<\/(p|div|li|tr|h[1-6])>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+export function messagesFromGmail(pages: Array<{ id?: string; payload?: GmailPart & { headers?: Array<{ name: string; value: string }> } }>): MailMessage[] {
   return pages.flatMap((page) => {
     if (!page.id) return [];
     const headers = new Map((page.payload?.headers ?? []).map((header) => [header.name.toLowerCase(), header.value]));
-    const data = page.payload?.body?.data;
-    const body = data ? Buffer.from(data, "base64url").toString("utf8") : "";
+    const body = gmailBody(page.payload);
     return [messageFrom(page.id, headers.get("from") ?? "", headers.get("to") ?? "", headers.get("subject") ?? "", body, headers.get("date") ?? "")];
   });
 }
 
-export function messagesFromGraph(rows: Array<{ id?: string; from?: { emailAddress?: { name?: string; address?: string } }; subject?: string; bodyPreview?: string; receivedDateTime?: string }>): MailMessage[] {
+type GraphRecipient = { emailAddress?: { name?: string; address?: string } };
+
+export function messagesFromGraph(
+  rows: Array<{
+    id?: string;
+    from?: GraphRecipient;
+    toRecipients?: GraphRecipient[];
+    subject?: string;
+    bodyPreview?: string;
+    body?: { contentType?: string; content?: string };
+    receivedDateTime?: string;
+  }>,
+): MailMessage[] {
   return rows.flatMap((row) => {
     if (!row.id) return [];
     const from = row.from?.emailAddress;
-    return [messageFrom(row.id, `${from?.name ?? ""} <${from?.address ?? ""}>`, "", row.subject ?? "", row.bodyPreview ?? "", row.receivedDateTime ?? "")];
+    const to = row.toRecipients?.[0]?.emailAddress;
+    const content = row.body?.content ?? "";
+    const body = content ? (row.body?.contentType?.toLowerCase() === "html" ? textFromHtml(content) : content) : row.bodyPreview ?? "";
+    return [
+      messageFrom(
+        row.id,
+        `${from?.name ?? ""} <${from?.address ?? ""}>`,
+        to?.address ? `${to.name ?? ""} <${to.address}>` : "",
+        row.subject ?? "",
+        body,
+        row.receivedDateTime ?? "",
+      ),
+    ];
   });
+}
+
+/**
+ * The provider's messages added to the mailbox: one already here (the same provider id, so a second
+ * import of the same mail) is skipped, and no more are added than the plan's message count leaves room
+ * for. Returns what was added, newest first as the provider listed them.
+ */
+export function mergeImported(existing: MailMessage[], imported: MailMessage[], limit: number): { messages: MailMessage[]; added: number } {
+  const seen = new Set(existing.map((message) => message.id));
+  const room = Math.max(0, limit - existing.length);
+  const fresh: MailMessage[] = [];
+  for (const message of imported) {
+    if (fresh.length >= room) break;
+    if (seen.has(message.id)) continue;
+    seen.add(message.id);
+    fresh.push(message);
+  }
+  return { messages: [...fresh, ...existing], added: fresh.length };
 }
 
 export async function listProviderMessages(provider: ImportProvider, accessToken: string, fetcher: typeof fetch): Promise<MailMessage[]> {
   if (provider === "google") {
-    const list = await fetcher(`${GOOGLE_LIST}?maxResults=20`, { headers: { authorization: `Bearer ${accessToken}` } });
+    const list = await fetcher(`${GOOGLE_LIST}?maxResults=20&labelIds=INBOX`, { headers: { authorization: `Bearer ${accessToken}` } });
     if (!list.ok) throw new Error("Gmail refused the mailbox read");
     const ids = ((await list.json()) as { messages?: Array<{ id: string }> }).messages ?? [];
     const pages = [];
@@ -150,10 +228,34 @@ export async function listProviderMessages(provider: ImportProvider, accessToken
     }
     return messagesFromGmail(pages);
   }
-  const list = await fetcher(`${MS_LIST}?$top=20&$select=id,subject,bodyPreview,from,receivedDateTime`, {
-    headers: { authorization: `Bearer ${accessToken}` },
+  const list = await fetcher(`${MS_LIST}?$top=20&$select=id,subject,body,bodyPreview,from,toRecipients,receivedDateTime`, {
+    headers: { authorization: `Bearer ${accessToken}`, prefer: 'outlook.body-content-type="text"' },
   });
   if (!list.ok) throw new Error("Outlook refused the mailbox read");
   const rows = ((await list.json()) as { value?: Parameters<typeof messagesFromGraph>[0] }).value ?? [];
   return messagesFromGraph(rows);
+}
+
+export type CallbackCheck =
+  | { ok: false; result: "failed" | "cancelled" }
+  | { ok: true; provider: ImportProvider; tenantId: string; code: string };
+
+/**
+ * What the provider's redirect back may do, before any session or provider call: the import must be on
+ * for that provider, and the state signed by this server, unexpired and issued for the same provider.
+ * A person who declined at the provider (an `error`, or no code) gets "cancelled".
+ */
+export function checkCallback(
+  provider: string,
+  query: { code?: string | null; state?: string | null; error?: string | null },
+  env: Record<string, string | undefined> = process.env,
+  now = Date.now(),
+): CallbackCheck {
+  if (provider !== "google" && provider !== "microsoft") return { ok: false, result: "failed" };
+  if (!importConfigured(provider, env)) return { ok: false, result: "failed" };
+  const secret = env.MAIL_BLOB_KEY?.trim();
+  const state = secret && query.state ? readImportState(query.state, secret, now) : null;
+  if (!state || state.provider !== provider) return { ok: false, result: "failed" };
+  if (query.error || !query.code) return { ok: false, result: "cancelled" };
+  return { ok: true, provider, tenantId: state.tenantId, code: query.code };
 }

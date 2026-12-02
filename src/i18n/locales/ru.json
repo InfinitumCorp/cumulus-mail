@@ -702,5 +702,10 @@
  "Sign in again to join the meeting.": "Войдите снова, чтобы присоединиться к встрече.",
  "The meeting is full.": "Встреча заполнена.",
  "You cannot join this meeting.": "Вы не можете присоединиться к этой встрече.",
- "Up to {0} filled cells in a sheet. Clear one to make room.": "Не больше {0} заполненных ячеек на листе. Очистите одну, чтобы освободить место."
+ "Up to {0} filled cells in a sheet. Clear one to make room.": "Не больше {0} заполненных ячеек на листе. Очистите одну, чтобы освободить место.",
+ "Could not import from that account. Try again, or export your mail there as .mbox or .eml files and import those.": "Не удалось импортировать из этого аккаунта. Попробуйте ещё раз или выгрузите почту там в файлы .mbox или .eml и импортируйте их.",
+ "Import cancelled. Nothing was copied.": "Импорт отменён. Ничего не скопировано.",
+ "Imported {0} messages into the Inbox, labelled Imported.": "Импортировано писем во «Входящие»: {0}, с меткой Imported.",
+ "Imported 1 message into the Inbox, labelled Imported.": "Импортировано 1 письмо во «Входящие», с меткой Imported.",
+ "Nothing new to import. Those messages are already here.": "Нового для импорта нет. Эти письма уже здесь."
 }

@@ -131,6 +131,7 @@ export default {
   "Could not delete.": "Could not delete.",
   "Could not empty the trash.": "Could not empty the trash.",
   "Could not export.": "Could not export.",
+  "Could not import from that account. Try again, or export your mail there as .mbox or .eml files and import those.": "Could not import from that account. Try again, or export your mail there as .mbox or .eml files and import those.",
   "Could not import the key.": "Could not import the key.",
   "Could not import.": "Could not import.",
   "Could not load devices": "Could not load devices",
@@ -278,11 +279,14 @@ export default {
   "Ignore": "Ignore",
   "IMAP": "IMAP",
   "Import": "Import",
+  "Import cancelled. Nothing was copied.": "Import cancelled. Nothing was copied.",
   "Import contacts": "Import contacts",
   "Import key": "Import key",
   "Import passphrase": "Import passphrase",
   "Import the private key to read mail. A public key alone cannot unlock this mailbox.": "Import the private key to read mail. A public key alone cannot unlock this mailbox.",
+  "Imported {0} messages into the Inbox, labelled Imported.": "Imported {0} messages into the Inbox, labelled Imported.",
   "Imported {0} messages.": "Imported {0} messages.",
+  "Imported 1 message into the Inbox, labelled Imported.": "Imported 1 message into the Inbox, labelled Imported.",
   "Imported: {0}.": "Imported: {0}.",
   "Importing straight from Gmail or Outlook is not available yet. Export your mail there as .mbox or .eml files and import those.": "Importing straight from Gmail or Outlook is not available yet. Export your mail there as .mbox or .eml files and import those.",
   "Inbox": "Inbox",
@@ -380,6 +384,7 @@ export default {
   "Nothing in": "Nothing in",
   "Nothing in that file could be read.": "Nothing in that file could be read.",
   "Nothing is waiting.": "Nothing is waiting.",
+  "Nothing new to import. Those messages are already here.": "Nothing new to import. Those messages are already here.",
   "Off": "Off",
   "On": "On",
   "On their site": "On their site",
@@ -1399,6 +1404,11 @@ export default {
   "Sign in again to join the meeting.": "Войдите снова, чтобы присоединиться к встрече.",
   "The meeting is full.": "Встреча заполнена.",
   "You cannot join this meeting.": "Вы не можете присоединиться к этой встрече.",
-  "Up to {0} filled cells in a sheet. Clear one to make room.": "Не больше {0} заполненных ячеек на листе. Очистите одну, чтобы освободить место."
+  "Up to {0} filled cells in a sheet. Clear one to make room.": "Не больше {0} заполненных ячеек на листе. Очистите одну, чтобы освободить место.",
+  "Could not import from that account. Try again, or export your mail there as .mbox or .eml files and import those.": "Не удалось импортировать из этого аккаунта. Попробуйте ещё раз или выгрузите почту там в файлы .mbox или .eml и импортируйте их.",
+  "Import cancelled. Nothing was copied.": "Импорт отменён. Ничего не скопировано.",
+  "Imported {0} messages into the Inbox, labelled Imported.": "Импортировано писем во «Входящие»: {0}, с меткой Imported.",
+  "Imported 1 message into the Inbox, labelled Imported.": "Импортировано 1 письмо во «Входящие», с меткой Imported.",
+  "Nothing new to import. Those messages are already here.": "Нового для импорта нет. Эти письма уже здесь."
  }
 };

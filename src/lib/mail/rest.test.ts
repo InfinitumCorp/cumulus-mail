@@ -93,7 +93,7 @@ test("sharing an event builds an invitation the recipient can be sealed for", ()
   assert.equal(message.subject.includes(SEED_MESSAGES[0]!.subject), false);
 });
 
-test("provider import stays off until its switch is on (its callback route does not exist yet)", () => {
+test("provider import stays off until its switch is on (and its redirect URI is registered with the provider)", () => {
   const google = { GOOGLE_CLIENT_ID: "id", GOOGLE_CLIENT_SECRET: "secret" };
   assert.equal(importConfigured("google", google), false, "client ids alone do not send people to a 404");
   assert.equal(importConfigured("google", { ...google, MAIL_PROVIDER_IMPORT: "on" }), true);

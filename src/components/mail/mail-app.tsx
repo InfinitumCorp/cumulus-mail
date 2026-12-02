@@ -185,6 +185,29 @@ export function MailApp() {
     hydrate();
   }, [hydrate]);
 
+  // Back from Gmail or Outlook (/api/import/<provider>/callback): say how it went where it started, in the
+  // account dialog, and take the marker out of the address so a reload does not say it again.
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const result = url.searchParams.get("import");
+    if (result === null) return;
+    url.searchParams.delete("import");
+    window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+    const count = /^\d+$/.test(result) ? Number(result) : null;
+    setDomainNote(
+      count === null
+        ? result === "cancelled"
+          ? "Import cancelled. Nothing was copied."
+          : "Could not import from that account. Try again, or export your mail there as .mbox or .eml files and import those."
+        : count === 0
+          ? "Nothing new to import. Those messages are already here."
+          : count === 1
+            ? "Imported 1 message into the Inbox, labelled Imported."
+            : `Imported ${count} messages into the Inbox, labelled Imported.`,
+    );
+    setAccountOpen(true);
+  }, []);
+
   useEffect(() => {
     const timer = window.setInterval(() => {
       const current = useMail.getState().messages;
