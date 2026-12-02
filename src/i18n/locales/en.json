@@ -646,6 +646,7 @@
  "Unsubscribed": "Unsubscribed",
  "Unsubscribed from {0}.": "Unsubscribed from {0}.",
  "Up to {0} documents. Delete one to make room.": "Up to {0} documents. Delete one to make room.",
+ "Up to {0} filled cells in a sheet. Clear one to make room.": "Up to {0} filled cells in a sheet. Clear one to make room.",
  "Up to {0} sheets. Delete one to make room.": "Up to {0} sheets. Delete one to make room.",
  "Updates": "Updates",
  "Upgrade": "Upgrade",

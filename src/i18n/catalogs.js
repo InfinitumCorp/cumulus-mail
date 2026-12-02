@@ -648,6 +648,7 @@ export default {
   "Unsubscribed": "Unsubscribed",
   "Unsubscribed from {0}.": "Unsubscribed from {0}.",
   "Up to {0} documents. Delete one to make room.": "Up to {0} documents. Delete one to make room.",
+  "Up to {0} filled cells in a sheet. Clear one to make room.": "Up to {0} filled cells in a sheet. Clear one to make room.",
   "Up to {0} sheets. Delete one to make room.": "Up to {0} sheets. Delete one to make room.",
   "Updates": "Updates",
   "Upgrade": "Upgrade",
@@ -1397,6 +1398,7 @@ export default {
   "Write here. The document is sealed with this mailbox.": "Пишите здесь. Документ зашифрован этим почтовым ящиком.",
   "Sign in again to join the meeting.": "Войдите снова, чтобы присоединиться к встрече.",
   "The meeting is full.": "Встреча заполнена.",
-  "You cannot join this meeting.": "Вы не можете присоединиться к этой встрече."
+  "You cannot join this meeting.": "Вы не можете присоединиться к этой встрече.",
+  "Up to {0} filled cells in a sheet. Clear one to make room.": "Не больше {0} заполненных ячеек на листе. Очистите одну, чтобы освободить место."
  }
 };

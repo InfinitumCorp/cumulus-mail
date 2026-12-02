@@ -9,6 +9,7 @@ import {
   evaluateSheet,
   gridExtent,
   MAX_CELL_TEXT,
+  MAX_CELLS,
   MAX_SHEETS,
   moveCell,
   newSheet,
@@ -211,9 +212,31 @@ function SheetGrid({ sheet, onCells }: { sheet: SuiteSheet; onCells: (cells: Rec
   // The grid grows to every used cell and to the one being edited, so Enter on row 30 reaches row 31.
   const { cols, rows } = gridExtent([...Object.keys(sheet.cells), ...(editing ? [editing] : [])], GRID_COLS, GRID_ROWS);
 
-  const commit = (key: string, next: string | null = null) => {
+  const cellInput = useRef<HTMLInputElement | null>(null);
+  const commit = (key: string, next: string | null = null, fromBlur = false) => {
     // Skip the save when nothing changed: a blur after Enter or Tab would otherwise write twice.
-    if (draft !== (sheet.cells[key] ?? "")) onCells(withCell(sheet, key, draft).cells);
+    if (draft !== (sheet.cells[key] ?? "")) {
+      const updated = withCell(sheet, key, draft);
+      if (updated === sheet) {
+        // Past MAX_CELLS the cell is refused. On Enter or Tab the typing stays on screen with the browser's
+        // own note saying why (in the interface language); leaving the cell gives it up, as Escape does.
+        const input = cellInput.current;
+        if (fromBlur || !input) {
+          setEditing(null);
+          return;
+        }
+        const message = `Up to ${MAX_CELLS} filled cells in a sheet. Clear one to make room.`;
+        void import("@/i18n/start.js")
+          .then(({ i18n }) => i18n.lookup(message) ?? message)
+          .catch(() => message)
+          .then((text) => {
+            input.setCustomValidity(text);
+            input.reportValidity();
+          });
+        return;
+      }
+      onCells(updated.cells);
+    }
     if (next && next !== key) {
       setEditing(next);
       setDraft(sheet.cells[next] ?? "");
@@ -246,13 +269,17 @@ function SheetGrid({ sheet, onCells }: { sheet: SuiteSheet; onCells: (cells: Rec
                     {isEditing ? (
                       <input
                         autoFocus
+                        ref={cellInput}
                         className="h-9 w-full min-w-24 bg-transparent px-2 font-mono text-xs outline-none"
                         value={draft}
                         maxLength={MAX_CELL_TEXT}
                         aria-label={`Cell ${key}`}
-                        onChange={(event) => setDraft(event.target.value)}
+                        onChange={(event) => {
+                          event.target.setCustomValidity("");
+                          setDraft(event.target.value);
+                        }}
                         onBlur={() => {
-                          if (editing === key) commit(key);
+                          if (editing === key) commit(key, null, true);
                         }}
                         onKeyDown={(event) => {
                           // Like the big spreadsheets: Enter moves down, Tab right, Shift goes back.
