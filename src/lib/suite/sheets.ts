@@ -727,7 +727,8 @@ function wildcard(pattern: string): RegExp {
 }
 
 function escapeRegex(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&");
+  // Only regex syntax characters: the `u` flag refuses an escaped `-` or `/`.
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function compareWith(op: string, compared: number): boolean {
