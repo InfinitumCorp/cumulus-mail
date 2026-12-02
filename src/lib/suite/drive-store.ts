@@ -176,6 +176,13 @@ export async function updateDriveFile(db: MailQuery, tenantId: string, fileId: s
   if (isFolder && newPath.startsWith(`${oldPath}/`)) {
     throw new Error("A folder cannot move into itself");
   }
+  // Restoring counts against the same cap an upload does: the trash is not a way past MAX_DRIVE_FILES.
+  if (current.trashed && !next.trashed) {
+    const all = await listDriveFiles(db, tenantId);
+    const live = all.filter((file) => !file.trashed).length;
+    const coming = 1 + (isFolder ? all.filter((file) => file.id !== fileId && file.trashed && !(file.at < current.at) && inFolder(file.folder, oldPath)).length : 0);
+    if (live + coming > MAX_DRIVE_FILES) throw new Error(`Drive holds up to ${MAX_DRIVE_FILES} files.`);
+  }
   await db.query(
     `update cumulus_mail.drive_files
      set name_enc = $3, folder_enc = $4, starred = $5, trashed = $6, updated_at = now()

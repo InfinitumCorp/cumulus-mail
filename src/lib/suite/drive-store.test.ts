@@ -264,3 +264,24 @@ test("deleting a folder for good deletes its contents and their bytes", async (t
   assert.deepEqual(left.map((file) => file.id), [outside.id]);
   assert.equal(await storage.get(key!), null);
 });
+
+test("restoring from the trash counts against the file cap, like an upload", async (t) => {
+  const { db, storageFor, close } = await setup();
+  t.after(close);
+  const { sealText } = await import("../mail/field-crypto.ts");
+  const storage = storageFor(TENANT);
+  const kept = await putDriveFile(db, storage, TENANT, { name: "kept.txt", dataBase64: enc("k") });
+  await updateDriveFile(db, TENANT, kept.id, { trashed: true });
+  for (let index = 0; index < MAX_DRIVE_FILES; index += 1) {
+    await db.query(
+      `insert into cumulus_mail.drive_files (tenant_id, id, name_enc, folder_enc, size, content_type, sha256, object_key)
+       values ($1,$2,$3,$4,0,'text/plain','x','missing')`,
+      [TENANT, `drv-${index.toString(16).padStart(24, "0")}`, sealText(TENANT, `f${index}`), sealText(TENANT, "")],
+    );
+  }
+  await assert.rejects(() => updateDriveFile(db, TENANT, kept.id, { trashed: false }), /up to 500 files/);
+  assert.equal((await listDriveFiles(db, TENANT)).find((file) => file.id === kept.id)?.trashed, true, "still in the trash");
+  await db.query(`delete from cumulus_mail.drive_files where tenant_id = $1 and id = $2`, [TENANT, `drv-${"0".repeat(24)}`]);
+  const restored = await updateDriveFile(db, TENANT, kept.id, { trashed: false });
+  assert.equal(restored.trashed, false);
+});
