@@ -704,8 +704,30 @@ export function matchesCriterion(value: CellValue, criterion: CellValue): boolea
   }
   const left = display(value).toLowerCase();
   const right = display(target).toLowerCase();
-  if (op === "=" || op === "<>") return (left === right) === (op === "=");
+  if (op === "=" || op === "<>") {
+    const same = typeof target === "string" && typeof value === "string" && /[*?~]/.test(right) ? wildcard(right).test(left) : left === right;
+    return same === (op === "=");
+  }
   return compareWith(op, left < right ? -1 : left > right ? 1 : 0);
+}
+
+/** A COUNTIF pattern: `*` any run, `?` one character, `~*` / `~?` / `~~` the character itself. */
+function wildcard(pattern: string): RegExp {
+  let source = "";
+  for (let i = 0; i < pattern.length; i += 1) {
+    const char = pattern[i]!;
+    if (char === "~" && i + 1 < pattern.length && "*?~".includes(pattern[i + 1]!)) {
+      source += escapeRegex(pattern[i + 1]!);
+      i += 1;
+    } else if (char === "*") source += "[\\s\\S]*";
+    else if (char === "?") source += "[\\s\\S]";
+    else source += escapeRegex(char);
+  }
+  return new RegExp(`^${source}$`, "u");
+}
+
+function escapeRegex(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&");
 }
 
 function compareWith(op: string, compared: number): boolean {

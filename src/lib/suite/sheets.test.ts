@@ -245,3 +245,15 @@ test("a new cell past MAX_CELLS is refused, an existing one can still change", (
   assert.equal(canAddSheet(Array.from({ length: MAX_SHEETS }, () => newSheet("s"))), false);
   assert.equal(canAddSheet([]), true);
 });
+
+test("COUNTIF and SUMIF patterns take * and ? wildcards, and ~ for the character itself", () => {
+  const cells = { B1: "apple", B2: "Apple pie", B3: "banana", B4: "a*b", B5: "a.c", C1: "1", C2: "2", C3: "3", C4: "4", C5: "5" };
+  assert.equal(value('=COUNTIF(B1:B5,"a*")', cells), "4");
+  assert.equal(value('=COUNTIF(B1:B5,"?pple")', cells), "1");
+  assert.equal(value('=COUNTIF(B1:B5,"a~*b")', cells), "1");
+  assert.equal(value('=COUNTIF(B1:B5,"a?c")', cells), "1");
+  assert.equal(value('=COUNTIF(B1:B5,"<>*an*")', cells), "4");
+  assert.equal(value('=SUMIF(B1:B5,"*pie",C1:C5)', cells), "2");
+  assert.equal(value('=COUNTIF(B1:B5,"(")', cells), "0");
+  assert.equal(value('=COUNTIF(B1:B5,"x-y/z*")', cells), "0");
+});
