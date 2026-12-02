@@ -64,8 +64,9 @@ HRVST must list this copy's origin in its `HRVST_USAGE_ORIGINS`.
 
 - `/api/hrvst/token` gives the tab the endpoint and the person's own Cumulus ID token (same origin only,
   `no-store`); HRVST checks the token at Cumulus ID. The CSP's `connect-src` gains the HRVST origin only.
-- Events: `view` with `section` (mail, calendar, contacts, tasks, drive, docs, sheets, meet), `mail.send` and
-  `mail.schedule`. No content, subjects, addresses, file names or search text. Export and erase are HRVST's
+- Events: HRVST catalog `screen.view` with `route` (`/mail`, `/calendar`, `/contacts`, `/tasks`, `/drive`,
+  `/docs`, `/sheets`, `/meet`), `app.open` with `platform` (`web`, `android`, `ios`), `mail.send` and
+  `mail.schedule`. The collector also reports errors (message as an 8-hex hash only) and web vitals. No content, subjects, addresses, file names or search text. Export and erase are HRVST's
   (`GET /v1/me/export`, `POST /v1/me/erase`). The privacy notice must say this collection exists.
 
 ## Labyrinth
