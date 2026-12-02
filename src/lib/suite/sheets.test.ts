@@ -321,3 +321,54 @@ test("SUMIFS, COUNTIFS and AVERAGEIFS need every criterion to match", () => {
   assert.equal(value('=SUMIFS(C1:C3, A1:A2, "red")', cells), "#VALUE!");
   assert.equal(value('=COUNTIFS(A1:A3)', cells), "#VALUE!");
 });
+
+test("maths and statistics: SIGN, TRUNC, CEILING, FLOOR, logs, LARGE/SMALL, STDEV/VAR", () => {
+  const cells = { A1: "2", A2: "4", A3: "4", A4: "4", A5: "5", A6: "5", A7: "7", A8: "9", B1: "TRUE" };
+  assert.equal(value("=SIGN(-3)"), "-1");
+  assert.equal(value("=TRUNC(-8.97)"), "-8");
+  assert.equal(value("=TRUNC(3.14159, 2)"), "3.14");
+  assert.equal(value("=CEILING(2.5, 1)"), "3");
+  assert.equal(value("=CEILING(0.3, 0.1)"), "0.3");
+  assert.equal(value("=FLOOR(-2.5, -2)"), "-2");
+  assert.equal(value("=FLOOR(7, 2)"), "6");
+  assert.equal(value("=CEILING(5, -1)"), "#NUM!");
+  assert.equal(value("=LN(EXP(2))"), "2");
+  assert.equal(value("=LOG(8, 2)"), "3");
+  assert.equal(value("=LOG10(1000)"), "3");
+  assert.equal(value("=LOG(0)"), "#NUM!");
+  assert.equal(value("=ROUND(PI(), 4)"), "3.1416");
+  assert.equal(value("=LARGE(A1:A8, 2)", cells), "7");
+  assert.equal(value("=SMALL(A1:A8, 1)", cells), "2");
+  assert.equal(value("=SMALL(A1:A8, 9)", cells), "#NUM!");
+  assert.equal(value("=STDEVP(A1:A8)", cells), "2");
+  assert.equal(value("=VARP(A1:A8)", cells), "4");
+  assert.equal(value("=ROUND(STDEV(A1:A8), 6)", cells), "2.13809");
+  assert.equal(value("=VAR(A1)", cells), "#DIV/0!");
+  assert.equal(value("=STDEV(B1:B1)", cells), "#DIV/0!");
+});
+
+test("text and information: FIND, SEARCH, SUBSTITUTE, REPLACE, REPT, PROPER, TEXTJOIN, IS*, CHOOSE, XOR", () => {
+  const cells = { A1: "Привет мир", A2: "", A3: "12", A4: "=1/0", B1: "a", B2: "", B3: "c" };
+  assert.equal(value('=FIND("мир", A1)', cells), "8");
+  assert.equal(value('=FIND("М", A1)', cells), "#VALUE!");
+  assert.equal(value('=SEARCH("М?Р", A1)', cells), "8");
+  assert.equal(value('=SEARCH("o", "foo boo", 4)'), "6");
+  assert.equal(value('=SUBSTITUTE("a-b-c", "-", "+")'), "a+b+c");
+  assert.equal(value('=SUBSTITUTE("a-b-c", "-", "+", 2)'), "a-b+c");
+  assert.equal(value('=REPLACE("abcdef", 2, 3, "X")'), "aXef");
+  assert.equal(value('=REPT("ab", 3)'), "ababab");
+  assert.equal(value('=REPT("ab", 500)'), "#VALUE!");
+  assert.equal(value('=PROPER("hello WORLD-wide ёлка")'), "Hello World-Wide Ёлка");
+  assert.equal(value('=EXACT("a", "A")'), "FALSE");
+  assert.equal(value('=TEXTJOIN(", ", TRUE, B1:B3)', cells), "a, c");
+  assert.equal(value('=TEXTJOIN("-", FALSE, B1:B3, "d")', cells), "a--c-d");
+  assert.equal(value("=ISBLANK(A2)", cells), "TRUE");
+  assert.equal(value("=ISNUMBER(A3)", cells), "TRUE");
+  assert.equal(value("=ISTEXT(A1)", cells), "TRUE");
+  assert.equal(value("=ISERROR(A4)", cells), "TRUE");
+  assert.equal(value('=ISNA(VLOOKUP("x", B1:B3, 1, FALSE))', cells), "TRUE");
+  assert.equal(value('=CHOOSE(2, "one", "two", "three")'), "two");
+  assert.equal(value('=CHOOSE(4, "one", "two", "three")'), "#VALUE!");
+  assert.equal(value("=XOR(TRUE, TRUE, TRUE)"), "TRUE");
+  assert.equal(value("=NOSUCH(1)"), "#NAME?");
+});

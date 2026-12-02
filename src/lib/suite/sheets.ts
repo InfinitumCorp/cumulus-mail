@@ -742,6 +742,246 @@ function callMoreFunctions(name: string, args: Arg[], evaluateArg: ArgValues, co
       return count ? finish(sum / count) : err("#DIV/0!");
     }
     default:
+      return callExtraFunctions(name, args, evaluateArg, collect, scalar, number);
+  }
+}
+
+/** Maths, statistics, text and information functions beyond the core set. Unknown names are #NAME?. */
+function callExtraFunctions(
+  name: string,
+  args: Arg[],
+  evaluateArg: ArgValues,
+  collect: (numeric?: boolean) => CellValue[] | CellError,
+  scalar: (index: number) => CellValue,
+  number: (index: number) => number | CellError,
+): CellValue {
+  const arity = (min: number, max: number) => args.length >= min && args.length <= max;
+  const numbers = (): number[] | CellError => {
+    const values = collect(true);
+    return isError(values) ? values : numbersOf(values);
+  };
+  switch (name) {
+    case "PI":
+      return args.length ? err("#VALUE!") : Math.PI;
+    case "SIGN":
+    case "EXP":
+    case "LN":
+    case "LOG10": {
+      if (!arity(1, 1)) return err("#VALUE!");
+      const a = number(0);
+      if (isError(a)) return a;
+      if (name === "SIGN") return Math.sign(a);
+      if (name === "EXP") return finish(Math.exp(a));
+      if (a <= 0) return err("#NUM!");
+      return finish(name === "LN" ? Math.log(a) : Math.log10(a));
+    }
+    case "LOG": {
+      if (!arity(1, 2)) return err("#VALUE!");
+      const a = number(0);
+      const base = args[1] ? number(1) : 10;
+      if (isError(a)) return a;
+      if (isError(base)) return base;
+      if (a <= 0 || base <= 0 || base === 1) return err(base === 1 ? "#DIV/0!" : "#NUM!");
+      return finish(Math.log(a) / Math.log(base));
+    }
+    case "TRUNC": {
+      if (!arity(1, 2)) return err("#VALUE!");
+      const a = number(0);
+      const places = args[1] ? number(1) : 0;
+      if (isError(a)) return a;
+      if (isError(places)) return places;
+      const factor = 10 ** Math.min(Math.max(Math.trunc(places), -15), 15);
+      return finish(Math.trunc(Number((a * factor).toPrecision(15))) / factor);
+    }
+    case "CEILING":
+    case "FLOOR": {
+      if (!arity(1, 2)) return err("#VALUE!");
+      const a = number(0);
+      if (isError(a)) return a;
+      const step = args[1] ? number(1) : Math.sign(a) || 1;
+      if (isError(step)) return step;
+      if (step === 0) return 0;
+      if (a > 0 && step < 0) return err("#NUM!");
+      // Multiples of `step`, away from zero (CEILING) or toward it (FLOOR); the epsilon absorbs 0.1+0.2.
+      const ratio = Number((a / step).toPrecision(15));
+      return finish((name === "CEILING" ? Math.ceil(ratio) : Math.floor(ratio)) * step);
+    }
+    case "LARGE":
+    case "SMALL": {
+      if (!arity(2, 2)) return err("#VALUE!");
+      const values = evaluateArg(args[0]!);
+      if (isError(values)) return values;
+      const list = numbersOf(values.filter((value) => typeof value !== "boolean"));
+      if (isError(list)) return list;
+      const k = number(1);
+      if (isError(k)) return k;
+      const index = Math.ceil(k) - 1;
+      if (index < 0 || index >= list.length) return err("#NUM!");
+      const sorted = [...list].sort((x, y) => (name === "LARGE" ? y - x : x - y));
+      return sorted[index]!;
+    }
+    case "STDEV":
+    case "VAR":
+    case "STDEVP":
+    case "VARP": {
+      const list = numbers();
+      if (isError(list)) return list;
+      const sample = name === "STDEV" || name === "VAR";
+      if (list.length < (sample ? 2 : 1)) return err("#DIV/0!");
+      const mean = list.reduce((total, value) => total + value, 0) / list.length;
+      const squares = list.reduce((total, value) => total + (value - mean) ** 2, 0);
+      const variance = squares / (list.length - (sample ? 1 : 0));
+      return finish(name.startsWith("VAR") ? variance : Math.sqrt(variance));
+    }
+    default:
+      return callTextFunctions(name, args, evaluateArg, collect, scalar, number);
+  }
+}
+
+function callTextFunctions(
+  name: string,
+  args: Arg[],
+  evaluateArg: ArgValues,
+  collect: (numeric?: boolean) => CellValue[] | CellError,
+  scalar: (index: number) => CellValue,
+  number: (index: number) => number | CellError,
+): CellValue {
+  const arity = (min: number, max: number) => args.length >= min && args.length <= max;
+  const text = (index: number): string | CellError => {
+    const value = scalar(index);
+    return isError(value) ? value : display(value);
+  };
+  const cap = (value: string) => value.slice(0, MAX_CELL_TEXT);
+  switch (name) {
+    case "ISBLANK":
+    case "ISNUMBER":
+    case "ISTEXT":
+    case "ISLOGICAL":
+    case "ISERROR":
+    case "ISNA": {
+      if (!arity(1, 1)) return err("#VALUE!");
+      const value = scalar(0);
+      if (name === "ISERROR") return isError(value);
+      if (name === "ISNA") return isError(value) && value.error === "#N/A";
+      if (name === "ISBLANK") return value === "";
+      if (name === "ISNUMBER") return typeof value === "number";
+      if (name === "ISLOGICAL") return typeof value === "boolean";
+      return typeof value === "string" && value !== "";
+    }
+    case "EXACT": {
+      if (!arity(2, 2)) return err("#VALUE!");
+      const a = text(0);
+      const b = text(1);
+      if (isError(a)) return a;
+      if (isError(b)) return b;
+      return a === b;
+    }
+    case "PROPER": {
+      if (!arity(1, 1)) return err("#VALUE!");
+      const value = text(0);
+      if (isError(value)) return value;
+      return value.toLowerCase().replace(/(^|[^\p{L}])(\p{L})/gu, (_, before: string, letter: string) => before + letter.toUpperCase());
+    }
+    case "REPT": {
+      if (!arity(2, 2)) return err("#VALUE!");
+      const value = text(0);
+      const times = number(1);
+      if (isError(value)) return value;
+      if (isError(times)) return times;
+      if (times < 0) return err("#VALUE!");
+      if (value.length * Math.trunc(times) > MAX_CELL_TEXT) return err("#VALUE!");
+      return value.repeat(Math.trunc(times));
+    }
+    case "FIND":
+    case "SEARCH": {
+      // FIND is case-sensitive with no wildcards; SEARCH ignores case and takes * and ?. 1-based, #VALUE! if absent.
+      if (!arity(2, 3)) return err("#VALUE!");
+      const needle = text(0);
+      const haystack = text(1);
+      const start = args[2] ? number(2) : 1;
+      if (isError(needle)) return needle;
+      if (isError(haystack)) return haystack;
+      if (isError(start)) return start;
+      const chars = [...haystack];
+      const from = Math.trunc(start) - 1;
+      if (from < 0 || from > chars.length) return err("#VALUE!");
+      const rest = chars.slice(from).join("");
+      let at = -1;
+      if (name === "FIND") at = rest.indexOf(needle);
+      else {
+        const pattern = wildcard(needle).source.replace(/^\^|\$$/g, "");
+        at = rest.search(new RegExp(pattern, "iu"));
+      }
+      if (at < 0) return err("#VALUE!");
+      return from + [...rest.slice(0, at)].length + 1;
+    }
+    case "SUBSTITUTE": {
+      if (!arity(3, 4)) return err("#VALUE!");
+      const value = text(0);
+      const from = text(1);
+      const to = text(2);
+      if (isError(value)) return value;
+      if (isError(from)) return from;
+      if (isError(to)) return to;
+      if (!from) return value;
+      if (!args[3]) return cap(value.split(from).join(to));
+      const nth = number(3);
+      if (isError(nth)) return nth;
+      if (nth < 1) return err("#VALUE!");
+      const parts = value.split(from);
+      const index = Math.trunc(nth);
+      if (index >= parts.length) return value;
+      return cap(parts.slice(0, index).join(from) + to + parts.slice(index).join(from));
+    }
+    case "REPLACE": {
+      if (!arity(4, 4)) return err("#VALUE!");
+      const value = text(0);
+      const start = number(1);
+      const length = number(2);
+      const insert = text(3);
+      if (isError(value)) return value;
+      if (isError(start)) return start;
+      if (isError(length)) return length;
+      if (isError(insert)) return insert;
+      if (start < 1 || length < 0) return err("#VALUE!");
+      const chars = [...value];
+      chars.splice(Math.trunc(start) - 1, Math.trunc(length), insert);
+      return cap(chars.join(""));
+    }
+    case "TEXTJOIN": {
+      // TEXTJOIN(delimiter, ignore_empty, value1, …)
+      if (args.length < 3) return err("#VALUE!");
+      const delimiter = text(0);
+      const ignore = scalar(1);
+      if (isError(delimiter)) return delimiter;
+      if (isError(ignore)) return ignore;
+      const values: CellValue[] = [];
+      for (const arg of args.slice(2)) {
+        const part = evaluateArg(arg);
+        if (isError(part)) return part;
+        values.push(...part);
+      }
+      const bad = values.find(isError);
+      if (bad) return bad;
+      const parts = values.map(display).filter((part) => !(truthy(ignore) && part === ""));
+      return cap(parts.join(delimiter));
+    }
+    case "CHOOSE": {
+      if (args.length < 2) return err("#VALUE!");
+      const index = number(0);
+      if (isError(index)) return index;
+      const pick = Math.trunc(index);
+      if (pick < 1 || pick >= args.length) return err("#VALUE!");
+      return scalar(pick);
+    }
+    case "XOR": {
+      const values = collect();
+      if (isError(values)) return values;
+      const counted = values.filter((value) => !(typeof value === "string" && value.trim() === ""));
+      if (!counted.length) return err("#VALUE!");
+      return counted.filter(truthy).length % 2 === 1;
+    }
+    default:
       return err("#NAME?");
   }
 }
