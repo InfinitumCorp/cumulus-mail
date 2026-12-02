@@ -1,6 +1,8 @@
 /**
- * One IMAP connection of the local bridge: a read-only IMAP4rev1 subset over the server's bridge API.
- * Takes complete commands (literals inlined) and answers response lines. Nothing here writes mail.
+ * One IMAP connection of the local bridge: an IMAP4rev1 subset over the server's bridge API. Takes complete
+ * commands (literals inlined) and answers response lines. Read-only unless the bridge was started with
+ * writes on; then MOVE / UID MOVE (RFC 6851) and APPEND to Sent work, with UIDPLUS response codes.
+ * Flags still change only in the web app (STORE is refused).
  */
 import { BridgeApiError, type BridgeApi } from "./client.ts";
 import type { BridgeFolderInfo } from "./folders.ts";
@@ -11,6 +13,8 @@ import { runSearch } from "./imap-search-run.ts";
 import { decodeMailboxName, encodeMailboxName, parseSearch } from "./imap-util.ts";
 
 export const CAPABILITIES = "IMAP4rev1 LITERAL+ SPECIAL-USE UNSELECT IDLE ID NAMESPACE";
+/** With writes on: the most an APPEND literal may carry (the server's default cap). */
+export const WRITE_COMMAND_OCTETS = 26 * 1024 * 1024;
 const WRITES = new Set(["STORE", "COPY", "MOVE", "APPEND", "EXPUNGE", "CREATE", "DELETE", "RENAME", "SUBSCRIBE", "UNSUBSCRIBE"]);
 
 /** Constant-time comparison of the offered password, whatever its length. */
@@ -63,9 +67,18 @@ export class ImapSession {
   wantsTls = false;
 
   private readonly guard: LoginGuard;
+  /** MOVE and APPEND are passed to the server (which still checks the token's write scope). */
+  private readonly writes: boolean;
+  /** The selected mailbox was opened with EXAMINE (or writes are off). */
+  private readOnly = true;
 
-  constructor(api: BridgeApi, password: string, options: { tls?: boolean; cache?: MessageCache; guard?: LoginGuard } = {}) {
+  constructor(
+    api: BridgeApi,
+    password: string,
+    options: { tls?: boolean; cache?: MessageCache; guard?: LoginGuard; writes?: boolean } = {},
+  ) {
     this.guard = options.guard ?? new LoginGuard();
+    this.writes = (options.writes ?? false) && !!api.move && !!api.append;
     this.api = api;
     this.password = password;
     this.cache = options.cache ?? new MessageCache();
@@ -73,7 +86,13 @@ export class ImapSession {
   }
 
   capabilities(): string {
-    return this.tlsAvailable && !this.secure ? `${CAPABILITIES} STARTTLS LOGINDISABLED` : CAPABILITIES;
+    const base = this.writes ? `${CAPABILITIES} MOVE UIDPLUS` : CAPABILITIES;
+    return this.tlsAvailable && !this.secure ? `${base} STARTTLS LOGINDISABLED` : base;
+  }
+
+  /** The largest command (with literals) a connection should accept. */
+  get maxCommandOctets(): number {
+    return this.writes ? WRITE_COMMAND_OCTETS : 1024 * 1024;
   }
 
   greeting(): string {
@@ -116,6 +135,8 @@ export class ImapSession {
     if (command === "LOGIN") return this.login(tag, args);
     if (command === "AUTHENTICATE") return [`${tag} NO [CANNOT] use LOGIN`];
     if (!this.authed) return [`${tag} NO [AUTHENTICATIONFAILED] login first`];
+    if (this.writes && command === "APPEND") return this.append(tag, args);
+    if (this.writes && command === "MOVE") return this.move(tag, args, false);
     if (WRITES.has(command)) return [`${tag} NO [CANNOT] read-only bridge`];
     if (command === "NAMESPACE") return ['* NAMESPACE (("" "/")) NIL NIL', `${tag} OK NAMESPACE completed`];
     if (command === "LIST" || command === "LSUB") return this.list(tag, command, args);
@@ -130,6 +151,7 @@ export class ImapSession {
     if (command === "UID") {
       const sub = typeof args[0] === "string" ? args[0].toUpperCase() : "";
       if (sub === "FETCH" || sub === "SEARCH") return this.selected(tag, sub, args.slice(1), true);
+      if (this.writes && sub === "MOVE") return this.move(tag, args.slice(1), true);
       if (WRITES.has(sub) || sub === "EXPUNGE") return [`${tag} NO [CANNOT] read-only bridge`];
       return [`${tag} BAD unsupported UID command`];
     }
@@ -219,6 +241,7 @@ export class ImapSession {
     if (!folder) return [`${tag} NO [NONEXISTENT] no such mailbox`];
     const view = await this.current(folder);
     this.view = view;
+    this.readOnly = !this.writes || command === "EXAMINE";
     const firstUnseen = view.uids.findIndex((uid) => !(view.flags.get(uid) ?? []).includes("\\Seen"));
     return [
       "* FLAGS (\\Seen \\Flagged \\Draft \\Answered \\Deleted)",
@@ -228,7 +251,7 @@ export class ImapSession {
       ...(firstUnseen >= 0 ? [`* OK [UNSEEN ${firstUnseen + 1}] first unseen`] : []),
       `* OK [UIDVALIDITY ${view.uidvalidity}] UIDs valid`,
       `* OK [UIDNEXT ${view.uidNext}] predicted next UID`,
-      `${tag} OK [READ-ONLY] ${command} completed`,
+      `${tag} OK [${this.readOnly ? "READ-ONLY" : "READ-WRITE"}] ${command} completed`,
     ];
   }
 
@@ -294,4 +317,93 @@ export class ImapSession {
     }
     return [...out, `${tag} OK ${name} completed`];
   }
+
+  /** A write the server refused, as a tagged NO; null when the error should end the session instead. */
+  private refused(tag: string, error: unknown): string[] | null {
+    if (!(error instanceof BridgeApiError) || error.status === 401 || error.status === 429) return null;
+    if (error.status === 404) return [`${tag} NO [CANNOT] writes are off on the server`];
+    const why: Record<string, string> = {
+      forbidden: "[NOPERM] this app password cannot write; make one with write access in the web app",
+      not_allowed: "[CANNOT] not allowed through the bridge",
+      bad_folder: "[TRYCREATE] no such mailbox",
+      too_large: "[TOOBIG] message too large",
+      mailbox_full: "[OVERQUOTA] the mailbox is full",
+      not_own_address: "[CANNOT] the From address is not one of this mailbox's",
+      bad_message: "[PARSE] the message could not be read",
+    };
+    if (error.status >= 500 && !why[error.code]) return null;
+    return [`${tag} NO ${why[error.code] ?? `[CANNOT] refused (${error.status})`}`];
+  }
+
+  /** MOVE / UID MOVE: COPYUID, then an EXPUNGE for each message that left (RFC 6851, RFC 4315). */
+  private async move(tag: string, args: ImapToken[], byUid: boolean): Promise<string[]> {
+    const name = `${byUid ? "UID " : ""}MOVE`;
+    const view = this.view;
+    if (!view) return [`${tag} BAD no mailbox selected`];
+    if (typeof args[0] !== "string") throw new ImapParseError("missing sequence set");
+    const target = await this.find(args[1]);
+    if (!target) return [`${tag} NO [TRYCREATE] no such mailbox`];
+    if (this.readOnly) return [`${tag} NO [READ-ONLY] mailbox opened with EXAMINE`];
+    const inSet = parseSequenceSet(args[0], byUid ? (view.uids.at(-1) ?? 0) : view.uids.length);
+    const uids = view.uids.filter((uid, index) => inSet(byUid ? uid : index + 1));
+    if (target.id === view.info.id || uids.length === 0) return [`${tag} OK ${name} completed`];
+    const moved: Array<[number, number]> = [];
+    let validity = 0;
+    try {
+      for (let start = 0; start < uids.length; start += 500) {
+        const answer = await this.api.move!(view.info.id, target.id, uids.slice(start, start + 500));
+        validity = answer.uidvalidity;
+        moved.push(...answer.moved);
+      }
+    } catch (error) {
+      // Messages moved by earlier batches stay moved; the next NOOP reports them as expunged.
+      const no = this.refused(tag, error);
+      if (no) return no;
+      throw error;
+    }
+    const out: string[] = [];
+    if (moved.length) out.push(`* OK [COPYUID ${validity} ${uidSet(moved.map((m) => m[0]))} ${uidSet(moved.map((m) => m[1]))}] moved`);
+    // Highest sequence number first, so each EXPUNGE still names the message it meant.
+    const gone = moved.map(([uid]) => view.uids.indexOf(uid)).filter((index) => index >= 0).sort((a, b) => b - a);
+    for (const index of gone) {
+      const uid = view.uids[index]!;
+      out.push(`* ${index + 1} EXPUNGE`);
+      view.uids.splice(index, 1);
+      view.flags.delete(uid);
+      view.dates.delete(uid);
+    }
+    return [...out, `${tag} OK ${name} completed`];
+  }
+
+  /** APPEND mailbox [(flags)] [date-time] literal. The server keeps only sent copies (Sent). */
+  private async append(tag: string, args: ImapToken[]): Promise<string[]> {
+    const message = args.at(-1);
+    if (args.length < 2 || typeof message !== "string") throw new ImapParseError("APPEND needs a mailbox and a message");
+    const folder = await this.find(args[0]);
+    if (!folder) return [`${tag} NO [TRYCREATE] no such mailbox`];
+    const flags = (Array.isArray(args[1]) ? args[1] : []).map((flag) => (typeof flag === "string" ? flag.toLowerCase() : ""));
+    try {
+      const answer = await this.api.append!(folder.id, Buffer.from(message, "latin1"), {
+        seen: flags.includes("\\seen"),
+        flagged: flags.includes("\\flagged"),
+      });
+      return [`${tag} OK [APPENDUID ${answer.uidvalidity} ${answer.uid}] APPEND completed`];
+    } catch (error) {
+      const no = this.refused(tag, error);
+      if (no) return no;
+      throw error;
+    }
+  }
+}
+
+/** UIDs as an IMAP set, runs folded into ranges, in the order given (COPYUID pairs them by position). */
+export function uidSet(uids: number[]): string {
+  const parts: string[] = [];
+  for (let i = 0; i < uids.length; ) {
+    let j = i;
+    while (j + 1 < uids.length && uids[j + 1] === uids[j]! + 1) j += 1;
+    parts.push(j > i ? `${uids[i]}:${uids[j]}` : `${uids[i]}`);
+    i = j + 1;
+  }
+  return parts.join(",");
 }

@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { BridgeApiError, checkServerUrl, httpBridgeApi, type BridgeApi, type SyncPage } from "./client.ts";
 import { CommandFramer, serveConnection } from "./imap-connection.ts";
-import { ImapSession, LoginGuard } from "./imap-session.ts";
+import { ImapSession, LoginGuard, uidSet } from "./imap-session.ts";
+import { binaryOf } from "./imap-parse.ts";
 import { loadFolder, MessageCache } from "./imap-folder.ts";
 
 type Row = { uid: number; flags: string[]; date: string; raw: string; expunged?: boolean; modseq: number };
@@ -298,4 +299,111 @@ test("failed logins count across connections; the right password waits out the w
   const next = new ImapSession(api, "bridge-pass", { guard });
   assert.match((await next.handle("b LOGIN me bridge-pass"))[0]!, /too many failed logins/);
   assert.equal(guard.blocked(Date.now() + 61_000), false);
+});
+
+function writable(data = rows()) {
+  const fake = fakeApi(data);
+  const moves: string[] = [];
+  const appends: Array<{ folder: string; raw: string; flags: { seen: boolean; flagged: boolean } }> = [];
+  fake.api.move = async (from, to, uids) => {
+    moves.push(`${from}>${to} ${uids.join(",")}`);
+    if (to === "inbox") throw new BridgeApiError("refused", 403, "not_allowed");
+    return { uidvalidity: 9, moved: uids.map((uid, i) => [uid, 40 + i] as [number, number]) };
+  };
+  fake.api.append = async (folder, raw, flags) => {
+    if (folder !== "sent") throw new BridgeApiError("refused", 403, "not_allowed");
+    appends.push({ folder, raw: Buffer.from(raw).toString("utf8"), flags });
+    return { uidvalidity: 9, uid: 12 };
+  };
+  return { ...fake, moves, appends };
+}
+
+test("with writes on: MOVE answers COPYUID and expunges what left; EXAMINE stays read-only", async () => {
+  const { api, moves } = writable();
+  const session = new ImapSession(api, "bridge-pass", { writes: true });
+  assert.match((await session.handle("a CAPABILITY"))[0]!, / MOVE UIDPLUS$/);
+  await session.handle("b LOGIN me bridge-pass");
+  assert.match((await session.handle("c EXAMINE INBOX")).at(-1)!, /OK \[READ-ONLY\]/);
+  assert.match((await session.handle("d UID MOVE 1 Sent"))[0]!, /^d NO \[READ-ONLY\]/);
+  assert.match((await session.handle("e SELECT INBOX")).at(-1)!, /OK \[READ-WRITE\]/);
+  assert.deepEqual(await session.handle("f MOVE 1:2 &BCEERwQ1BEIEMA-"), [
+    "* OK [COPYUID 9 1:2 40:41] moved",
+    "* 2 EXPUNGE",
+    "* 1 EXPUNGE",
+    "f OK MOVE completed",
+  ]);
+  assert.deepEqual(moves, ["inbox>f_1 1,2"]);
+  assert.equal((await session.handle("g STATUS INBOX (MESSAGES)"))[0], '* STATUS "INBOX" (MESSAGES 0)');
+  assert.match((await session.handle("h UID MOVE 1 Nowhere"))[0]!, /^h NO \[TRYCREATE\]/);
+  // STORE still changes nothing.
+  assert.match((await session.handle("i STORE 1 +FLAGS (\\Seen)"))[0]!, /NO \[CANNOT\] read-only bridge/);
+});
+
+test("with writes on: a refused MOVE is a NO and the session stays open", async () => {
+  const { api } = writable();
+  const session = new ImapSession(api, "bridge-pass", { writes: true });
+  await session.handle("a LOGIN me bridge-pass");
+  await session.handle("b SELECT Sent");
+  // Sent has no messages in the fake, so select INBOX and move into INBOX from it is a no-op; use Sent > INBOX.
+  await session.handle("c SELECT INBOX");
+  assert.deepEqual(await session.handle("d UID MOVE 2 INBOX"), ["d OK UID MOVE completed"]);
+  const { api: api2 } = writable();
+  api2.move = async () => {
+    throw new BridgeApiError("refused", 403, "forbidden");
+  };
+  const other = new ImapSession(api2, "bridge-pass", { writes: true });
+  await other.handle("a LOGIN me bridge-pass");
+  await other.handle("b SELECT INBOX");
+  assert.match((await other.handle("c UID MOVE 2 Sent"))[0]!, /^c NO \[NOPERM\]/);
+  assert.equal(other.closed, false);
+  assert.match((await other.handle("d NOOP")).at(-1)!, /^d OK/);
+});
+
+test("with writes on: APPEND to Sent sends the octets and flags, and answers APPENDUID", async () => {
+  const { api, appends } = writable();
+  const session = new ImapSession(api, "bridge-pass", { writes: true });
+  await session.handle("a LOGIN me bridge-pass");
+  const body = binaryOf(MAIL);
+  const lines = await session.handle(`b APPEND Sent (\\Seen) "02-Dec-2026 10:00:00 +0000" {${body.length}+}\r\n${body}`);
+  assert.deepEqual(lines, ["b OK [APPENDUID 9 12] APPEND completed"]);
+  assert.equal(appends[0]!.raw, MAIL);
+  assert.deepEqual(appends[0]!.flags, { seen: true, flagged: false });
+  assert.match((await session.handle(`c APPEND INBOX {${body.length}+}\r\n${body}`))[0]!, /^c NO \[CANNOT\]/);
+  assert.equal(session.maxCommandOctets > 25 * 1024 * 1024, true);
+});
+
+test("writes stay refused when the bridge was not started with them", async () => {
+  const { api } = writable();
+  const session = new ImapSession(api, "bridge-pass");
+  assert.doesNotMatch((await session.handle("a CAPABILITY"))[0]!, /MOVE/);
+  await session.handle("b LOGIN me bridge-pass");
+  assert.match((await session.handle("c SELECT INBOX")).at(-1)!, /READ-ONLY/);
+  assert.match((await session.handle("d APPEND Sent {1+}\r\nx"))[0]!, /NO \[CANNOT\] read-only bridge/);
+});
+
+test("the HTTP client posts MOVE as JSON and APPEND as raw octets, and keeps the server's error code", async () => {
+  const seen: Array<{ url: string; type: string; body: string }> = [];
+  const fetcher = (async (url: URL, init: RequestInit) => {
+    const body = init.body instanceof Blob ? Buffer.from(await init.body.arrayBuffer()).toString("latin1") : String(init.body);
+    seen.push({ url: String(url), type: (init.headers as Record<string, string>)["content-type"]!, body });
+    if (String(url).includes("append")) return new Response(JSON.stringify({ error: "not_own_address" }), { status: 403 });
+    return new Response(JSON.stringify({ uidvalidity: 3, moved: [[1, 5]] }));
+  }) as typeof fetch;
+  const api = httpBridgeApi("https://mail.example.test", "cmb_x", fetcher);
+  assert.deepEqual(await api.move!("inbox", "trash", [1]), { uidvalidity: 3, moved: [[1, 5]] });
+  assert.deepEqual(JSON.parse(seen[0]!.body), { from: "inbox", to: "trash", uids: [1] });
+  await assert.rejects(api.append!("sent", new Uint8Array([0xd0, 0x9f]), { seen: true, flagged: false }), (error: unknown) => {
+    assert.ok(error instanceof BridgeApiError);
+    assert.equal(error.code, "not_own_address");
+    return true;
+  });
+  assert.equal(seen[1]!.url, "https://mail.example.test/api/bridge/append?folder=sent&seen=1&flagged=0");
+  assert.equal(seen[1]!.type, "message/rfc822");
+  assert.equal(seen[1]!.body, "\xd0\x9f");
+});
+
+test("uidSet folds runs into ranges and keeps the order", () => {
+  assert.equal(uidSet([1, 2, 3, 7, 9, 10]), "1:3,7,9:10");
+  assert.equal(uidSet([5]), "5");
+  assert.equal(uidSet([]), "");
 });

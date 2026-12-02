@@ -22,8 +22,10 @@ export class CommandFramer {
   private asked = false;
   private readonly onContinue: () => void;
 
-  constructor(onContinue: () => void) {
+  private readonly max: number;
+  constructor(onContinue: () => void, max = MAX_COMMAND_OCTETS) {
     this.onContinue = onContinue;
+    this.max = max;
   }
 
   /** Drop anything buffered (used when the connection switches to TLS). */
@@ -44,7 +46,7 @@ export class CommandFramer {
       const literal = /\{(\d{1,9})(\+?)\}\r?\n$/.exec(line);
       if (literal) {
         const size = Number(literal[1]);
-        if (this.pending.length + line.length + size > MAX_COMMAND_OCTETS) throw new Error("command too large");
+        if (this.pending.length + line.length + size > this.max) throw new Error("command too large");
         if (this.buffer.length - line.length < size) {
           // Wait for the literal; ask for it once if the client waits for a continuation.
           if (!literal[2] && !this.asked) {
@@ -60,11 +62,11 @@ export class CommandFramer {
       }
       this.pending += line.replace(/\r?\n$/, "");
       this.buffer = this.buffer.slice(nl + 1);
-      if (this.pending.length > MAX_COMMAND_OCTETS) throw new Error("command too large");
+      if (this.pending.length > this.max) throw new Error("command too large");
       done.push(this.pending);
       this.pending = "";
     }
-    if (this.pending.length + this.buffer.length > MAX_COMMAND_OCTETS) throw new Error("command too large");
+    if (this.pending.length + this.buffer.length > this.max) throw new Error("command too large");
     return done;
   }
 }
@@ -78,7 +80,7 @@ export function serveConnection(session: ImapSession, wire: Wire, retryMs = 5000
   let idle: { tag: string; controller: AbortController; loop: Promise<void> } | null = null;
   // Bumped when TLS starts: a command that arrived in plaintext before then is never run.
   let epoch = 0;
-  const framer = new CommandFramer(() => wire.write(out(["+ Ready for literal"])));
+  const framer = new CommandFramer(() => wire.write(out(["+ Ready for literal"])), session.maxCommandOctets);
   wire.write(out([session.greeting()]));
   const step = async (command: string) => {
     if (session.closed) return;

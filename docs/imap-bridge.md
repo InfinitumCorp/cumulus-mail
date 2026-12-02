@@ -46,7 +46,8 @@ user's machine. **Owner decision B1** below.
   `\Seen` is reported, not changed.
 - `UID SEARCH` mapped to S5. `IDLE` by polling S3 every 60 s.
 - Every write command (`STORE`, `COPY`, `MOVE`, `APPEND`, `EXPUNGE`, `CREATE`, `DELETE`, `RENAME`) answers
-  `NO [CANNOT] read-only bridge`.
+  `NO [CANNOT] read-only bridge`, except that a bridge started with `MAIL_BRIDGE_WRITE=on` passes `MOVE` /
+  `UID MOVE` and `APPEND` (sent copies) to the server and advertises `MOVE UIDPLUS`.
 
 Implementation choice: a minimal IMAP server in TypeScript/Node (the subset above is small), packaged as a
 signed desktop app or CLI. Off-the-shelf IMAP servers (Dovecot, WildDuck) expect to own the mail store and
@@ -57,7 +58,8 @@ do not fit a remote, encrypted store.
 - Listens on 127.0.0.1 only; refuses other interfaces. STARTTLS required before `LOGIN`.
 - The bridge password unlocks only the local bridge; the device session it holds is revocable from the web
   (signed-in devices). Stored in the OS keychain, never in a file.
-- Read-only by construction: no write calls exist in the bridge's API client.
+- Read-only unless the local bridge is started with `MAIL_BRIDGE_WRITE=on`; even then the server answers MOVE
+  and APPEND only for a write-scoped token while its own `MAIL_BRIDGE_WRITE=on`.
 - Talks only to the user's region (`mail.cumuluscloud.app` or `ru.mail.cumuluscloud.app`), chosen at sign-in.
 
 ## Phases and rough size
@@ -145,7 +147,7 @@ read-only on 127.0.0.1:
 | Piece | Where |
 |---|---|
 | Command framing, literals (`{n}` with continuation, `{n+}`), 1 MB command cap, IDLE/DONE, STARTTLS switch | `bridge/imap-connection.ts` |
-| Session: LOGIN (constant-time, 5 failures lock the connection), CAPABILITY, LIST/LSUB with SPECIAL-USE, STATUS, SELECT/EXAMINE (always READ-ONLY), CLOSE/UNSELECT, FETCH / UID FETCH, SEARCH / UID SEARCH, NOOP/CHECK as untagged EXPUNGE/EXISTS/FLAGS updates, every write `NO [CANNOT]` | `bridge/imap-session.ts` |
+| Session: LOGIN (constant-time, 5 failures lock the connection), CAPABILITY, LIST/LSUB with SPECIAL-USE, STATUS, SELECT/EXAMINE (READ-ONLY unless writes are on and SELECT was used), CLOSE/UNSELECT, FETCH / UID FETCH, SEARCH / UID SEARCH, NOOP/CHECK as untagged EXPUNGE/EXISTS/FLAGS updates; with writes on, MOVE / UID MOVE (COPYUID, EXPUNGE per moved message, batches of 500) and APPEND (APPENDUID; 26 MB command cap); server refusals map to NOPERM / TRYCREATE / TOOBIG / OVERQUOTA; every other write `NO [CANNOT]` | `bridge/imap-session.ts` |
 | Parser, modified UTF-7 names, SEARCH tree, MIME/ENVELOPE/BODYSTRUCTURE, sections and partials | `imap-parse.ts`, `imap-util.ts`, `imap-mime.ts`, `imap-fetch.ts` |
 | Folder view from `/sync`, message cache over `/fetch`, search over `/search` | `imap-folder.ts`, `imap-search-run.ts`, `client.ts` |
 

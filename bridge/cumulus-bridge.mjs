@@ -11,6 +11,9 @@
  *
  *   MAIL_BRIDGE_TOKEN=cmb_... node bridge/cumulus-bridge.mjs --save-token
  *
+ * MAIL_BRIDGE_WRITE=on also lets mail clients MOVE messages between folders and APPEND sent copies to Sent,
+ * for an app password made with write access (the server needs MAIL_BRIDGE_WRITE=on as well).
+ *
  * stores the app password in the OS keychain (macOS Keychain, Windows DPAPI, Linux Secret Service); later
  * starts read it from there when MAIL_BRIDGE_TOKEN is not set.
  */
@@ -45,6 +48,8 @@ const port = Number(process.env.MAIL_BRIDGE_IMAP_PORT || 1143);
 const password = process.env.MAIL_BRIDGE_PASSWORD || "";
 const token = process.env.MAIL_BRIDGE_TOKEN || (await loadToken({ home })) || "";
 const server = process.env.MAIL_BRIDGE_SERVER || "https://mail.cumuluscloud.app";
+// MOVE and APPEND (to Sent) go to the server only when asked for; the token needs write access too.
+const writes = (process.env.MAIL_BRIDGE_WRITE || "").trim().toLowerCase() === "on";
 assertLoopback(host);
 if (password.length < 8) {
   console.error("Set MAIL_BRIDGE_PASSWORD to at least 8 characters.");
@@ -76,7 +81,7 @@ const secureContext = tls.createSecureContext({ key, cert, minVersion: "TLSv1.2"
 const listener = net.createServer((socket) => {
   socket.setTimeout(30 * 60 * 1000, () => socket.destroy());
   socket.on("error", () => socket.destroy());
-  const session = new ImapSession(api, password, { tls: true, cache, guard });
+  const session = new ImapSession(api, password, { tls: true, cache, guard, writes });
   let stream = socket;
   const onData = (chunk) => feed(chunk.toString("latin1"));
   const feed = serveConnection(session, {
@@ -97,6 +102,6 @@ const listener = net.createServer((socket) => {
 // Mail clients use a handful of connections; more than this is a runaway local process.
 listener.maxConnections = 20;
 listener.listen(port, host, () => {
-  console.log(`IMAP on ${host}:${port}, mailbox at ${new URL(server).host} (read-only, STARTTLS required)`);
+  console.log(`IMAP on ${host}:${port}, mailbox at ${new URL(server).host} (${writes ? "MOVE and APPEND on" : "read-only"}, STARTTLS required)`);
   console.log(`Certificate SHA-256 ${fingerprintOf(cert)} (accept this one in the mail client)`);
 });
