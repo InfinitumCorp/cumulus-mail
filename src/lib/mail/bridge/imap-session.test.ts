@@ -237,3 +237,11 @@ test("a folder rebuilt on the server (new UIDVALIDITY) ends the session so the c
   assert.match(lines[0]!, /^\* BYE mailbox was rebuilt/);
   assert.equal(session.closed, true);
 });
+
+test("STATUS polls are incremental after the first full listing", async () => {
+  const { session, calls } = await loggedIn();
+  await session.handle("a STATUS INBOX (MESSAGES)");
+  await session.handle("b STATUS INBOX (MESSAGES)");
+  await session.handle("c SELECT INBOX");
+  assert.deepEqual(calls.filter((c) => c.startsWith("sync")), ["sync inbox 0", "sync inbox 2", "sync inbox 2"]);
+});

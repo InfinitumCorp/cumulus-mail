@@ -28,6 +28,8 @@ export class ImapSession {
   private failures = 0;
   private folders: BridgeFolderInfo[] | null = null;
   private view: FolderView | null = null;
+  /** Every folder this connection has looked at, kept current incrementally (STATUS polls stay cheap). */
+  private readonly views = new Map<string, FolderView>();
 
   private readonly api: BridgeApi;
   private readonly password: string;
@@ -130,6 +132,18 @@ export class ImapSession {
     return folders.find((f) => f.name === name) ?? folders.find((f) => f.name.toLowerCase() === name.toLowerCase()) ?? null;
   }
 
+  /** The folder's view, synced from where this connection last left it (or from scratch the first time). */
+  private async current(folder: BridgeFolderInfo): Promise<FolderView> {
+    const known = this.views.get(folder.id);
+    if (known) {
+      await refreshFolder(this.api, known);
+      return known;
+    }
+    const view = await loadFolder(this.api, folder);
+    this.views.set(folder.id, view);
+    return view;
+  }
+
   private async list(tag: string, command: string, args: ImapToken[]): Promise<string[]> {
     const reference = typeof args[0] === "string" ? utf8Of(args[0]) : "";
     const pattern = typeof args[1] === "string" ? decodeMailboxName(utf8Of(args[1])) : "";
@@ -148,7 +162,9 @@ export class ImapSession {
     const folder = await this.find(args[0]);
     if (!folder) return [`${tag} NO [NONEXISTENT] no such mailbox`];
     const items = Array.isArray(args[1]) ? args[1] : [];
-    const view = this.view?.info.id === folder.id ? this.view : await loadFolder(this.api, folder);
+    // The selected folder answers as the client last saw it: refreshing it here would renumber messages
+    // without the EXPUNGE responses that only NOOP, IDLE and the like may send.
+    const view = this.view?.info.id === folder.id ? this.view : await this.current(folder);
     const values: Record<string, number> = {
       MESSAGES: view.uids.length,
       RECENT: 0,
@@ -169,7 +185,7 @@ export class ImapSession {
     this.view = null;
     const folder = await this.find(args[0]);
     if (!folder) return [`${tag} NO [NONEXISTENT] no such mailbox`];
-    const view = await loadFolder(this.api, folder);
+    const view = await this.current(folder);
     this.view = view;
     const firstUnseen = view.uids.findIndex((uid) => !(view.flags.get(uid) ?? []).includes("\\Seen"));
     return [
