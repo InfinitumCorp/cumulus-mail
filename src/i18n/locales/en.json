@@ -643,6 +643,8 @@
  "Unsubscribe request to {0} is in Sent. Mail to outside addresses waits in the Outbox until outbound SMTP is turned on.": "Unsubscribe request to {0} is in Sent. Mail to outside addresses waits in the Outbox until outbound SMTP is turned on.",
  "Unsubscribed": "Unsubscribed",
  "Unsubscribed from {0}.": "Unsubscribed from {0}.",
+ "Up to {0} documents. Delete one to make room.": "Up to {0} documents. Delete one to make room.",
+ "Up to {0} sheets. Delete one to make room.": "Up to {0} sheets. Delete one to make room.",
  "Updates": "Updates",
  "Upgrade": "Upgrade",
  "Upload": "Upload",

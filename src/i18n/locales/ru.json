@@ -2,6 +2,8 @@
  ":\\ARCHITECT\\": ":\\ARCHITECT\\",
  ". SMTP": ". SMTP",
  ". Until then you can cancel.": ". До этого момента удаление можно отменить.",
+ "Up to {0} documents. Delete one to make room.": "Не больше {0} документов. Удалите один, чтобы освободить место.",
+ "Up to {0} sheets. Delete one to make room.": "Не больше {0} таблиц. Удалите одну, чтобы освободить место.",
  "· Cumulus://Cloud": "· Cumulus://Cloud",
  "· TXT": "· TXT",
  "{0} / {1} GB": "{0} / {1} ГБ",
