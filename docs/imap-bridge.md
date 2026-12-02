@@ -1,6 +1,6 @@
 # Read-only IMAP bridge: scope
 
-Status: **the server API is on unless `MAIL_BRIDGE=off`**. Writes still need `MAIL_BRIDGE_WRITE=on`. The local program is `bridge/cumulus-bridge.mjs` (127.0.0.1 only). `src/lib/mail/bridge.ts` holds the design
+Status: **the server API is off unless `MAIL_BRIDGE=on`** (`bridgeEnabled` in `src/lib/mail/bridge/config.ts`). Writes also need `MAIL_BRIDGE_WRITE=on`. The local program is `bridge/cumulus-bridge.mjs` (`npm run bridge`, 127.0.0.1 only, read-only IMAP with STARTTLS). `src/lib/mail/bridge.ts` holds the design
 (IMAP on `127.0.0.1:1143`, STARTTLS) that the account dialog shows, and the parity table lists the bridge as
 deferred. This page says what a first, **read-only** bridge would take, so it can be planned and estimated.
 
