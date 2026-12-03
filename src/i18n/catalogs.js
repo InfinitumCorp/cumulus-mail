@@ -40,6 +40,7 @@ export default {
   "Accepted": "Accepted",
   "ACCEPTED": "ACCEPTED",
   "Account team. Owns the VYRAL forecast.": "Account team. Owns the VYRAL forecast.",
+  "Ad privacy choices": "Ad privacy choices",
   "Add": "Add",
   "Add a real address in To.": "Add a real address in To.",
   "Add another address (optional)": "Add another address (optional)",
@@ -1415,6 +1416,7 @@ export default {
   "Imported 1 message into the Inbox, labelled Imported.": "Импортировано 1 письмо во «Входящие», с меткой Imported.",
   "Nothing new to import. Those messages are already here.": "Нового для импорта нет. Эти письма уже здесь.",
   "Privacy": "Конфиденциальность",
+  "Ad privacy choices": "Настройки конфиденциальности рекламы",
   "Privacy notice": "Уведомление о конфиденциальности"
  }
 };

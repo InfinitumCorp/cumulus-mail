@@ -2,6 +2,13 @@
 
 Branch `feat/suite-12h`. Newest first. Times Europe/Moscow.
 
+## 3 December 2026, AdMob ad privacy hook (Claude Code)
+
+- Native AdMob shell (`CumulusAds`, Android and iOS) uses Google TEST ids by default, marked TEST in `apps/capacitor/android/app/build.gradle`. Production ids come only from Gradle properties / env and are not in git.
+- Web: `AdPrivacyOptions` in Account > Privacy shows "Ad privacy choices" only when UMP says privacy options are required (native shell only). No other UI change.
+- Android gate on this PC: `cap sync android` OK; `gradlew assembleDebug testDebugUnitTest lint` BUILD SUCCESSFUL. Phone `14840705AJ005129` still has v4 signed with a different key, so the debug install is refused (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`); uninstalling would wipe its data, so it was not done.
+- `src/lib/native-ads.test.ts` passes 2/2; ESLint and `tsc --noEmit` clean.
+
 ## 3 December 2026, Cognito removed (Claude Code)
 
 Per `STORE-LAUNCH-RULES.md` section 0:

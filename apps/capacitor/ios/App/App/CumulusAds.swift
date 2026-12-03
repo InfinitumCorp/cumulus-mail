@@ -120,6 +120,20 @@ final class CumulusAds: NSObject, BannerViewDelegate, FullScreenContentDelegate 
         return true
     }
 
+    /// Whether Google's UMP says the person must be able to reopen the consent choices (EEA/UK, once asked).
+    var privacyOptionsRequired: Bool {
+        CumulusAds.enabled && ConsentInformation.shared.privacyOptionsRequirementStatus == .required
+    }
+
+    /// Reopen the UMP privacy options form. Main thread only.
+    func showPrivacyOptions() {
+        guard privacyOptionsRequired, let controller = presenter else { return }
+        ConsentForm.presentPrivacyOptionsForm(from: controller) { [weak self] formError in
+            if let formError { NSLog("CumulusAds privacy options: \(formError.localizedDescription)") }
+            if ConsentInformation.shared.canRequestAds { self?.askTrackingThenStart() }
+        }
+    }
+
     func adDidDismissFullScreenContent(_ ad: FullScreenPresentingAd) {
         loadInterstitial()
     }
@@ -131,12 +145,27 @@ public class CumulusAdsPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "CumulusAdsPlugin"
     public let jsName = "CumulusAds"
     public let pluginMethods: [CAPPluginMethod] = [
-        CAPPluginMethod(name: "showInterstitial", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "showInterstitial", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "privacyOptions", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "showPrivacyOptions", returnType: CAPPluginReturnPromise)
     ]
 
     @objc func showInterstitial(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
             call.resolve(["shown": CumulusAds.shared.showInterstitial()])
+        }
+    }
+
+    @objc func privacyOptions(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            call.resolve(["required": CumulusAds.shared.privacyOptionsRequired])
+        }
+    }
+
+    @objc func showPrivacyOptions(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            CumulusAds.shared.showPrivacyOptions()
+            call.resolve()
         }
     }
 }

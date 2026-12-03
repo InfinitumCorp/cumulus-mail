@@ -170,6 +170,20 @@ final class CumulusAds {
         return true;
     }
 
+    /** Whether Google's UMP says the person must be able to reopen the consent choices (EEA/UK, once asked). */
+    boolean privacyOptionsRequired() {
+        return enabled() && UserMessagingPlatform.getConsentInformation(activity).getPrivacyOptionsRequirementStatus()
+            == ConsentInformation.PrivacyOptionsRequirementStatus.REQUIRED;
+    }
+
+    /** Reopen the UMP privacy options form. Must run on the UI thread. */
+    void showPrivacyOptions() {
+        UserMessagingPlatform.showPrivacyOptionsForm(activity, formError -> {
+            if (formError != null) Log.w(TAG, "privacy options: " + formError.getMessage());
+            if (UserMessagingPlatform.getConsentInformation(activity).canRequestAds()) start();
+        });
+    }
+
     void resume() {
         if (banner != null) banner.resume();
     }

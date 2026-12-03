@@ -1,6 +1,7 @@
 import { Check, Plus, X } from "lucide-react";
 import { useDialogFocus } from "@/lib/a11y/focus";
 import { AccountDeletionControls } from "./account-deletion-controls";
+import { AdPrivacyOptions } from "./ad-privacy-options";
 import { BillingControls } from "./billing-controls";
 import { DataExportControls } from "./data-export-controls";
 import { ContactsTransfer } from "./contacts-transfer";
@@ -327,6 +328,7 @@ export function AccountPanel({
               <dt className="text-muted">Privacy</dt>
               <dd>
                 <a href="/legal/privacy" className="underline underline-offset-4">Privacy notice</a>
+                <AdPrivacyOptions />
               </dd>
             </div>
             <div className="border-b border-line py-4">
