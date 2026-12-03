@@ -239,3 +239,11 @@ hydration.
   (`updateDriveFile` with `folder`). Adding the controls is a UI change, so it needs the owner's word.
 - Paid plans: `docs/plans.md`.
 - IMAP bridge: no signed packages yet (phase 4); no SMTP (sending stays in the web app).
+
+## 2026-12-03 — 512-bit at-rest format (cumulus-enc-v2), first step
+
+- Added `src/lib/storage/cascade.ts`: 64-byte master key, HKDF-SHA-512 sub-keys per context, AES-256-GCM then ChaCha20-Poly1305 cascade with independent random nonces, both tags verified on open, version header bound as AAD. There is no AES-512; the format never claims it.
+- Tests in `src/lib/storage/cascade.test.ts` (10): round trip, bit flips fail, truncation and header damage refused, wrong master key fails, context swap fails, sub-key separation, input validation, nonce uniqueness, plaintext not visible in output.
+- Build status: `tsc --noEmit` clean, eslint clean on the new files, storage test folder 32/32 passing.
+- NOT YET WIRED: stored Mail, Drive and Exchange data still use the existing v1/v2 keyring layouts (`keyring.ts`). Migration to cumulus-enc-v2 (read old, re-encrypt on write or via a `keys:rekey`-style command) is the next step. It needs a rollback plan first: the existing design keeps older builds able to read stored values, so the new layout must not be written until that is decided.
+- Also still open from the same brief: E2E Cumulus-to-Cumulus mail (hybrid X448 + ML-KEM-1024, Ed448 signatures, key directory), and the Mail/Drive/Exchange migration command.
