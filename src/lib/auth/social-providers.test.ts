@@ -14,3 +14,8 @@ test("the hint names what is listed and nothing else", () => {
   assert.equal(socialSignInHint(["google"]), "Use your Cumulus ID, Google account");
   assert.equal(socialSignInHint(["google", "apple"]), "Use your Cumulus ID, Google or Apple account");
 });
+
+test("the real Cumulus ID answer (infinitum-nexus socialProvidersEnabled) is read", () => {
+  const real = [{ id: "google", label: "Google" }, { id: "apple", label: "Apple" }, { id: "github", label: "GitHub" }];
+  assert.deepEqual(parseSocialProviders(real), ["google", "apple"]);
+});
