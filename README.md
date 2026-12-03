@@ -76,3 +76,34 @@ project on theinfinitumcorp@gmail.com; it lives only on the server and never rea
   the other providers answer. Nothing here proxies around the block.
 - **Privacy**: end-to-end-encrypted mail is never sent to a model. The Gemini free tier lets Google use prompts to
   improve its products, so only send what you are happy for Google to see.
+
+## Add any LLM by configuration
+
+Any model host can be added with no code change. Set `AI_PROVIDERS_JSON` (or `AI_PROVIDERS_FILE`, a path to a JSON
+file) to an array of entries. The key is never in the JSON: `apiKeyEnv` names the env var that holds it, and entries
+that embed a literal key (or an `Authorization`-style header, or credentials in the URL) are skipped with a warning.
+
+| field | meaning |
+|---|---|
+| `name` | unique label (shows in logs) |
+| `kind` | `openai` (any OpenAI-compatible server), `anthropic` (Messages API), `gemini` (Google, same client as above) |
+| `baseUrl` | API root, e.g. `https://api.mistral.ai/v1` |
+| `apiKeyEnv` | name of the env var with the key (optional for local servers) |
+| `smart` / `fast` | list of model ids tried in order, or `"auto"` (default) to discover them from `GET /models` |
+| `priority` | lower goes first. Google is 10; OmniRoute / Workers AI / Groq are 30-32; the default is 50 |
+| `headers`, `enabled` | extra non-secret headers; `false` turns the entry off |
+
+Failover is the same as for Google: a failing model is cooled (429 by `Retry-After`, 404 10 min, otherwise ~1 min),
+the next model and then the next provider answer. A bad entry is skipped with one warning, never a crash.
+Text chat only for now; the registry feeds the SCALVS thread brief and search answers.
+
+```bash
+# 1. An OpenAI-compatible host (Mistral; the same shape fits OpenRouter, Groq, Together, DeepSeek, xAI, vLLM)
+AI_PROVIDERS_JSON='[{"name":"mistral","kind":"openai","baseUrl":"https://api.mistral.ai/v1","apiKeyEnv":"MISTRAL_API_KEY","smart":["mistral-large-latest"],"fast":["mistral-small-latest"],"priority":20}]'
+
+# 2. Anthropic (x-api-key + anthropic-version are added for you)
+AI_PROVIDERS_JSON='[{"name":"claude","kind":"anthropic","baseUrl":"https://api.anthropic.com","apiKeyEnv":"ANTHROPIC_API_KEY","smart":["claude-sonnet-5-5"],"fast":["claude-haiku-5-5"],"priority":25}]'
+
+# 3. A local Ollama (no key; models discovered from /models)
+AI_PROVIDERS_JSON='[{"name":"ollama","kind":"openai","baseUrl":"http://localhost:11434/v1","smart":"auto","fast":"auto","priority":60}]'
+```

@@ -11,6 +11,7 @@
  */
 
 import { googleFromEnv } from "../../../server/google/google-free.mjs";
+import { providersFromEnv } from "../../../server/ai/provider-clients.mjs";
 
 export interface Host {
   name: string;
@@ -24,12 +25,13 @@ export interface Host {
 type Env = Record<string, string | undefined>;
 
 export function hostsFromEnv(env: Env = process.env): Host[] {
-  const hosts: Host[] = [];
+  const hosts: (Host & { priority: number })[] = [];
   // Google's free Gemini tier (auto/best) goes first whenever a key is set; the rest stay as fallbacks.
   const google = googleFromEnv(env);
   if (google) {
     hosts.push({
       name: "google",
+      priority: 10,
       baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
       model: "auto/best",
       call: (system, user, o) =>
@@ -37,13 +39,23 @@ export function hostsFromEnv(env: Env = process.env): Host[] {
     });
   }
   if (env.OMNIROUTE_API_KEY || env.OMNIROUTE_URL) {
-    hosts.push({ name: "omniroute", baseUrl: env.OMNIROUTE_URL ?? "http://localhost:20128/v1", model: env.OMNIROUTE_MODEL ?? "auto", apiKey: env.OMNIROUTE_API_KEY });
+    hosts.push({ priority: 30, name: "omniroute", baseUrl: env.OMNIROUTE_URL ?? "http://localhost:20128/v1", model: env.OMNIROUTE_MODEL ?? "auto", apiKey: env.OMNIROUTE_API_KEY });
   }
   if (env.CLOUDFLARE_ACCOUNT_ID && env.CLOUDFLARE_AI_TOKEN) {
-    hosts.push({ name: "workers-ai", baseUrl: `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/ai/v1`, model: "@cf/openai/gpt-oss-20b", apiKey: env.CLOUDFLARE_AI_TOKEN });
+    hosts.push({ priority: 31, name: "workers-ai", baseUrl: `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/ai/v1`, model: "@cf/openai/gpt-oss-20b", apiKey: env.CLOUDFLARE_AI_TOKEN });
   }
-  if (env.GROQ_API_KEY) hosts.push({ name: "groq", baseUrl: "https://api.groq.com/openai/v1", model: "openai/gpt-oss-20b", apiKey: env.GROQ_API_KEY });
-  return hosts;
+  if (env.GROQ_API_KEY) hosts.push({ priority: 32, name: "groq", baseUrl: "https://api.groq.com/openai/v1", model: "openai/gpt-oss-20b", apiKey: env.GROQ_API_KEY });
+  // Providers added by configuration (AI_PROVIDERS_JSON / AI_PROVIDERS_FILE); priority orders them among the above.
+  for (const p of providersFromEnv(env)) {
+    hosts.push({
+      name: p.name,
+      priority: p.priority,
+      baseUrl: "",
+      model: "config",
+      call: (system, user, o) => p.chat([{ role: "system", content: system }, { role: "user", content: user }], { tier: "smart", maxTokens: o.maxTokens, temperature: o.temperature, signal: o.signal }),
+    });
+  }
+  return hosts.map((h, i) => ({ h, i })).sort((a, b) => a.h.priority - b.h.priority || a.i - b.i).map(({ h }) => h);
 }
 
 export interface CompleteOptions {

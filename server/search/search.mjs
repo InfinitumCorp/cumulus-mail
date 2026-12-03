@@ -24,6 +24,7 @@
 // (exported as "@infinitum/ai/search"). Copies in other repos are synced from it.
 
 import { googleFromEnv } from "../google/google-free.mjs";
+import { providersFromEnv } from "../ai/provider-clients.mjs";
 
 export const SEARCH_CLIENT_VERSION = "1.0.0";
 export const SEARCH_USER_AGENT = "InfinitumSearch/1.0 (+https://infinitumcorporation.ai/search-bot)";
@@ -702,15 +703,21 @@ export function chatFromEnv(env = globalThis.process?.env ?? {}, { fetch } = {})
   else if (env.OMNIROUTE_BASE_URL || env.OMNIROUTE_API_KEY) {
     rest = openAiChat({ baseUrl: env.OMNIROUTE_BASE_URL || "http://localhost:20128/v1", apiKey: env.OMNIROUTE_API_KEY, model: env.SEARCH_MODEL || env.OMNIROUTE_SMART_MODEL || "auto", fetch });
   }
+  const chain = [];
   const google = googleFromEnv(env, { fetch });
-  if (!google) return rest;
+  if (google) chain.push({ priority: 10, chat: (m, { signal } = {}) => google.chat(m, { tier: "smart", maxTokens: 1200, temperature: 0.2, signal }) });
+  if (rest) chain.push({ priority: 30, chat: rest });
+  for (const p of providersFromEnv(env, { fetch })) chain.push({ priority: p.priority, chat: (m, { signal } = {}) => p.chat(m, { tier: "smart", maxTokens: 1200, temperature: 0.2, signal }) });
+  if (!chain.length) return null;
+  chain.sort((x, y) => x.priority - y.priority); // stable: equal priorities keep their order
   return async function chat(messages, { signal } = {}) {
-    try {
-      return await google.chat(messages, { tier: "smart", maxTokens: 1200, temperature: 0.2, signal });
-    } catch {
-      if (!rest) throw new SearchError("Couldn't reach the answer model.", 502);
-      return rest(messages, { signal });
+    for (const link of chain) {
+      try {
+        const out = await link.chat(messages, { signal });
+        if (out) return out;
+      } catch { /* try the next provider */ }
     }
+    throw new SearchError("Couldn't reach the answer model.", 502);
   };
 }
 
