@@ -33,6 +33,11 @@ export const briefThread = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     const { takeAction } = await import("@/lib/rate-limit");
     takeAction(context.userId, "brief");
+    // Sealed (end-to-end encrypted) text must never reach a model host.
+    if (/cmh1\.[\w-]+\.[\w-]+|-----BEGIN PGP MESSAGE-----/.test(`${data.subject}
+${data.transcript}`)) {
+      return { ok: false as const, error: "SCALVS can't read encrypted messages." };
+    }
     const hosts = hostsFromEnv();
     if (!hosts.length) return { ok: false as const, error: "SCALVS is unavailable right now." };
 

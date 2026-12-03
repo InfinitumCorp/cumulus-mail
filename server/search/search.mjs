@@ -18,9 +18,12 @@
 // Answer model (open-weight, OpenAI-compatible chat/completions):
 //   AI_BASE_URL (+ AI_API_KEY, AI_MODEL), else OMNIROUTE_BASE_URL / OMNIROUTE_API_KEY
 //   (model OMNIROUTE_SMART_MODEL or "auto"). Without a model it still returns the sources.
+//   GEMINI_API_KEY (Google AI Studio free tier) goes first when set, with those as the fallback.
 //
 // Source of truth: InfinitumCorp/infinitum-nexus packages/ai/src/search/search.mjs
 // (exported as "@infinitum/ai/search"). Copies in other repos are synced from it.
+
+import { googleFromEnv } from "../google/google-free.mjs";
 
 export const SEARCH_CLIENT_VERSION = "1.0.0";
 export const SEARCH_USER_AGENT = "InfinitumSearch/1.0 (+https://infinitumcorporation.ai/search-bot)";
@@ -691,14 +694,24 @@ export function enginesFromEnv(env = globalThis.process?.env ?? {}, { fetch } = 
   return engines;
 }
 
-/** The answer model from the environment: AI_BASE_URL first, then OmniRoute; null when neither is set. */
+/** The answer model from the environment: Google's free tier first when a key is set, then AI_BASE_URL, then OmniRoute; null when none is set. */
 export function chatFromEnv(env = globalThis.process?.env ?? {}, { fetch } = {}) {
   if (env.SEARCH_ANSWERS === "off") return null;
-  if (env.AI_BASE_URL) return openAiChat({ baseUrl: env.AI_BASE_URL, apiKey: env.AI_API_KEY, model: env.SEARCH_MODEL || env.AI_MODEL || "auto", fetch });
-  if (env.OMNIROUTE_BASE_URL || env.OMNIROUTE_API_KEY) {
-    return openAiChat({ baseUrl: env.OMNIROUTE_BASE_URL || "http://localhost:20128/v1", apiKey: env.OMNIROUTE_API_KEY, model: env.SEARCH_MODEL || env.OMNIROUTE_SMART_MODEL || "auto", fetch });
+  let rest = null;
+  if (env.AI_BASE_URL) rest = openAiChat({ baseUrl: env.AI_BASE_URL, apiKey: env.AI_API_KEY, model: env.SEARCH_MODEL || env.AI_MODEL || "auto", fetch });
+  else if (env.OMNIROUTE_BASE_URL || env.OMNIROUTE_API_KEY) {
+    rest = openAiChat({ baseUrl: env.OMNIROUTE_BASE_URL || "http://localhost:20128/v1", apiKey: env.OMNIROUTE_API_KEY, model: env.SEARCH_MODEL || env.OMNIROUTE_SMART_MODEL || "auto", fetch });
   }
-  return null;
+  const google = googleFromEnv(env, { fetch });
+  if (!google) return rest;
+  return async function chat(messages, { signal } = {}) {
+    try {
+      return await google.chat(messages, { tier: "smart", maxTokens: 1200, temperature: 0.2, signal });
+    } catch {
+      if (!rest) throw new SearchError("Couldn't reach the answer model.", 502);
+      return rest(messages, { signal });
+    }
+  };
 }
 
 /** createSearch from the environment; null when no search engine is configured. */

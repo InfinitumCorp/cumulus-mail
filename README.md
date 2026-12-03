@@ -58,3 +58,18 @@ TanStack Start, React 19, Tailwind 4. `npm run build` produces the Vercel output
 
 An explicit artifact SDK and same-origin relay require real Cumulus ID credentials,
 not this app's preview/Better Auth identity. See [integration contract and inherited review blockers](LABYRINTH.md).
+
+## Google free AI (Gemini API free tier)
+
+When `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) is set, the server's AI paths (SCALVS thread brief, search answers) try
+Google first and keep OmniRoute / `AI_BASE_URL` as the fallback chain. The key is a Google AI Studio key from a
+project on theinfinitumcorp@gmail.com; it lives only on the server and never reaches a client.
+
+- **auto/best**: the model list is fetched at first use (cached ~6h). "Best" ranks newest Pro, Flash, then Gemma;
+  "auto" ranks newest Flash-Lite, Flash, then Gemma. Stable beats preview. `GEMINI_SMART_MODEL` / `GEMINI_FAST_MODEL`
+  pin a model; `GEMINI_MODELS_JSON` is the fallback list if the list call fails.
+- **Failover**: 429, 403, 404, 5xx or a timeout cools that model down and tries the next, then the existing providers.
+- **Russia**: the Gemini API does not serve Russia. A "User location is not supported" reply cools Google for an hour and
+  the other providers answer. Nothing here proxies around the block.
+- **Privacy**: end-to-end-encrypted mail is never sent to a model. The Gemini free tier lets Google use prompts to
+  improve its products, so only send what you are happy for Google to see.

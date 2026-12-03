@@ -10,17 +10,32 @@
  * This mirrors @infinitum/ai in infinitum-nexus, kept dependency-free here.
  */
 
+import { googleFromEnv } from "../../../server/google/google-free.mjs";
+
 export interface Host {
   name: string;
   baseUrl: string;
   model: string;
   apiKey?: string;
+  /** A host with its own caller (Google's auto/best failover) instead of one fixed model. */
+  call?: (system: string, user: string, o: { maxTokens: number; temperature: number; signal: AbortSignal }) => Promise<string>;
 }
 
 type Env = Record<string, string | undefined>;
 
 export function hostsFromEnv(env: Env = process.env): Host[] {
   const hosts: Host[] = [];
+  // Google's free Gemini tier (auto/best) goes first whenever a key is set; the rest stay as fallbacks.
+  const google = googleFromEnv(env);
+  if (google) {
+    hosts.push({
+      name: "google",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+      model: "auto/best",
+      call: (system, user, o) =>
+        google.chat([{ role: "system", content: system }, { role: "user", content: user }], { tier: "smart", maxTokens: o.maxTokens, temperature: o.temperature, signal: o.signal }),
+    });
+  }
   if (env.OMNIROUTE_API_KEY || env.OMNIROUTE_URL) {
     hosts.push({ name: "omniroute", baseUrl: env.OMNIROUTE_URL ?? "http://localhost:20128/v1", model: env.OMNIROUTE_MODEL ?? "auto", apiKey: env.OMNIROUTE_API_KEY });
   }
@@ -94,6 +109,15 @@ export async function completeOpen(hosts: Host[], system: string, user: string, 
         });
 
       async function call(h: Host): Promise<string> {
+        if (h.call) {
+          try {
+            const text = await h.call(system, user, { maxTokens: opts.maxTokens ?? 400, temperature: opts.temperature ?? 0.3, signal: ac.signal });
+            if (!text) throw new Error("empty reply");
+            return text;
+          } catch (err) {
+            throw new Error(ac.signal.aborted ? "timed out" : (err as Error).message);
+          }
+        }
         let res: Response;
         try {
           res = await fetchImpl(`${h.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
