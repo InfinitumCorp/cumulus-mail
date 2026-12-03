@@ -58,3 +58,52 @@ TanStack Start, React 19, Tailwind 4. `npm run build` produces the Vercel output
 
 An explicit artifact SDK and same-origin relay require real Cumulus ID credentials,
 not this app's preview/Better Auth identity. See [integration contract and inherited review blockers](LABYRINTH.md).
+
+## Google free AI (Gemini API free tier)
+
+When `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) is set, the server's AI paths (SCALVS thread brief, search answers) try
+Google first and keep OmniRoute / `AI_BASE_URL` as the fallback chain. The key is a Google AI Studio key from a
+project on theinfinitumcorp@gmail.com; it lives only on the server and never reaches a client.
+
+- **auto/best**: the model list is fetched at first use (cached ~6h); TTS, image, audio, live, embedding and other
+  non-chat models are never chosen. "Best" ranks gemini-4-*, newest Flash, newest Pro, gemma-4-31b-it, newest Flash-Lite,
+  gemma-4-26b-a4b-it. "Auto" ranks Flash-Lite, gemma-4-26b-a4b-it, gemma-4-31b-it, then Flash. Stable beats preview.
+  `GEMINI_SMART_MODEL` / `GEMINI_FAST_MODEL` pin a model; `GEMINI_MODELS_JSON` is the fallback list if the list call fails.
+- **Gemma**: a leading `<thought>` block is stripped from replies.
+- **Failover**: 429, 403, 404, 5xx or a timeout cools that model down and tries the next, then the existing providers.
+  A 503 cools it ~60 s; a zero-quota 429 (no free Pro quota) cools it 24 h.
+- **Russia**: the Gemini API does not serve Russia. A "User location is not supported" reply cools Google for an hour and
+  the other providers answer. Nothing here proxies around the block.
+- **Privacy**: end-to-end-encrypted mail is never sent to a model. The Gemini free tier lets Google use prompts to
+  improve its products, so only send what you are happy for Google to see.
+
+## Add any LLM by configuration
+
+Any model host can be added with no code change. Set `AI_PROVIDERS_JSON` (or `AI_PROVIDERS_FILE`, a path to a JSON
+file) to an array of entries. The key is never in the JSON: `apiKeyEnv` names the env var that holds it, and entries
+that embed a literal key (or an `Authorization`-style header, or credentials in the URL) are skipped with a warning.
+
+| field | meaning |
+|---|---|
+| `name` | unique label (shows in logs) |
+| `kind` | `openai` (any OpenAI-compatible server), `anthropic` (Messages API), `gemini` (Google, same client as above) |
+| `baseUrl` | API root, e.g. `https://api.mistral.ai/v1` |
+| `apiKeyEnv` | name of the env var with the key (optional for local servers) |
+| `smart` / `fast` | list of model ids tried in order, or `"auto"` (default) to discover them from `GET /models` |
+| `priority` | lower goes first. Google is 10; OmniRoute / Workers AI / Groq are 30-32; the default is 50 |
+| `headers`, `enabled` | extra non-secret headers; `false` turns the entry off |
+
+Failover is the same as for Google: a failing model is cooled (429 by `Retry-After`, 404 10 min, otherwise ~1 min),
+the next model and then the next provider answer. A bad entry is skipped with one warning, never a crash.
+Text chat only for now; the registry feeds the SCALVS thread brief and search answers.
+
+```bash
+# 1. An OpenAI-compatible host (Mistral; the same shape fits OpenRouter, Groq, Together, DeepSeek, xAI, vLLM)
+AI_PROVIDERS_JSON='[{"name":"mistral","kind":"openai","baseUrl":"https://api.mistral.ai/v1","apiKeyEnv":"MISTRAL_API_KEY","smart":["mistral-large-latest"],"fast":["mistral-small-latest"],"priority":20}]'
+
+# 2. Anthropic (x-api-key + anthropic-version are added for you)
+AI_PROVIDERS_JSON='[{"name":"claude","kind":"anthropic","baseUrl":"https://api.anthropic.com","apiKeyEnv":"ANTHROPIC_API_KEY","smart":["claude-sonnet-5-5"],"fast":["claude-haiku-5-5"],"priority":25}]'
+
+# 3. A local Ollama (no key; models discovered from /models)
+AI_PROVIDERS_JSON='[{"name":"ollama","kind":"openai","baseUrl":"http://localhost:11434/v1","smart":"auto","fast":"auto","priority":60}]'
+```
