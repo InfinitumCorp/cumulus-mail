@@ -2,6 +2,16 @@
 
 Branch `feat/suite-12h`. Newest first. Times Europe/Moscow.
 
+## 3 December 2026, Cognito removed (Claude Code)
+
+Per `STORE-LAUNCH-RULES.md` section 0:
+
+- Amazon Cognito is no longer offered anywhere in this repo. Removed the opt-in Cognito issuer override (`CUMULUS_COGNITO_USER_POOL_ID`, `CUMULUS_COGNITO_REGION`), the pool parser, the Cognito tenant fallback in token verification, and `LEGACY_COGNITO_ISSUER`. The issuer is Cumulus://ID (or `CUMULUS_OIDC_ISSUER` for any other OIDC issuer).
+- Tokens from a Cognito issuer are refused by the issuer check. Existing user records are not touched.
+- Tests: `src/lib/auth/cumulus-issuer.test.ts` pins that the Cognito settings are ignored and that the issuer module names no Cognito pool. `scripts/preflight.test.mjs` uses a neutral dead issuer.
+- No Cognito or Amplify SDK was in `package.json`; S3 and SES usage is unrelated and unchanged.
+- Checks on this worktree: issuer tests 8/8, preflight tests 13/13, `tsc --noEmit` clean, ESLint clean on the changed files, `vite build` succeeds.
+
 ## 3 December 2026, store launch rules (Claude Code)
 
 Per `STORE-LAUNCH-RULES.md`:

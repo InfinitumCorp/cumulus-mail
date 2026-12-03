@@ -12,55 +12,29 @@ import { applyWorkerBindings } from "../cloudflare-env.ts";
  * client id, and there is no `tenant_id` claim, so the verified `sub` is the
  * tenant.
  *
- * An Amazon Cognito user pool can still be named as an override
- * (`CUMULUS_COGNITO_USER_POOL_ID`); it is never the default. Nothing in this
- * file holds a client secret: Mail only verifies tokens here.
+ * Amazon Cognito is not an identity provider for Cumulus products: no sign-in
+ * path offers it and no setting names a Cognito pool. Nothing in this file
+ * holds a client secret: Mail only verifies tokens here.
  */
 export const DEFAULT_CUMULUS_ISSUER = "https://id.cumuluscloud.app/realms/cumulus";
-
-/** `https://cognito-idp.<region>.amazonaws.com/<userPoolId>`, for the opt-in Cognito override. */
-export function cognitoIssuer(region: string, userPoolId: string): string {
-  return `https://cognito-idp.${region.trim().toLowerCase()}.amazonaws.com/${userPoolId.trim()}`;
-}
-
-const COGNITO_ISSUER = /^https:\/\/cognito-idp\.([a-z0-9-]+)\.amazonaws\.com\/([a-z0-9-]+_[A-Za-z0-9]+)$/;
-
-/** A user-pool issuer, and the region plus pool id in it. */
-export function cognitoPoolFromIssuer(issuer: string): { region: string; userPoolId: string } | null {
-  const match = COGNITO_ISSUER.exec(issuer.replace(/\/+$/, ""));
-  if (!match) return null;
-  const [, region, userPoolId] = match;
-  // A pool id always starts with its own region, so a mismatched pair is not a pool.
-  return userPoolId.startsWith(`${region}_`) ? { region, userPoolId } : null;
-}
 
 type IssuerEnv = {
   CUMULUS_OIDC_ISSUER?: string;
   CUMULUS_OIDC_JWKS_URL?: string;
-  CUMULUS_COGNITO_REGION?: string;
-  CUMULUS_COGNITO_USER_POOL_ID?: string;
 };
 
 /**
- * The issuer Mail verifies bearer tokens against:
- *   1. `CUMULUS_OIDC_ISSUER`, used verbatim (any OIDC issuer).
- *   2. `CUMULUS_COGNITO_USER_POOL_ID` (+ optional `CUMULUS_COGNITO_REGION`,
- *      which defaults to the region the pool id starts with): opt-in only.
- *   3. Cumulus://ID's own issuer, `DEFAULT_CUMULUS_ISSUER`.
+ * The issuer Mail verifies bearer tokens against: `CUMULUS_OIDC_ISSUER` when
+ * set (used verbatim, any OIDC issuer), otherwise Cumulus://ID's own issuer.
  */
 export function cumulusIssuer(env: IssuerEnv = process.env): string {
   applyWorkerBindings();
   const configured = env.CUMULUS_OIDC_ISSUER?.trim();
   if (configured) return configured.replace(/\/+$/, "");
-  const userPoolId = env.CUMULUS_COGNITO_USER_POOL_ID?.trim();
-  if (userPoolId) {
-    const region = env.CUMULUS_COGNITO_REGION?.trim() || userPoolId.split("_")[0];
-    return cognitoIssuer(region, userPoolId);
-  }
   return DEFAULT_CUMULUS_ISSUER;
 }
 
-/** OpenID discovery for an issuer. Cumulus://ID and Cognito both answer here. */
+/** OpenID discovery for an issuer. */
 export function cumulusDiscoveryUrl(issuer = cumulusIssuer()): string {
   return `${issuer.replace(/\/+$/, "")}/.well-known/openid-configuration`;
 }
@@ -69,7 +43,7 @@ export function cumulusDiscoveryUrl(issuer = cumulusIssuer()): string {
  * Where the signing keys are, without a network round trip:
  * `CUMULUS_OIDC_JWKS_URL` when set, the `/protocol/openid-connect/certs` path
  * for a `/realms/<name>` issuer (Cumulus://ID), and otherwise the standard
- * `/.well-known/jwks.json` that Cognito publishes. `fetchCumulusJwks` prefers discovery and falls back to this.
+ * `/.well-known/jwks.json` of any other OIDC issuer. `fetchCumulusJwks` prefers discovery and falls back to this.
  */
 export function cumulusJwksUrl(issuer = cumulusIssuer(), env: IssuerEnv = process.env): string {
   applyWorkerBindings();
@@ -132,7 +106,6 @@ export type VerifiedMailToken = {
  *   - A Cumulus://ID access token (`typ: at+jwt`) has none: the verified `sub`
  *     (the cid) is the tenant. When `audience` is given, the token's `aud` must
  *     include it, so a token minted for another product is refused.
- *   - A Cognito user-pool token has none either: its verified `sub` is the tenant.
  *
  * Anything else without a tenant claim (an ID token, say) is refused. Every
  * value comes out of the signature-checked token; none is read from the request.
@@ -153,7 +126,7 @@ export async function verifyCumulusToken(
   const tenantId =
     typeof claimed === "string" && claimed
       ? claimed
-      : accessToken || cognitoPoolFromIssuer(issuer)
+      : accessToken
         ? payload.sub
         : "";
   if (!tenantId) throw new Error("Verified token has no tenant_id");

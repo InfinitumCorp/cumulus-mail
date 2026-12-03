@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { SignJWT, exportJWK, generateKeyPair } from "jose";
 import {
   DEFAULT_CUMULUS_ISSUER,
-  cognitoIssuer,
-  cognitoPoolFromIssuer,
   createLocalJWKSet,
   cumulusDiscoveryUrl,
   cumulusIssuer,
@@ -13,14 +12,10 @@ import {
   verifyCumulusToken,
 } from "./cumulus-issuer.ts";
 
-const COGNITO_POOL_ISSUER = cognitoIssuer("us-east-1", "us-east-1_fRlMO7dna");
-
 function withoutIssuerEnv<T>(run: () => T): T {
   const keep = {
     CUMULUS_OIDC_ISSUER: process.env.CUMULUS_OIDC_ISSUER,
     CUMULUS_OIDC_JWKS_URL: process.env.CUMULUS_OIDC_JWKS_URL,
-    CUMULUS_COGNITO_REGION: process.env.CUMULUS_COGNITO_REGION,
-    CUMULUS_COGNITO_USER_POOL_ID: process.env.CUMULUS_COGNITO_USER_POOL_ID,
   };
   for (const name of Object.keys(keep)) delete process.env[name];
   try {
@@ -33,31 +28,32 @@ function withoutIssuerEnv<T>(run: () => T): T {
   }
 }
 
-test("the default issuer is Cumulus://ID's own realm, not a Cognito pool", () => {
+test("the default issuer is Cumulus://ID's own realm", () => {
   withoutIssuerEnv(() => {
     assert.equal(cumulusIssuer(), DEFAULT_CUMULUS_ISSUER);
     assert.equal(DEFAULT_CUMULUS_ISSUER, "https://id.cumuluscloud.app/realms/cumulus");
-    assert.equal(cognitoPoolFromIssuer(cumulusIssuer()), null);
   });
 });
 
-test("a Cognito pool is an opt-in override, and an explicit issuer always wins", () => {
+test("an explicit OIDC issuer wins; Cognito is not offered as an issuer", () => {
   assert.equal(cumulusIssuer({}), DEFAULT_CUMULUS_ISSUER);
   assert.equal(
-    cumulusIssuer({ CUMULUS_COGNITO_USER_POOL_ID: "eu-west-1_Abc123" }),
-    "https://cognito-idp.eu-west-1.amazonaws.com/eu-west-1_Abc123",
-  );
-  assert.equal(
-    cumulusIssuer({ CUMULUS_COGNITO_USER_POOL_ID: "eu-west-1_Abc123", CUMULUS_COGNITO_REGION: "eu-west-1" }),
-    "https://cognito-idp.eu-west-1.amazonaws.com/eu-west-1_Abc123",
-  );
-  assert.equal(
-    cumulusIssuer({ CUMULUS_OIDC_ISSUER: " https://id.example/realms/cumulus/ ", CUMULUS_COGNITO_USER_POOL_ID: "x" }),
+    cumulusIssuer({ CUMULUS_OIDC_ISSUER: " https://id.example/realms/cumulus/ " }),
     "https://id.example/realms/cumulus",
+  );
+  // The old Cognito settings are ignored: no pool is ever derived from them.
+  assert.equal(
+    cumulusIssuer({ CUMULUS_COGNITO_USER_POOL_ID: "eu-west-1_Abc123", CUMULUS_COGNITO_REGION: "eu-west-1" } as never),
+    DEFAULT_CUMULUS_ISSUER,
   );
 });
 
-test("discovery and JWKS hang off the issuer: realm certs for Cumulus://ID, jwks.json for Cognito", () => {
+test("the issuer module names no Cognito pool or provider", () => {
+  const source = readFileSync(new URL("./cumulus-issuer.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /cognito-idp|COGNITO_|cognitoPool|cognitoIssuer/);
+});
+
+test("discovery and JWKS hang off the issuer: realm certs for Cumulus://ID, jwks.json for other issuers", () => {
   assert.equal(
     cumulusDiscoveryUrl(DEFAULT_CUMULUS_ISSUER),
     "https://id.cumuluscloud.app/realms/cumulus/.well-known/openid-configuration",
@@ -66,13 +62,8 @@ test("discovery and JWKS hang off the issuer: realm certs for Cumulus://ID, jwks
     cumulusJwksUrl(DEFAULT_CUMULUS_ISSUER, {}),
     "https://id.cumuluscloud.app/realms/cumulus/protocol/openid-connect/certs",
   );
-  assert.equal(cumulusJwksUrl(COGNITO_POOL_ISSUER, {}), `${COGNITO_POOL_ISSUER}/.well-known/jwks.json`);
+  assert.equal(cumulusJwksUrl("https://id.example", {}), "https://id.example/.well-known/jwks.json");
   assert.equal(cumulusJwksUrl(DEFAULT_CUMULUS_ISSUER, { CUMULUS_OIDC_JWKS_URL: "https://keys.example/jwks" }), "https://keys.example/jwks");
-
-  assert.deepEqual(cognitoPoolFromIssuer(COGNITO_POOL_ISSUER), { region: "us-east-1", userPoolId: "us-east-1_fRlMO7dna" });
-  assert.equal(cognitoPoolFromIssuer(DEFAULT_CUMULUS_ISSUER), null);
-  // A pool id has to start with the region in the host, or it is not that pool.
-  assert.equal(cognitoPoolFromIssuer("https://cognito-idp.us-east-1.amazonaws.com/eu-west-1_Abc123"), null);
 });
 
 test("JWKS comes from discovery, and a document for another issuer is refused", async () => {
@@ -179,25 +170,18 @@ test("a tenant_id claim still decides the tenant for another configured issuer",
   await assert.rejects(() => verifyCumulusToken(noTenant, { issuer, keys }), /tenant_id/);
 });
 
-test("an opt-in Cognito token without tenant_id is scoped to its verified subject", async () => {
+test("a token from another issuer is refused, even one with a Cognito-style pool claim", async () => {
   const { privateKey, publicKey } = await generateKeyPair("RS256");
   const jwk = await exportJWK(publicKey);
-  jwk.kid = "cognito-test";
+  jwk.kid = "other-test";
   const keys = createLocalJWKSet({ keys: [jwk] });
-  const issuer = COGNITO_POOL_ISSUER;
-  const sign = (claims: Record<string, unknown>) =>
-    new SignJWT(claims)
-      .setProtectedHeader({ alg: "RS256", kid: "cognito-test" })
-      .setIssuer(issuer)
+  const sign = (iss: string) =>
+    new SignJWT({ "cognito:username": "ada" })
+      .setProtectedHeader({ alg: "RS256", kid: "other-test" })
+      .setIssuer(iss)
       .setSubject("11111111-2222-3333-4444-555555555555")
       .setExpirationTime("2h")
       .sign(privateKey);
-
-  const plain = await verifyCumulusToken(await sign({ "cognito:username": "ada" }), { issuer, keys, audience: "cumulus-mail" });
-  assert.equal(plain.tenantId, "11111111-2222-3333-4444-555555555555");
-  assert.equal(plain.tenantId, plain.subject);
-
-  // A pre-token-generation trigger that adds the claim still decides the tenant.
-  const mapped = await verifyCumulusToken(await sign({ "custom:tenant_id": "tenant-ada" }), { issuer, keys });
-  assert.equal(mapped.tenantId, "tenant-ada");
+  const cognitoIss = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_fRlMO7dna";
+  await assert.rejects(async () => verifyCumulusToken(await sign(cognitoIss), { issuer: DEFAULT_CUMULUS_ISSUER, keys, audience: "cumulus-mail" }));
 });

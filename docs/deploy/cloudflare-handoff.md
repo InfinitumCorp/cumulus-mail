@@ -138,7 +138,7 @@ issuer:   https://id.cumuluscloud.app/realms/cumulus
 jwks_uri: https://id.cumuluscloud.app/realms/cumulus/protocol/openid-connect/certs
 ```
 
-Discovery is `/.well-known/openid-configuration` under the issuer, and Mail reads `jwks_uri` from it. Tokens are signed with ES256. A Cumulus://ID access token has `typ: at+jwt`, `sub` = the cid, and `aud` = the client id (`CID_CLIENT_ID`, default `cumulus-mail`); Mail refuses one minted for another client, and the verified `sub` is the tenant (there is no `tenant_id` claim). Name any other OIDC issuer with `CUMULUS_OIDC_ISSUER` and override the JWKS URL with `CUMULUS_OIDC_JWKS_URL`; a token from such an issuer needs a verified `tenant_id` claim. An Amazon Cognito user pool is opt-in only: set `CUMULUS_COGNITO_USER_POOL_ID` (and `CUMULUS_COGNITO_REGION` when it is not the prefix of the pool id); its verified `sub` (or `custom:tenant_id`) is the tenant.
+Discovery is `/.well-known/openid-configuration` under the issuer, and Mail reads `jwks_uri` from it. Tokens are signed with ES256. A Cumulus://ID access token has `typ: at+jwt`, `sub` = the cid, and `aud` = the client id (`CID_CLIENT_ID`, default `cumulus-mail`); Mail refuses one minted for another client, and the verified `sub` is the tenant (there is no `tenant_id` claim). Name any other OIDC issuer with `CUMULUS_OIDC_ISSUER` and override the JWKS URL with `CUMULUS_OIDC_JWKS_URL`; a token from such an issuer needs a verified `tenant_id` claim. Amazon Cognito is not offered as a sign-in or token issuer for any Cumulus product; there is no Cognito setting. Existing user records are kept as they are.
 
 ## 7. Deploy steps
 

@@ -157,8 +157,8 @@ test("issuers: a live token issuer and sign-in pass; a 404, a mismatched issuer 
   });
   const good = await checkIssuers(live, {}, { region: "us" });
   assert.deepEqual(missingNames(good), []);
-  const cognito = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_fRlMO7dna";
-  const dead = await checkIssuers(answer({ [`${cognito}/.well-known/openid-configuration`]: 404, "https://id.cumuluscloud.app/.well-known/openid-configuration": { issuer: realm } }), { CUMULUS_OIDC_ISSUER: cognito }, { region: "us" });
+  const deadIssuer = "https://id.example/realms/dead";
+  const dead = await checkIssuers(answer({ [`${deadIssuer}/.well-known/openid-configuration`]: 404, "https://id.cumuluscloud.app/.well-known/openid-configuration": { issuer: realm } }), { CUMULUS_OIDC_ISSUER: deadIssuer }, { region: "us" });
   assert.match(missingNames(dead)[0], /answers 404/);
   const base = await checkIssuers(live, { CUMULUS_OIDC_ISSUER: "https://id.cumuluscloud.app" }, { region: "us" });
   assert.match(missingNames(base)[0], /names issuer https:\/\/id\.cumuluscloud\.app\/realms\/cumulus/);
