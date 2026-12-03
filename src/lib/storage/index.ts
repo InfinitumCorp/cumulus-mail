@@ -1,7 +1,8 @@
 import { join } from "node:path";
 import { applyWorkerBindings } from "../cloudflare-env.ts";
 import { sha256Hex } from "./adapter.ts";
-import { openSeal, seal, sealingKeysFromEnv, type Keys } from "./crypto.ts";
+import { sealingKeysFromEnv, type Keys } from "./crypto.ts";
+import { cascadeMasterFromEnv, openAtRest, sealAtRest } from "./at-rest.ts";
 import {
   BlobNotFoundError,
   createFilesystemDriver,
@@ -47,14 +48,15 @@ export function createStorageDriver(env: NodeJS.ProcessEnv = process.env): Stora
 }
 
 /** Encrypt every byte before it reaches the driver. Decrypt on read. */
-export function createSealedDriver(inner: StorageDriver, masterKey: Keys): StorageDriver {
+export function createSealedDriver(inner: StorageDriver, masterKey: Keys, master512: Uint8Array | null = null): StorageDriver {
   return {
     kind: inner.kind,
     async put(tenantId, blobId, bytes) {
-      await inner.put(tenantId, blobId, seal(masterKey, tenantId, bytes));
+      // v2 (512-bit cascade) when MAIL_ENC_KEY_512 is set; otherwise v1 as before (at-rest.ts).
+      await inner.put(tenantId, blobId, sealAtRest(masterKey, master512, tenantId, bytes));
     },
     async get(tenantId, blobId) {
-      return openSeal(masterKey, tenantId, await inner.get(tenantId, blobId));
+      return openAtRest(masterKey, master512, tenantId, await inner.get(tenantId, blobId));
     },
     async delete(tenantId, blobId) {
       await inner.delete(tenantId, blobId);
@@ -77,7 +79,7 @@ export function openTenantStorage(
   tenantId: string,
   inner: StorageDriver = createStorageDriver(),
 ): TenantBlobs {
-  const driver = createSealedDriver(inner, sealingKeysFromEnv());
+  const driver = createSealedDriver(inner, sealingKeysFromEnv(), cascadeMasterFromEnv());
   return {
     async put(plaintext) {
       const blobId = newBlobId();

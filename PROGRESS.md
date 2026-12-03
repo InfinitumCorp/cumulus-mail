@@ -2,6 +2,15 @@
 
 Branch `feat/suite-12h`. Newest first. Times Europe/Moscow.
 
+## 3 December 2026, 512-bit at-rest sealing wired in (Claude Code)
+
+- `src/lib/storage/at-rest.ts` seals stored blobs with the `cumulus-enc-v2` cascade (AES-256-GCM then ChaCha20-Poly1305, HKDF-SHA-512 sub-keys) when `MAIL_ENC_KEY_512` (64 bytes, hex or base64) is set. Without it the sealed driver keeps writing v1, so this changes nothing until the key is configured. Reads accept both formats; a v2 value without the key is refused.
+- `upgradeAtRest` re-seals a v1 value to v2 (the migration path). Documented in the README as "512-bit key material (AES-256-GCM + ChaCha20-Poly1305 cascade, HKDF-SHA-512)". There is no AES-512 claim anywhere.
+- Tests: 20 pass in `at-rest.test.ts` and `cascade.test.ts` (round trip, bit flips fail, wrong key, tenant or purpose fails, nonce uniqueness, migration, key length).
+- Not done yet: no migration command runs over existing stored data; the encrypted-mail (end-to-end) layer and HRVST/AdMob work are separate items.
+- Checks: `tsc --noEmit` clean, ESLint clean on `src/lib/storage`.
+- Cognito: no sign-in or token path offers it (commit 314dc9f). Remaining mentions are "not offered" statements and tests that pin that.
+
 ## 3 December 2026, AdMob ad privacy hook (Claude Code)
 
 - Native AdMob shell (`CumulusAds`, Android and iOS) uses Google TEST ids by default, marked TEST in `apps/capacitor/android/app/build.gradle`. Production ids come only from Gradle properties / env and are not in git.

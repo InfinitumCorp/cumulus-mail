@@ -14,7 +14,7 @@
  *   nonce_aes (12) | nonce_chacha (12)
  *   ChaCha20-Poly1305( key_chacha, nonce_chacha, aad, AES-256-GCM( key_aes, nonce_aes, aad, plaintext ) )
  *
- * This module is not wired into stored data yet; the migration to it is tracked in PROGRESS.md.
+ * Wired in by at-rest.ts: the sealed driver writes this format when MAIL_ENC_KEY_512 is set, and reads both.
  */
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
 
