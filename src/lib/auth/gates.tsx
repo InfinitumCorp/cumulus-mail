@@ -3,6 +3,7 @@ import { Navigate } from "@tanstack/react-router";
 import { SIGN_IN_PROVIDERS, authEnabled, signIn, signOut } from "./client";
 import { hasGateSessionMarker } from "./gate-session-marker";
 import { resolveSignInGateState } from "./sign-in-gate";
+import { socialSignInHint, type SocialProvider } from "./social-providers";
 import { signInErrorFromUrl, signInErrorKind, type SignInErrorKind } from "./sign-in-errors";
 import { useCurrentUser, useCurrentUserState } from "./use-current-user";
 
@@ -71,6 +72,19 @@ export function SignInGate({
 export function SignInButtons() {
   const [error, setError] = useState<SignInErrorKind | null>(null);
   const [busy, setBusy] = useState(false);
+  const [social, setSocial] = useState<SocialProvider[]>([]);
+  // Google and Apple are offered inside Cumulus ID; name them only if its provider list says so.
+  useEffect(() => {
+    let live = true;
+    fetch("/api/social-providers")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((b: { providers?: SocialProvider[] } | null) => live && setSocial(Array.isArray(b?.providers) ? b.providers : []))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
+  const hint = socialSignInHint(social);
   // A sign-in that failed at Cumulus ID comes back here with ?error=…: say so, then tidy the URL.
   useEffect(() => {
     const kind = signInErrorFromUrl(window.location.search);
@@ -122,6 +136,7 @@ export function SignInButtons() {
           )}
         </p>
       )}
+      {hint ? <p className="text-xs opacity-60">{hint}</p> : null}
       <p className="mt-2 text-xs opacity-60">
         Lost access to your Cumulus ID? Recover it at Cumulus ID first. Your mail stays here and opens again when you sign in.
       </p>

@@ -430,6 +430,8 @@ export default {
   "Preparing…": "Preparing…",
   "previous ·": "previous ·",
   "Primary": "Primary",
+  "Privacy": "Privacy",
+  "Privacy notice": "Privacy notice",
   "Private by default.": "Private by default.",
   "Pro, monthly": "Pro, monthly",
   "Pro, yearly": "Pro, yearly",
@@ -1411,6 +1413,8 @@ export default {
   "Import cancelled. Nothing was copied.": "Импорт отменён. Ничего не скопировано.",
   "Imported {0} messages into the Inbox, labelled Imported.": "Импортировано писем во «Входящие»: {0}, с меткой Imported.",
   "Imported 1 message into the Inbox, labelled Imported.": "Импортировано 1 письмо во «Входящие», с меткой Imported.",
-  "Nothing new to import. Those messages are already here.": "Нового для импорта нет. Эти письма уже здесь."
+  "Nothing new to import. Those messages are already here.": "Нового для импорта нет. Эти письма уже здесь.",
+  "Privacy": "Конфиденциальность",
+  "Privacy notice": "Уведомление о конфиденциальности"
  }
 };

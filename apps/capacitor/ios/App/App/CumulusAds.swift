@@ -1,4 +1,5 @@
 import UIKit
+import AppTrackingTransparency
 import Capacitor
 import GoogleMobileAds
 import UserMessagingPlatform
@@ -40,11 +41,27 @@ final class CumulusAds: NSObject, BannerViewDelegate, FullScreenContentDelegate 
             guard let controller else { return }
             ConsentForm.loadAndPresentIfRequired(from: controller) { formError in
                 if let formError { NSLog("CumulusAds consent form: \(formError.localizedDescription)") }
-                if ConsentInformation.shared.canRequestAds { self?.start() }
+                if ConsentInformation.shared.canRequestAds { self?.askTrackingThenStart() }
             }
         }
         // Consent given in an earlier session: no need to wait for the update.
-        if ConsentInformation.shared.canRequestAds { start() }
+        if ConsentInformation.shared.canRequestAds { askTrackingThenStart() }
+    }
+
+    /// App Tracking Transparency comes before the first ad request, so personalized ads need the person's yes.
+    /// Whatever the answer, ads start: without permission the SDK serves non-personalized ads (no IDFA).
+    private func askTrackingThenStart() {
+        guard !started else { return }
+        if ATTrackingManager.trackingAuthorizationStatus == .notDetermined {
+            // The system only shows the prompt while the app is active.
+            DispatchQueue.main.async { [weak self] in
+                ATTrackingManager.requestTrackingAuthorization { _ in
+                    DispatchQueue.main.async { self?.start() }
+                }
+            }
+        } else {
+            start()
+        }
     }
 
     private func start() {

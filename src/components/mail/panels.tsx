@@ -323,6 +323,12 @@ export function AccountPanel({
                 <AccountDeletionControls />
               </dd>
             </div>
+            <div className="grid grid-cols-[120px_1fr] gap-3 border-b border-line py-4">
+              <dt className="text-muted">Privacy</dt>
+              <dd>
+                <a href="/legal/privacy" className="underline underline-offset-4">Privacy notice</a>
+              </dd>
+            </div>
             <div className="border-b border-line py-4">
               <dt className="text-muted">Aliases</dt>
               <dd className="mt-3 flex flex-col gap-2">

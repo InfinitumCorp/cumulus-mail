@@ -30,6 +30,10 @@
 	<string>$(ADMOB_BANNER_ID)</string>
 	<key>CumulusAdMobInterstitialID</key>
 	<string>$(ADMOB_INTERSTITIAL_ID)</string>
+	<key>NSUserTrackingUsageDescription</key>
+	<string>Cumulus Mail shows ads. Allowing tracking lets Google show ads that are more relevant to you. Your mail is never used for ads.</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>SKAdNetworkItems</key>
 	<array>
 		<dict>

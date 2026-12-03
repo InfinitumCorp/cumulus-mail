@@ -2,6 +2,18 @@
 
 Branch `feat/suite-12h`. Newest first. Times Europe/Moscow.
 
+## 3 December 2026, store launch rules (Claude Code)
+
+Per `STORE-LAUNCH-RULES.md`:
+
+- **Sign-in**: still Cumulus ID only. The sign-in screen names Google and Apple ("Use your Cumulus ID, Google or Apple account") only for providers that `<issuer>/api/auth/providers` lists, read server-side through `/api/social-providers` (empty list when the issuer is unreachable or the shape is unknown). No direct Google/Apple buttons: Cumulus ID has no `provider=` hint on authorize yet, and this app adds no Google or Apple SDK.
+- **Account deletion**: in-app control already existed (Settings, Delete, 7-day grace). Added the public `/account/delete` page (en/ru) for Play's deletion-URL field.
+- **Privacy**: `/legal/privacy` now exists on the US copy (`src/lib/legal/privacy-us.ts`, a visible noindex draft until `MAIL_LEGAL_US_REVIEWED=yes`; the owner must have it checked). Settings has a Privacy link. `docs/play-data-safety.md` matches the code.
+- **iOS**: `PrivacyInfo.xcprivacy` (collected data, AdMob tracking domains, UserDefaults CA92.1, file timestamp C617.1, boot time 35F9.1), `NSUserTrackingUsageDescription`, ATT requested after UMP and before the first ad request (ads start either way; without permission they are non-personalized), `ITSAppUsesNonExemptEncryption=false`. Not built here (no Xcode on this PC); CI builds it on macOS.
+- **Android**: `allowBackup=false`; targetSdk 36; permissions INTERNET only; UMP before ads (existing). Gate on DESKTOP-TUMOL3M: `cap sync android`, `assembleDebug`, `testDebugUnitTest`, `lint` all BUILD SUCCESSFUL. No device attached (`adb devices` empty), so no install/logcat check this round.
+- **Consent gate needed for store review**: HRVST (and Amplitude) are always on with no consent; Play and App Store review would need a gate on web, Android and iOS builds. Code unchanged, awaiting William's decision.
+- Not done, needs William: production AdMob ids, Apple Sign in credentials (on the Cumulus ID server), a UMP "privacy options" re-entry point, reviewed privacy text.
+
 ## 3 December 2026, Android versionCode (Claude Code)
 
 - **Android `versionCode` 5, `versionName` 1.0.5** (was 1 / 1.0). The test phone has `app.cumuluscloud.mail` at versionCode 4, so 1 was refused as a downgrade.

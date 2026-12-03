@@ -12,10 +12,12 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as LogoutRouteImport } from './routes/logout'
+import { Route as AccountDeleteRouteImport } from './routes/account/delete'
 import { Route as ApiCidEventsRouteImport } from './routes/api/cid-events'
 import { Route as ApiCspReportRouteImport } from './routes/api/csp-report'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
 import { Route as ApiRtcRouteImport } from './routes/api/rtc'
+import { Route as ApiSocialProvidersRouteImport } from './routes/api/social-providers'
 import { Route as LegalDocRouteImport } from './routes/legal/$doc'
 import { Route as PTokenRouteImport } from './routes/p.$token'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
@@ -51,6 +53,11 @@ const LogoutRoute = LogoutRouteImport.update({
   path: '/logout',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AccountDeleteRoute = AccountDeleteRouteImport.update({
+  id: '/account/delete',
+  path: '/account/delete',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiCidEventsRoute = ApiCidEventsRouteImport.update({
   id: '/api/cid-events',
   path: '/api/cid-events',
@@ -69,6 +76,11 @@ const ApiHealthRoute = ApiHealthRouteImport.update({
 const ApiRtcRoute = ApiRtcRouteImport.update({
   id: '/api/rtc',
   path: '/api/rtc',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiSocialProvidersRoute = ApiSocialProvidersRouteImport.update({
+  id: '/api/social-providers',
+  path: '/api/social-providers',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LegalDocRoute = LegalDocRouteImport.update({
@@ -172,10 +184,12 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
   '/logout': typeof LogoutRoute
+  '/account/delete': typeof AccountDeleteRoute
   '/api/cid-events': typeof ApiCidEventsRoute
   '/api/csp-report': typeof ApiCspReportRoute
   '/api/health': typeof ApiHealthRoute
   '/api/rtc': typeof ApiRtcRoute
+  '/api/social-providers': typeof ApiSocialProvidersRoute
   '/legal/$doc': typeof LegalDocRoute
   '/p/$token': typeof PTokenRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -200,10 +214,12 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
   '/logout': typeof LogoutRoute
+  '/account/delete': typeof AccountDeleteRoute
   '/api/cid-events': typeof ApiCidEventsRoute
   '/api/csp-report': typeof ApiCspReportRoute
   '/api/health': typeof ApiHealthRoute
   '/api/rtc': typeof ApiRtcRoute
+  '/api/social-providers': typeof ApiSocialProvidersRoute
   '/legal/$doc': typeof LegalDocRoute
   '/p/$token': typeof PTokenRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -229,10 +245,12 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
   '/logout': typeof LogoutRoute
+  '/account/delete': typeof AccountDeleteRoute
   '/api/cid-events': typeof ApiCidEventsRoute
   '/api/csp-report': typeof ApiCspReportRoute
   '/api/health': typeof ApiHealthRoute
   '/api/rtc': typeof ApiRtcRoute
+  '/api/social-providers': typeof ApiSocialProvidersRoute
   '/legal/$doc': typeof LegalDocRoute
   '/p/$token': typeof PTokenRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -259,10 +277,12 @@ export interface FileRouteTypes {
     | '/'
     | '/login'
     | '/logout'
+    | '/account/delete'
     | '/api/cid-events'
     | '/api/csp-report'
     | '/api/health'
     | '/api/rtc'
+    | '/api/social-providers'
     | '/legal/$doc'
     | '/p/$token'
     | '/api/auth/$'
@@ -287,10 +307,12 @@ export interface FileRouteTypes {
     | '/'
     | '/login'
     | '/logout'
+    | '/account/delete'
     | '/api/cid-events'
     | '/api/csp-report'
     | '/api/health'
     | '/api/rtc'
+    | '/api/social-providers'
     | '/legal/$doc'
     | '/p/$token'
     | '/api/auth/$'
@@ -315,10 +337,12 @@ export interface FileRouteTypes {
     | '/'
     | '/login'
     | '/logout'
+    | '/account/delete'
     | '/api/cid-events'
     | '/api/csp-report'
     | '/api/health'
     | '/api/rtc'
+    | '/api/social-providers'
     | '/legal/$doc'
     | '/p/$token'
     | '/api/auth/$'
@@ -344,10 +368,12 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   LoginRoute: typeof LoginRoute
   LogoutRoute: typeof LogoutRoute
+  AccountDeleteRoute: typeof AccountDeleteRoute
   ApiCidEventsRoute: typeof ApiCidEventsRoute
   ApiCspReportRoute: typeof ApiCspReportRoute
   ApiHealthRoute: typeof ApiHealthRoute
   ApiRtcRoute: typeof ApiRtcRoute
+  ApiSocialProvidersRoute: typeof ApiSocialProvidersRoute
   LegalDocRoute: typeof LegalDocRoute
   PTokenRoute: typeof PTokenRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
@@ -392,6 +418,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LogoutRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/account/delete': {
+      id: '/account/delete'
+      path: '/account/delete'
+      fullPath: '/account/delete'
+      preLoaderRoute: typeof AccountDeleteRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/cid-events': {
       id: '/api/cid-events'
       path: '/api/cid-events'
@@ -418,6 +451,13 @@ declare module '@tanstack/react-router' {
       path: '/api/rtc'
       fullPath: '/api/rtc'
       preLoaderRoute: typeof ApiRtcRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/social-providers': {
+      id: '/api/social-providers'
+      path: '/api/social-providers'
+      fullPath: '/api/social-providers'
+      preLoaderRoute: typeof ApiSocialProvidersRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/legal/$doc': {
@@ -560,10 +600,12 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   LoginRoute: LoginRoute,
   LogoutRoute: LogoutRoute,
+  AccountDeleteRoute: AccountDeleteRoute,
   ApiCidEventsRoute: ApiCidEventsRoute,
   ApiCspReportRoute: ApiCspReportRoute,
   ApiHealthRoute: ApiHealthRoute,
   ApiRtcRoute: ApiRtcRoute,
+  ApiSocialProvidersRoute: ApiSocialProvidersRoute,
   LegalDocRoute: LegalDocRoute,
   PTokenRoute: PTokenRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,

@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		AD00C0A1000000000000000C /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = AD00C0A1000000000000000B /* PrivacyInfo.xcprivacy */; };
 		AD00C0A10000000000000002 /* CumulusAds.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD00C0A10000000000000001 /* CumulusAds.swift */; };
 		AD00C0A10000000000000004 /* CumulusBridgeViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD00C0A10000000000000003 /* CumulusBridgeViewController.swift */; };
 		AD00C0A10000000000000009 /* GoogleMobileAds in Frameworks */ = {isa = PBXBuildFile; productRef = AD00C0A10000000000000007 /* GoogleMobileAds */; };
@@ -23,6 +24,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		AD00C0A1000000000000000B /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		AD00C0A10000000000000001 /* CumulusAds.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CumulusAds.swift; sourceTree = "<group>"; };
 		AD00C0A10000000000000003 /* CumulusBridgeViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CumulusBridgeViewController.swift; sourceTree = "<group>"; };
 		2FAD9762203C412B000D30F8 /* config.xml */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = config.xml; sourceTree = "<group>"; };
@@ -74,6 +76,7 @@
 			children = (
 				9582B6822FE993A50072D4E8 /* SceneDelegate.swift */,
 				AD00C0A10000000000000001 /* CumulusAds.swift */,
+				AD00C0A1000000000000000B /* PrivacyInfo.xcprivacy */,
 				AD00C0A10000000000000003 /* CumulusBridgeViewController.swift */,
 				50379B222058CBB4000EE86E /* capacitor.config.json */,
 				504EC3071FED79650016851F /* AppDelegate.swift */,
@@ -159,6 +162,7 @@
 				504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */,
 				50B271D11FEDC1A000F3C39B /* public in Resources */,
 				504EC30F1FED79650016851F /* Assets.xcassets in Resources */,
+				AD00C0A1000000000000000C /* PrivacyInfo.xcprivacy in Resources */,
 				50379B232058CBB4000EE86E /* capacitor.config.json in Resources */,
 				504EC30D1FED79650016851F /* Main.storyboard in Resources */,
 				2FAD9763203C412B000D30F8 /* config.xml in Resources */,
