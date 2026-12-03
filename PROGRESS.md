@@ -2,6 +2,13 @@
 
 Branch `feat/suite-12h`. Newest first. Times Europe/Moscow.
 
+## 3 December 2026, end-to-end mail core (Claude Code)
+
+- `src/lib/mail/e2e/seal.ts` (`cumulus-e2e-v1`): per-message 512-bit key, sealed with the cumulus-enc-v2 cascade; wrapped per device with hybrid X448 + ML-KEM-1024 (@noble/post-quantum), combined by HKDF-SHA-512; envelope signed with Ed448; safety number = SHA-512 fingerprint.
+- Tests (9, `seal.test.ts`): round trip, tampering fails, wrong sender fails the signature, unlisted recipient and impostor fail, envelope holds no plaintext or private keys, fresh nonces, key rotation, safety number.
+- Not done yet: wiring into compose/send/receive, key directory publication through Cumulus ID, multi-device sync, the compose lock indicator, and the non-Cumulus fallback UI.
+- Checks: `tsc --noEmit` clean, ESLint clean on the new files.
+
 ## 3 December 2026, 512-bit at-rest sealing wired in (Claude Code)
 
 - `src/lib/storage/at-rest.ts` seals stored blobs with the `cumulus-enc-v2` cascade (AES-256-GCM then ChaCha20-Poly1305, HKDF-SHA-512 sub-keys) when `MAIL_ENC_KEY_512` (64 bytes, hex or base64) is set. Without it the sealed driver keeps writing v1, so this changes nothing until the key is configured. Reads accept both formats; a v2 value without the key is refused.
