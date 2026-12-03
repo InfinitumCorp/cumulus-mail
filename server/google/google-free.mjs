@@ -8,7 +8,42 @@ const BASE = "https://generativelanguage.googleapis.com/v1beta";
 const LIST_TTL = 6 * 3600_000;
 const GEO_COOLDOWN = 3600_000;
 const STATIC_FALLBACK = ["gemini-flash-latest", "gemini-flash-lite-latest"];
-const DROP = /embed|tts|image|audio|live|robotics|computer-use|imagen|veo|aqa|learnlm/i;
+const DROP = /embed|tts|image|nano-banana|lyria|omni|transcribe|robotics|computer-use|antigravity|deep-research|customtools|live|audio|imagen|veo|aqa|learnlm/i;
+const DAY = 24 * 3600_000;
+const ZERO_QUOTA = /limit:\s*0\b|check your plan and billing/i;
+
+/** Removes leading <thought>/<think> blocks (Gemma 4 prefixes its replies with one). */
+export function stripThoughts(text) {
+  return String(text)
+    .replace(/^\s*(?:<(thought|think)>[\s\S]*?<\/(?:thought|think)>\s*)+/i, "")
+    .replace(/<think>[\s\S]*?<\/think>/g, "")
+    .trim();
+}
+
+/** Streaming form: feed chunks, get text to emit. Holds back until a leading thought block closes. */
+export function createThoughtStripper() {
+  let buf = "";
+  let state = "start"; // start -> (inside) -> pass
+  return function push(chunk, final = false) {
+    if (state === "pass") return chunk;
+    buf += chunk;
+    for (;;) {
+      const t = buf.replace(/^\s+/, "");
+      const open = /^<(thought|think)>/i.exec(t);
+      if (open) {
+        const end = t.toLowerCase().indexOf(`</${open[1].toLowerCase()}>`);
+        if (end < 0) return final ? ((buf = ""), "") : "";
+        buf = t.slice(end + open[0].length + 1).replace(/^\s+/, "");
+        continue;
+      }
+      if (!final && t.length < 9 && "<thought>".startsWith(t.toLowerCase()) && t) return "";
+      state = "pass";
+      const out = buf;
+      buf = "";
+      return out;
+    }
+  };
+}
 
 export class GoogleUnavailable extends Error {}
 
@@ -25,6 +60,7 @@ const size = (id) => {
 function family(id) {
   if (/^gemma/.test(id)) return "gemma";
   if (!/^gemini/.test(id)) return null;
+  if (/^gemini-4-/.test(id)) return "g4";
   if (/flash-lite/.test(id)) return "lite";
   if (/flash/.test(id)) return "flash";
   if (/pro/.test(id)) return "pro";
@@ -36,7 +72,7 @@ export function rankModels(list) {
   const entries = (Array.isArray(list) ? list : list?.models || []).map((m) =>
     typeof m === "string" ? { id: m, ok: true } : { id: String(m.name || "").replace(/^models\//, ""), ok: (m.supportedGenerationMethods || []).includes("generateContent") },
   );
-  const groups = { pro: [], flash: [], lite: [], gemma: [] };
+  const groups = { g4: [], pro: [], flash: [], lite: [], gemma: [] };
   for (const { id, ok } of entries) {
     if (!ok || !id || DROP.test(id)) continue;
     const f = family(id);
@@ -51,12 +87,16 @@ export function rankModels(list) {
     a.localeCompare(b);
   for (const g of Object.values(groups)) g.sort(order);
   const uniq = (ids) => [...new Set(ids)];
+  const g31 = groups.gemma.filter((id) => /^gemma-4-31b/.test(id));
+  const g26 = groups.gemma.filter((id) => /^gemma-4-26b/.test(id));
+  const gRest = groups.gemma.filter((id) => !g31.includes(id) && !g26.includes(id));
+  const liteLatest = groups.lite.filter((id) => id === "gemini-flash-lite-latest");
+  const lite = [...groups.lite.filter((id) => !liteLatest.includes(id)), ...liteLatest];
   return {
-    smart: uniq([...groups.pro, ...groups.flash, ...groups.gemma]),
-    fast: uniq([...groups.lite, ...groups.flash, ...groups.gemma]),
+    smart: uniq([...groups.g4, ...groups.flash, ...groups.pro, ...g31, ...lite, ...g26, ...gRest]),
+    fast: uniq([...lite, ...g26, ...g31, ...groups.flash, ...gRest]),
   };
 }
-
 
 /** A Google free-tier client. `now` and `fetch` are injectable for tests. */
 export function createGoogleFree({ apiKey, env = {}, fetch: fetchImpl, now = () => Date.now(), timeoutMs = 20_000 } = {}) {
@@ -125,14 +165,18 @@ export function createGoogleFree({ apiKey, env = {}, fetch: fetchImpl, now = () 
           throw new GoogleUnavailable("Gemini is not available from this location.");
         }
         const retry = Number(res.headers?.get?.("retry-after"));
-        const wait = res.status === 404 ? 600_000 : res.status === 429 ? Math.max(30_000, (retry || 0) * 1000) : retry ? retry * 1000 : 60_000;
+        const wait =
+          res.status === 429 && ZERO_QUOTA.test(text) ? DAY // no free quota for this model at all
+          : res.status === 404 ? 600_000
+          : res.status === 429 ? Math.max(30_000, (retry || 0) * 1000)
+          : retry ? retry * 1000 : 60_000; // 503 "high demand": about a minute
         coolDown(model, wait);
         errors.push(`${model}: HTTP ${res.status}`);
         continue;
       }
       const body = await res.json().catch(() => null);
       const c = body?.choices?.[0]?.message?.content;
-      const out = (typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => p?.text || "").join("") : "").replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+      const out = stripThoughts(typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => p?.text || "").join("") : "");
       if (out) return out;
       errors.push(`${model}: empty`);
     }

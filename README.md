@@ -65,10 +65,13 @@ When `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) is set, the server's AI paths (SCALV
 Google first and keep OmniRoute / `AI_BASE_URL` as the fallback chain. The key is a Google AI Studio key from a
 project on theinfinitumcorp@gmail.com; it lives only on the server and never reaches a client.
 
-- **auto/best**: the model list is fetched at first use (cached ~6h). "Best" ranks newest Pro, Flash, then Gemma;
-  "auto" ranks newest Flash-Lite, Flash, then Gemma. Stable beats preview. `GEMINI_SMART_MODEL` / `GEMINI_FAST_MODEL`
-  pin a model; `GEMINI_MODELS_JSON` is the fallback list if the list call fails.
+- **auto/best**: the model list is fetched at first use (cached ~6h); TTS, image, audio, live, embedding and other
+  non-chat models are never chosen. "Best" ranks gemini-4-*, newest Flash, newest Pro, gemma-4-31b-it, newest Flash-Lite,
+  gemma-4-26b-a4b-it. "Auto" ranks Flash-Lite, gemma-4-26b-a4b-it, gemma-4-31b-it, then Flash. Stable beats preview.
+  `GEMINI_SMART_MODEL` / `GEMINI_FAST_MODEL` pin a model; `GEMINI_MODELS_JSON` is the fallback list if the list call fails.
+- **Gemma**: a leading `<thought>` block is stripped from replies.
 - **Failover**: 429, 403, 404, 5xx or a timeout cools that model down and tries the next, then the existing providers.
+  A 503 cools it ~60 s; a zero-quota 429 (no free Pro quota) cools it 24 h.
 - **Russia**: the Gemini API does not serve Russia. A "User location is not supported" reply cools Google for an hour and
   the other providers answer. Nothing here proxies around the block.
 - **Privacy**: end-to-end-encrypted mail is never sent to a model. The Gemini free tier lets Google use prompts to
