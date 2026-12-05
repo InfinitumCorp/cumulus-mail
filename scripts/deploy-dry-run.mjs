@@ -15,6 +15,7 @@ import { readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { gzipSync } from "node:zlib";
 import { readFileSync } from "node:fs";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { main as guard } from "./deploy-guard.mjs";
 import { projectRoot } from "./nitro-preset.mjs";
 
@@ -79,7 +80,10 @@ export function run(targets = ["inbound", "api"]) {
   return ok;
 }
 
-if (process.argv[1] && import.meta.url.endsWith("deploy-dry-run.mjs")) {
+// Run the CLI only when this very script (not a test or another importer) is the
+// entrypoint. A suffix check on import.meta.url would match the module's own URL on
+// every import, so compare the invoked path directly (as with-app-env.mjs does).
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const asked = process.argv.slice(2).filter((a) => a === "api" || a === "inbound");
   process.exit(run(asked.length ? asked : undefined) ? 0 : 1);
 }
