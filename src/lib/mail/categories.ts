@@ -208,21 +208,46 @@ function publicIpv4([a, b, c]: number[]): boolean {
   return true;
 }
 
+/** Eight hextets, with a trailing dotted IPv4 part folded in and a zone id dropped. */
+function ipv6Groups(ip: string): number[] | null {
+  let s = ip.toLowerCase().replace(/%.*$/, "");
+  const v4 = /(\d+\.\d+\.\d+\.\d+)$/.exec(s);
+  if (v4) {
+    const p = ipv4Parts(v4[1]);
+    if (!p) return null;
+    s = `${s.slice(0, -v4[1].length)}${((p[0]! << 8) | p[1]!).toString(16)}:${((p[2]! << 8) | p[3]!).toString(16)}`;
+  }
+  const parts = s.split("::");
+  if (parts.length > 2) return null;
+  const head = parts[0] ? parts[0].split(":") : [];
+  const tail = parts.length === 2 && parts[1] ? parts[1].split(":") : [];
+  const missing = 8 - head.length - tail.length;
+  if (parts.length === 1 ? head.length !== 8 : missing < 1) return null;
+  const raw = [...head, ...(parts.length === 2 ? Array<string>(missing).fill("0") : []), ...tail];
+  if (raw.length !== 8 || raw.some((h) => !/^[0-9a-f]{1,4}$/.test(h))) return null;
+  return raw.map((h) => Number.parseInt(h, 16));
+}
+
 /** True only for globally routable unicast addresses. Anything unparsable counts as not public. */
 export function isPublicAddress(ip: string): boolean {
   const v4 = ipv4Parts(ip);
   if (v4) return publicIpv4(v4);
-  const lower = ip.toLowerCase().replace(/^\[|\]$/g, "");
-  if (!lower.includes(":")) return false;
-  // IPv4-mapped / NAT64 forms carry an IPv4 address at the end: judge that address.
-  const tail = /(?:^::ffff:|^64:ff9b::)(\d+\.\d+\.\d+\.\d+)$/.exec(lower);
-  if (tail) return publicIpv4(ipv4Parts(tail[1]!) ?? [0]);
-  if (lower === "::" || lower === "::1") return false;
-  const first = Number.parseInt(lower.split(":")[0] || "0", 16);
-  if ((first & 0xfe00) === 0xfc00) return false; // unique local fc00::/7
-  if ((first & 0xffc0) === 0xfe80) return false; // link-local fe80::/10
-  if ((first & 0xff00) === 0xff00) return false; // multicast
-  if (lower.startsWith("2001:db8:") || lower.startsWith("2001:0db8:")) return false; // documentation
+  if (!ip.includes(":")) return false;
+  const g = ipv6Groups(ip);
+  if (!g) return false;
+  const zeros = (n: number) => g.slice(0, n).every((x) => x === 0);
+  const v4public = (i: number) => publicIpv4([g[i]! >> 8, g[i]! & 255, g[i + 1]! >> 8, g[i + 1]! & 255]);
+  // Hex and dotted forms of the same address must agree: ::ffff:7f00:1 is 127.0.0.1.
+  if (zeros(5) && g[5] === 0xffff) return v4public(6);
+  if (zeros(6)) return false; // ::, ::1, and deprecated IPv4-compatible
+  if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((x) => x === 0)) return v4public(6); // NAT64
+  if (g[0] === 0x64 && g[1] === 0xff9b) return false; // local-use NAT64
+  if (g[0] === 0x2002) return v4public(1); // 6to4
+  if (g[0] === 0x2001 && (g[1] === 0 || g[1] === 0xdb8)) return false; // Teredo, documentation
+  if (g[0] === 0x100 && zeros(4)) return false; // discard
+  if ((g[0]! & 0xfe00) === 0xfc00) return false; // unique local fc00::/7
+  if ((g[0]! & 0xffc0) === 0xfe80 || (g[0]! & 0xffc0) === 0xfec0) return false; // link-local, site-local
+  if ((g[0]! & 0xff00) === 0xff00) return false; // multicast
   return true;
 }
 
