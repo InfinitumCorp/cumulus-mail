@@ -66,7 +66,7 @@ test("deploy workflows run only by hand, in a reviewed environment, through the 
   const deploys = readdirSync(dir).filter((file) => file.startsWith("deploy-"));
   assert.ok(deploys.includes("deploy-cloudflare.yml"));
   for (const file of deploys) {
-    const text = readFileSync(join(dir, file), "utf8");
+    const text = readFileSync(join(dir, file), "utf8").replace(/\r\n/g, "\n");
     const on = text.slice(text.indexOf("\non:"), text.indexOf("\n", text.indexOf("\non:") + 5) + 200);
     assert.match(text, /\non:\n {2}workflow_dispatch:/, `${file} must be manual`);
     assert.equal(/\n {2}(push|pull_request|pull_request_target|schedule|workflow_run):/.test(on), false, `${file} must not run on push`);

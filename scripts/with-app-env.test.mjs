@@ -119,11 +119,22 @@ test("a signal-killed command is never reported as success", async () => {
   );
 });
 
-test("the CLI still runs when invoked through a symlinked path", async () => {
+test("the CLI still runs when invoked through a symlinked path", async (t) => {
   // node realpaths import.meta.url but not process.argv[1], so a raw comparison
   // turns the wrapper into a no-op that exits 0 without starting anything.
   const link = join(mkdtempSync(join(tmpdir(), "app-env-link-")), "scripts");
-  symlinkSync(join(projectRoot(), "scripts"), link);
+  try {
+    symlinkSync(join(projectRoot(), "scripts"), link);
+  } catch (err) {
+    // Directory symlinks need the SeCreateSymbolicLinkPrivilege; without it
+    // (Windows, no Developer Mode / admin) the mechanism itself is unavailable,
+    // so the test cannot run — skip it honestly instead of failing.
+    if (err.code === "EPERM" || err.code === "EACCES" || err.code === "ENOTSUP") {
+      t.skip(`directory symlinks not permitted (${err.code})`);
+      return;
+    }
+    throw err;
+  }
   const root = makeWorkspace('{"VITE_AUTH_ENABLED":"false"}');
   const env = { ...process.env, GROK_APP_ENV_ROOT: root };
   delete env.VITE_AUTH_ENABLED;

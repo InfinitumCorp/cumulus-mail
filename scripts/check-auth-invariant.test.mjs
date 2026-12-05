@@ -100,11 +100,22 @@ test("the build side resolves a workspace app-env", () => {
   assert.equal(buildAuthEnabled(bare, {}), true);
 });
 
-test("the CLI reports rather than silently passing when run via a symlink", async () => {
+test("the CLI reports rather than silently passing when run via a symlink", async (t) => {
   // A check whose exit code is the whole signal must never no-op to 0 because
   // process.argv[1] came in through a symlinked path.
   const link = join(mkdtempSync(join(tmpdir(), "auth-invariant-link-")), "scripts");
-  symlinkSync(join(projectRoot(), "scripts"), link);
+  try {
+    symlinkSync(join(projectRoot(), "scripts"), link);
+  } catch (err) {
+    // Directory symlinks need the SeCreateSymbolicLinkPrivilege; without it
+    // (Windows, no Developer Mode / admin) the mechanism itself is unavailable,
+    // so the test cannot run — skip it honestly instead of failing.
+    if (err.code === "EPERM" || err.code === "EACCES" || err.code === "ENOTSUP") {
+      t.skip(`directory symlinks not permitted (${err.code})`);
+      return;
+    }
+    throw err;
+  }
   const error = await promisify(execFile)(process.execPath, [
     join(link, "check-auth-invariant.mjs"),
     "--dev-url",

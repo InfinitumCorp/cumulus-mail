@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import pg from "pg";
 
-const script = new URL("./migrate.mjs", import.meta.url).pathname;
+// .pathname on Windows yields "/C:/...", which Node cannot resolve as a module
+// (it looks for "C:\C:\..."). fileURLToPath returns a real filesystem path.
+const script = fileURLToPath(new URL("./migrate.mjs", import.meta.url));
 const run = (env, args = ["--status"]) =>
   spawnSync(process.execPath, [script, ...args], { env: { ...process.env, ...env }, encoding: "utf8" });
 

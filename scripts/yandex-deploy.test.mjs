@@ -33,7 +33,7 @@ test("the RU settings file has region ru-central1, Yandex storage, the ru host a
   const env = read("deploy/yandex/ru.env.example");
   const plain = Object.fromEntries(
     env
-      .split("\n")
+      .split(/\r?\n/)
       .filter((line) => /^[A-Z_][A-Z0-9_]*=/.test(line))
       .map((line) => line.split(/=(.*)/s).slice(0, 2)),
   );
@@ -61,7 +61,7 @@ test("the deploy script asks before acting and takes secrets only as Lockbox ref
 });
 
 test("the RU deploy workflow is manual, main-only, reviewed, and keeps app secrets in Lockbox", () => {
-  const text = read(".github/workflows/deploy-yandex.yml");
+  const text = read(".github/workflows/deploy-yandex.yml").replace(/\r\n/g, "\n");
   assert.match(text, /\non:\n {2}workflow_dispatch:/);
   assert.equal(/\n {2}(push|pull_request|pull_request_target|schedule|workflow_run):/.test(text), false);
   assert.match(text, /\n {4}environment: production-ru\n/);

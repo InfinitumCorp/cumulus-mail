@@ -17,7 +17,11 @@ test("every English UI string has a Russian translation (fails on any missing ru
 
 test("en.json and catalogs.js are current (run node scripts/i18n-extract.mjs after changing UI text)", () => {
   assert.deepEqual(read("en.json"), extractAll());
-  assert.equal(readFileSync(join(projectRoot(), "src/i18n/catalogs.js"), "utf8"), catalogsModule(locales));
+  // Compare on LF: a CRLF checkout (Windows, autocrlf) must not fail the diff.
+  assert.equal(
+    readFileSync(join(projectRoot(), "src/i18n/catalogs.js"), "utf8").replace(/\r\n/g, "\n"),
+    catalogsModule(locales),
+  );
 });
 
 test("ru keeps every {n} placeholder of its English key", () => {
