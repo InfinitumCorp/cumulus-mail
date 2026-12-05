@@ -1,6 +1,16 @@
 import type { SmtpDial, SmtpSocket } from "./smtp.ts";
 
 /**
+ * SNI options for connecting to `host`. Node forbids setting `servername` to an IP address
+ * (ERR_INVALID_ARG_VALUE); when dialing an IP literal, the option is simply omitted and the
+ * certificate is verified against the IP by the default identity check.
+ */
+const sniOptions = async (host: string): Promise<{ servername?: string }> => {
+  const net = await import("node:net");
+  return net.isIP(host) ? {} : { servername: host };
+};
+
+/**
  * SmtpDial for Node (and Workers with nodejs_compat) over node:net / node:tls.
  * Imported lazily so nothing opens a socket unless SMTP is configured.
  */
@@ -8,7 +18,7 @@ export const dialNode: SmtpDial = async (host, port, implicitTls) => {
   const net = await import("node:net");
   const tls = await import("node:tls");
   let socket: import("node:net").Socket = implicitTls
-    ? tls.connect({ host, port, servername: host })
+    ? tls.connect({ host, port, ...(await sniOptions(host)) })
     : net.connect({ host, port });
   await new Promise<void>((resolve, reject) => {
     socket.once(implicitTls ? "secureConnect" : "connect", () => resolve());
@@ -58,7 +68,7 @@ export const dialNode: SmtpDial = async (host, port, implicitTls) => {
       }),
     startTls: async () => {
       socket.removeAllListeners("data");
-      const upgraded = tls.connect({ socket, servername: host });
+      const upgraded = tls.connect({ socket, ...(await sniOptions(host)) });
       await new Promise<void>((resolve, reject) => {
         upgraded.once("secureConnect", () => resolve());
         upgraded.once("error", reject);
