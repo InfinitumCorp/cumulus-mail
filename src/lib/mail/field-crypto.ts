@@ -1,4 +1,4 @@
-import { masterKeyFromEnv, openSeal, seal, sealingKeysFromEnv, type Keys } from "../storage/crypto.ts";
+import { masterKeyFromEnv, openSeal, sealingKeysFromEnv, type Keys } from "../storage/crypto.ts";
 import { tenantKey } from "../storage/crypto.ts";
 import {
   inf512MasterFromEnv,
