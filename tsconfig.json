@@ -32,7 +32,8 @@
   "include": [
     "src",
     "server",
-    "workers"
+    "workers",
+    "third_party"
   ],
   "exclude": ["src/i18n/*.js"]
 }

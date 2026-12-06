@@ -47,7 +47,7 @@ test("upload, list and download round-trip through the sealed storage", async (t
   assert.equal(listed[0]!.id, file.id);
   // The stored name and folder are sealed: the raw column is not the plaintext.
   const rows = await db.query<{ name_enc: string }>(`select name_enc from cumulus_mail.drive_files where tenant_id = $1`, [TENANT]);
-  assert.ok(rows[0]!.name_enc.startsWith("cm1."));
+  assert.ok(rows[0]!.name_enc.startsWith("cm2."));
 
   const read = await readDriveFile(db, storage, TENANT, file.id);
   assert.equal(read.name, "notes.txt");

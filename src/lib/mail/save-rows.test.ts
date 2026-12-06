@@ -177,8 +177,8 @@ test("a save still repairs older rows: plaintext fields are sealed, a missing se
   const before = await rows(tenant);
   await save(tenant, { ...box, ...read }, read.messages);
   const now = await rows(tenant);
-  assert.match(now.get("m-0")!.body, /^cm1\./, "the plaintext body is sealed by the save");
-  assert.match(now.get("m-0")!.subject, /^cm1\./);
+  assert.match(now.get("m-0")!.body, /^cm2\./, "the plaintext body is sealed by the save");
+  assert.match(now.get("m-0")!.subject, /^cm2\./);
   assert.equal(now.get("m-2")!.body, before.get("m-2")!.body, "a current row is still kept");
   assert.deepEqual((await searchMessages(harness.db, tenant, "zebram1")).hits.map((h) => h.id), ["m-1"]);
   assert.deepEqual((await searchMessages(harness.db, tenant, "kiwi")).hits.map((h) => h.id), ["m-0"]);

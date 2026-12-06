@@ -116,6 +116,10 @@ export function sealWith(ring: Keyring, tenantId: string, plaintext: Uint8Array,
 export function sealedKeyId(sealed: Uint8Array): number | null {
   if (sealed[0] === 1 && sealed.byteLength >= 1 + 12 + 16) return 0;
   if (sealed[0] === 2 && sealed.byteLength >= 2 + 12 + 16) return sealed[1]!;
+  // inf512-v1 ("INF5" magic): the envelope carries no key id; rekey.ts resolves it against the ring.
+  if (sealed.length >= 8 && sealed[0] === 0x49 && sealed[1] === 0x4e && sealed[2] === 0x46 && sealed[3] === 0x35) {
+    return 0;
+  }
   return null;
 }
 
