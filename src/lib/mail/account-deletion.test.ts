@@ -11,7 +11,8 @@ import {
   tenantTables,
 } from "./account-deletion.ts";
 import { openMailbox } from "./mailbox.ts";
-import { runScheduledJobsOn } from "./scheduled-jobs.ts";
+import { runScheduledJobsOn, ScheduledJobsError } from "./scheduled-jobs.ts";
+import type { OutboundConfig } from "./outbound/config.ts";
 import type { MailMessage } from "./model.ts";
 import { insertAttachment, insertMessage } from "./records.ts";
 import { createSuppressionList } from "./suppression.ts";
@@ -220,4 +221,33 @@ test("the shared scheduled jobs (also run by POST /api/cron/tick on the Russia c
   assert.ok(report.deletions.purged >= 1, JSON.stringify(report.deletions));
   assert.equal(report.outbound, null);
   assert.deepEqual(await leftovers("del-via-cron"), {});
+});
+
+test("a failing scheduled job does not stop the others; the run still fails, with the report", async () => {
+  const { db, storageFor } = harness;
+  await populate("del-after-broken-queue");
+  const now = new Date("2032-01-01T00:00:00Z");
+  await requestDeletion(db, "del-after-broken-queue", now);
+  const brokenQueueDb: typeof db = {
+    ...db,
+    query: (text, params) =>
+      /set status = 'sending'/.test(text) ? Promise.reject(new Error("queue table is locked")) : db.query(text, params),
+  };
+  const errors: string[] = [];
+  const original = console.error;
+  console.error = (line: unknown) => errors.push(String(line));
+  let caught: unknown;
+  try {
+    await runScheduledJobsOn(brokenQueueDb, storageFor, now.getTime() + GRACE_MS, { outbound: {} as OutboundConfig });
+  } catch (error) {
+    caught = error;
+  } finally {
+    console.error = original;
+  }
+  assert.ok(caught instanceof ScheduledJobsError, String(caught));
+  assert.deepEqual(caught.failures.map((item) => item.job), ["outbound"]);
+  assert.ok(caught.report.deletions.purged >= 1, JSON.stringify(caught.report));
+  assert.equal(caught.report.outbound, null);
+  assert.deepEqual(await leftovers("del-after-broken-queue"), {}, "the deletion still ran");
+  assert.ok(errors.some((line) => line.includes("mail.schedule.stage_failed") && line.includes("outbound")));
 });

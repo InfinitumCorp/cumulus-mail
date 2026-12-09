@@ -52,14 +52,15 @@ export type ScheduledJobFailure = { job: string; error: unknown };
 
 /** Some jobs of a run failed; `report` holds what the others did. */
 export class ScheduledJobsError extends Error {
-  constructor(
-    readonly failures: ScheduledJobFailure[],
-    readonly report: ScheduledJobsReport,
-  ) {
+  readonly failures: ScheduledJobFailure[];
+  readonly report: ScheduledJobsReport;
+  constructor(failures: ScheduledJobFailure[], report: ScheduledJobsReport) {
     super(`scheduled jobs failed: ${failures.map((item) => `${item.job}: ${jobErrorText(item.error)}`).join("; ")}`, {
       cause: failures[0]?.error,
     });
     this.name = "ScheduledJobsError";
+    this.failures = failures;
+    this.report = report;
   }
 }
 
