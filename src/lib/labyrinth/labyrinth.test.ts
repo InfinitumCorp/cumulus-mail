@@ -22,3 +22,15 @@ test("Mail runtime relay never treats Better Auth or preview identity as a CID c
     assert.equal((response as Response).status, 401);
   } finally { if (previous === undefined) delete process.env.LBRNTH_ENDPOINT; else process.env.LBRNTH_ENDPOINT = previous; }
 });
+test("Mail relay answers 400 (not 502) to a body that is not JSON, without calling upstream", async () => {
+  const { proxyLabyrinthRequest } = await import("./proxy.ts");
+  const request = new Request("https://mail.example/api/labyrinth", {
+    method: "POST",
+    headers: { authorization: "Bearer lbrnth_session", "content-type": "application/json", "x-labyrinth": "1" },
+    body: "{not json",
+  });
+  const response = await proxyLabyrinthRequest(request, "https://cid.example/api/labyrinth", "cumulus-mail", async () => {
+    throw new Error("must not call upstream");
+  });
+  assert.equal(response.status, 400);
+});
