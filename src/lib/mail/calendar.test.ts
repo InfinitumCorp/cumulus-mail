@@ -122,6 +122,10 @@ test("invites carry the rule, UID and organizer; the REPLY round-trips", () => {
   // A REPLY is not shown as a new invite.
   assert.equal(parseInvite(reply), null);
   assert.equal(parseReply(INVITE), null);
+  // A title with a lone CR (from a hostile invite) cannot add a property line to the reply.
+  const hostile = buildReply({ ...invite, title: "Hi\rATTENDEE:mailto:x@evil.example" }, { name: "A", email: "a@b.example" }, "ACCEPTED");
+  assert.equal(/\r(?!\n)/.test(hostile), false);
+  assert.match(hostile, /\r\nSUMMARY:Hi\\nATTENDEE:mailto:x@evil.example\r\n/);
   assert.throws(() => buildReply({ ...invite, organizer: undefined }, { name: "A", email: "a@b.example" }, "ACCEPTED"), /no organizer/);
 });
 

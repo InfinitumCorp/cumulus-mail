@@ -95,6 +95,13 @@ test("a title with a line break cannot start a new property", () => {
 
 test("text escaping and folding", () => {
   assert.equal(icsText("a\\b;c,d\ne"), "a\\\\b\\;c\\,d\\ne");
+  // A lone CR must not start a new property line (e.g. an injected ATTENDEE or URL).
+  assert.equal(icsText("Lunch\rURL:https://evil.example"), "Lunch\\nURL:https://evil.example");
+  assert.equal(icsText("a\r\nb\tc\u0000d"), "a\\nb\tcd");
+  assert.equal(icsText(undefined), "");
+  const ics = feedIcs([{ id: "e1", title: "x\rATTENDEE:mailto:a@b.c", sort: "2030-01-01T10:00:00Z" } as never], "n");
+  assert.equal(ics.split("\r\n").some((line) => line.startsWith("ATTENDEE")), false);
+  assert.equal(/\r(?!\n)/.test(ics), false, "no lone CR anywhere in the feed");
   const folded = foldIcs(`SUMMARY:${"Ж".repeat(60)}`);
   assert.equal(folded.replace(/\r\n /g, ""), `SUMMARY:${"Ж".repeat(60)}`);
   for (const part of folded.split("\r\n ")) assert.ok(new TextEncoder().encode(part).length <= 75);

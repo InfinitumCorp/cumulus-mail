@@ -118,8 +118,15 @@ export function parseInvite(text: string): CalEvent | null {
 
 export type PartStat = "ACCEPTED" | "TENTATIVE" | "DECLINED";
 
+/** RFC 5545 TEXT escaping; every line break (CRLF, lone CR or LF) becomes `\n`, other controls are dropped. */
 function icsText(value: string): string {
-  return value.replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r?\n/g, "\\n");
+  return value
+    .replace(/\\/g, "\\\\")
+    .replace(/;/g, "\\;")
+    .replace(/,/g, "\\,")
+    .replace(/\r\n|\r|\n/g, "\\n")
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "");
 }
 
 function icsStamp(date: Date): string {
