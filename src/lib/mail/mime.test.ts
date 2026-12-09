@@ -248,3 +248,11 @@ test("address lists split outside quotes, and a huge To header parses in linear 
   assert.equal(parseAddressList(huge).length, 100_000);
   assert.ok(Date.now() - started < 2000, "parsed quickly");
 });
+
+test("an address part of repeated angle brackets parses in linear time", () => {
+  assert.deepEqual(parseAddressList("Jane Doe <jane@example.org>"), [{ name: "Jane Doe", email: "jane@example.org" }]);
+  const started = Date.now();
+  parseAddressList("<".repeat(60_000));
+  parseAddressList(`${"<".repeat(60_000)}a>`);
+  assert.ok(Date.now() - started < 1000, "parsed quickly");
+});
