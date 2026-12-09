@@ -71,8 +71,10 @@ export function parseSieve(source: string, folders: CustomFolder[] = []): SieveR
           actions.push({ type: "label", label: label.slice(0, 80) });
           continue;
         }
-        if (FOLDERS.has(target)) {
-          actions.push({ type: "folder", folder: target as "inbox" | "archive" | "trash" | "quarantine" });
+        // RFC 5228: "INBOX" is case-insensitive; system folder names can't be custom folder names.
+        const system = target.toLowerCase();
+        if (FOLDERS.has(system)) {
+          actions.push({ type: "folder", folder: system as "inbox" | "archive" | "trash" | "quarantine" });
           continue;
         }
         const custom = folderByName(folders, target.startsWith("folder:") ? target.slice("folder:".length) : target);

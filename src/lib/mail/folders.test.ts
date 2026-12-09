@@ -151,6 +151,14 @@ test("Sieve fileinto targets a custom folder by name", () => {
   assert.equal(applySieve(msg("x", "inbox"), 'if header :contains "From" "vyral" {\n  fileinto "archive";\n}').folder, "archive");
 });
 
+test("Sieve fileinto matches system folders case-insensitively (RFC 5228 INBOX)", () => {
+  const rules = parseSieve(['if header :is "From" "a@example.org" {', '  fileinto "INBOX";', '  fileinto "Archive";', "}"].join("\n"));
+  assert.deepEqual(rules[0]?.actions, [
+    { type: "folder", folder: "inbox" },
+    { type: "folder", folder: "archive" },
+  ]);
+});
+
 let harness: Awaited<ReturnType<typeof createHarness>>;
 
 before(async () => {
