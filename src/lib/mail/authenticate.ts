@@ -25,6 +25,13 @@ export function resolverFrom(resolve: DnsResolve): DNSResolver {
  */
 export const liveResolver: DNSResolver = resolverFrom(async (name, rrtype) => {
   const dns = await import("node:dns/promises");
+  // The per-type calls (each already in dns.resolve's shape) are what Workers' node:dns implements.
+  if (rrtype === "TXT") return dns.resolveTxt(name);
+  if (rrtype === "MX") return dns.resolveMx(name);
+  if (rrtype === "A") return dns.resolve4(name);
+  if (rrtype === "AAAA") return dns.resolve6(name);
+  if (rrtype === "PTR") return dns.resolvePtr(name);
+  if (rrtype === "CNAME") return dns.resolveCname(name);
   return dns.resolve(name, rrtype);
 });
 
