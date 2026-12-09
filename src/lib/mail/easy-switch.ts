@@ -9,6 +9,8 @@ const GOOGLE_LIST = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
 const MS_AUTH = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize";
 const MS_TOKEN = "https://login.microsoftonline.com/common/oauth2/v2.0/token";
 const MS_LIST = "https://graph.microsoft.com/v1.0/me/messages";
+/** Each call to Google or Microsoft during an import; a stalled provider must not hold the request open. */
+const PROVIDER_TIMEOUT_MS = 20_000;
 
 /**
  * Off unless MAIL_PROVIDER_IMPORT=on as well as the provider's client: the provider sends the person
@@ -91,6 +93,7 @@ export async function exchangeCode(
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body,
+    signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
   });
   if (!response.ok) throw new Error("The provider refused the code");
   const json = (await response.json()) as TokenResponse;
@@ -140,18 +143,19 @@ export function messagesFromGraph(rows: Array<{ id?: string; from?: { emailAddre
 
 export async function listProviderMessages(provider: ImportProvider, accessToken: string, fetcher: typeof fetch): Promise<MailMessage[]> {
   if (provider === "google") {
-    const list = await fetcher(`${GOOGLE_LIST}?maxResults=20`, { headers: { authorization: `Bearer ${accessToken}` } });
+    const list = await fetcher(`${GOOGLE_LIST}?maxResults=20`, { headers: { authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS) });
     if (!list.ok) throw new Error("Gmail refused the mailbox read");
     const ids = ((await list.json()) as { messages?: Array<{ id: string }> }).messages ?? [];
     const pages = [];
     for (const item of ids.slice(0, 20)) {
-      const one = await fetcher(`${GOOGLE_LIST}/${item.id}?format=full`, { headers: { authorization: `Bearer ${accessToken}` } });
+      const one = await fetcher(`${GOOGLE_LIST}/${item.id}?format=full`, { headers: { authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS) });
       if (one.ok) pages.push((await one.json()) as Parameters<typeof messagesFromGmail>[0][number]);
     }
     return messagesFromGmail(pages);
   }
   const list = await fetcher(`${MS_LIST}?$top=20&$select=id,subject,bodyPreview,from,receivedDateTime`, {
     headers: { authorization: `Bearer ${accessToken}` },
+    signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
   });
   if (!list.ok) throw new Error("Outlook refused the mailbox read");
   const rows = ((await list.json()) as { value?: Parameters<typeof messagesFromGraph>[0] }).value ?? [];
