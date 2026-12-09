@@ -27,6 +27,34 @@ function field(lines: string[], name: string): string {
   return "";
 }
 
+/**
+ * The first VEVENT's own property lines. VTIMEZONE comes before it in Outlook and Google invites and
+ * carries its own DTSTART (1601/1970) and a yearly RRULE; a nested VALARM has its own SUMMARY.
+ * Neither may be read as the event's. Calendar-level lines (METHOD) are read from the whole text.
+ */
+function eventLines(lines: string[]): string[] {
+  const out: string[] = [];
+  let inEvent = false;
+  let depth = 0;
+  for (const line of lines) {
+    const upper = line.trim().toUpperCase();
+    if (!inEvent) {
+      inEvent = upper === "BEGIN:VEVENT";
+      continue;
+    }
+    if (depth === 0 && upper === "END:VEVENT") break;
+    if (upper.startsWith("BEGIN:")) depth += 1;
+    else if (upper.startsWith("END:")) depth = Math.max(0, depth - 1);
+    else if (depth === 0) out.push(line);
+  }
+  return out;
+}
+
+/** RFC 5545 TEXT unescaping for a one-line field: `\,` `\;` `\\` become the character, `\n` a space. */
+function textValue(value: string): string {
+  return value.replace(/\\([\\;,nN])/g, (_, char: string) => (char === "n" || char === "N" ? " " : char)).replace(/\s+/g, " ").trim();
+}
+
 /** Offset (ms) of an IANA zone at a UTC instant, from Intl. Null for an unknown zone. */
 function zoneOffset(zone: string, utcMs: number): number | null {
   let parts: Intl.DateTimeFormatPart[];
@@ -73,10 +101,11 @@ function whenLabel(line: string): { label: string; sort: string } {
 /** Read a single VEVENT from an invite body or a text/calendar part. */
 export function parseInvite(text: string): CalEvent | null {
   if (!/BEGIN:VCALENDAR/i.test(text) || !/BEGIN:VEVENT/i.test(text)) return null;
-  const lines = unfold(text);
+  const all = unfold(text);
   // A REPLY is someone's answer to an invite, not an invite.
-  if (field(lines, "METHOD").toUpperCase() === "REPLY") return null;
-  const title = field(lines, "SUMMARY");
+  if (field(all, "METHOD").toUpperCase() === "REPLY") return null;
+  const lines = eventLines(all);
+  const title = textValue(field(lines, "SUMMARY"));
   if (!title) return null;
   const start = lines.find((line) => line.toUpperCase().startsWith("DTSTART"));
   const when = whenLabel(start ?? "");
@@ -105,7 +134,7 @@ export function parseInvite(text: string): CalEvent | null {
     id: `ics-${uid.replace(/[^A-Za-z0-9_.:-]/g, "").slice(0, 60) || "event"}`,
     title: title.slice(0, 200),
     whenLabel: parsedRule ? `${when.label} · ${describeRule(parsedRule)}` : when.label,
-    where: field(lines, "LOCATION").slice(0, 200),
+    where: textValue(field(lines, "LOCATION")).slice(0, 200),
     with: organizer.slice(0, 200) || "Calendar invite",
     sort: when.sort,
     ...(parsedRule ? { rrule: rule.slice(0, 300) } : {}),
@@ -162,8 +191,9 @@ export function buildReply(
 /** Read an iTIP REPLY: who answered which event, and how. */
 export function parseReply(text: string): { uid: string; attendee: string; partstat: PartStat } | null {
   if (!/BEGIN:VCALENDAR/i.test(text)) return null;
-  const lines = unfold(text);
-  if (field(lines, "METHOD").toUpperCase() !== "REPLY") return null;
+  const all = unfold(text);
+  if (field(all, "METHOD").toUpperCase() !== "REPLY") return null;
+  const lines = eventLines(all);
   const line = lines.find((item) => /^ATTENDEE[;:]/i.test(item)) ?? "";
   const partstat = /;PARTSTAT=([A-Z-]+)/i.exec(line)?.[1]?.toUpperCase();
   if (partstat !== "ACCEPTED" && partstat !== "TENTATIVE" && partstat !== "DECLINED") return null;

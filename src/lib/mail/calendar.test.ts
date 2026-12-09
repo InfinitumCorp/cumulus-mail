@@ -239,3 +239,42 @@ test("EXDATE removes occurrences (still counted toward COUNT) and survives setti
   // A one-off event ignores EXDATE.
   assert.equal(parseInvite(ics.replace("RRULE:FREQ=WEEKLY;COUNT=4\r\n", ""))?.exdates, undefined);
 });
+
+test("parseInvite reads the VEVENT only: VTIMEZONE and VALARM lines don't leak in; TEXT is unescaped", () => {
+  // Outlook / Google shape: VTIMEZONE (own DTSTART + yearly RRULE) before the VEVENT, a VALARM inside it.
+  const ics = [
+    "BEGIN:VCALENDAR",
+    "METHOD:REQUEST",
+    "BEGIN:VTIMEZONE",
+    "TZID:Europe/Moscow",
+    "BEGIN:STANDARD",
+    "DTSTART:16010101T000000",
+    "RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU",
+    "TZOFFSETFROM:+0300",
+    "TZOFFSETTO:+0300",
+    "END:STANDARD",
+    "END:VTIMEZONE",
+    "BEGIN:VEVENT",
+    "UID:q4-review-1",
+    "SUMMARY:Q4 review\\, budget\\; plan",
+    "DTSTART;TZID=Europe/Moscow:20261215T100000",
+    "LOCATION:Room 1\\nFloor 2",
+    "ORGANIZER;CN=Priya:mailto:priya@vyral.london",
+    "BEGIN:VALARM",
+    "ACTION:DISPLAY",
+    "SUMMARY:Reminder",
+    "END:VALARM",
+    "END:VEVENT",
+    "END:VCALENDAR",
+  ].join("\r\n");
+  const invite = parseInvite(ics);
+  assert.ok(invite);
+  assert.equal(invite.sort, "2026-12-15T07:00:00.000Z");
+  assert.equal(invite.rrule, undefined);
+  assert.equal(invite.title, "Q4 review, budget; plan");
+  assert.equal(invite.where, "Room 1 Floor 2");
+  assert.equal(invite.uid, "q4-review-1");
+  // The answer still round-trips (title re-escaped once, not twice).
+  const reply = buildReply(invite, { name: "A", email: "a@b.example" }, "ACCEPTED");
+  assert.ok(reply.includes("SUMMARY:Q4 review\\, budget\\; plan\r\n"));
+});
