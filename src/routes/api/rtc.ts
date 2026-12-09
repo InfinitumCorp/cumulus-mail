@@ -66,8 +66,15 @@ async function errorResponse(error: unknown): Promise<Response> {
   if (error instanceof TenantAccessError) return new Response("Forbidden", { status: 403 });
   if (error instanceof Error && error.name === "RoomFullError") return new Response(message, { status: 409 });
   if (error instanceof Error && error.name === "RateLimitedError") return new Response(message, { status: 429 });
-  return new Response(message || "Bad request", { status: 400 });
+  if (error instanceof Error && error.name === "UnauthorizedError") return new Response("Unauthorized", { status: 401 });
+  if (BAD_REQUEST.has(message)) return new Response(message, { status: 400 });
+  // A failure on our side (database, storage): its message may name internals, so it is logged, not sent.
+  console.error(JSON.stringify({ event: "meet.rtc.failed", error: error instanceof Error ? error.name : "unknown" }));
+  return new Response("Server error", { status: 500 });
 }
+
+/** The request-shape errors the meeting functions throw (src/lib/mail/mailbox.server.ts meet*ForSession). */
+const BAD_REQUEST = new Set(["Bad meeting request", "Bad signal"]);
 
 export const Route = createFileRoute("/api/rtc")({
   server: {
