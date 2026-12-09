@@ -48,3 +48,20 @@ test("a page whose body fails mid-read is skipped, not thrown", async () => {
   const crawl = createCrawler({ fetch: fake as typeof fetch });
   assert.equal(await crawl("https://broken.example/page"), null);
 });
+
+test("isPublicUrl refuses trailing-dot private names, 6to4 and benchmark addresses", async () => {
+  const { isPublicUrl } = await import("../../../server/search/search.mjs");
+  for (const url of [
+    "http://localhost./",
+    "http://metadata.google.internal./computeMetadata/v1/",
+    "http://printer.local./",
+    "http://[2002:7f00:1::]/",
+    "http://198.18.0.1/",
+    "http://127.0.0.1./",
+  ]) {
+    assert.equal(isPublicUrl(url), false, url);
+  }
+  for (const url of ["https://example.com/", "https://example.com./", "http://[2001:db8::1]/", "https://93.184.216.34/"]) {
+    assert.equal(isPublicUrl(url), true, url);
+  }
+});
