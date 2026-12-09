@@ -5,6 +5,7 @@ import { exportMailbox, importMailbox } from "./backup.ts";
 import { bytesToBase64 } from "./bytes.ts";
 import { openMailbox, readAttachment, writeSnapshot } from "./mailbox.ts";
 import { readSnapshot } from "./records.ts";
+import { createSuppressionList } from "./suppression.ts";
 import { createHarness, profile } from "./test-support.ts";
 import type { MailMessage } from "./model.ts";
 
@@ -136,4 +137,26 @@ test("drive files ride along in the backup and come back on import", async () =>
   const { driveFiles: _gone, ...old } = backup;
   await importMailbox(db, storageFor, "bak-cy", old);
   assert.deepEqual(await listDriveFiles(db, "bak-cy"), []);
+});
+
+test("a malformed backup is refused before anything is written", async () => {
+  const db = harness.db;
+  await openMailbox(db, "bak-dee", profile("bak-dee", "dee@cumulus.test"));
+  await createSuppressionList(db, "bak-dee").add("kept@example.org", "kept");
+  const base = await exportMailbox(db, harness.storageFor("bak-dee"), "bak-dee");
+  const broken = [
+    { ...base, blobs: [{ objectKey: "k", dataBase64: "" }] },
+    { ...base, messages: [{ id: "m1", folder: "inbox" }] },
+    { ...base, suppressions: [{ address: "a@example.org" }] },
+    { ...base, deliveredIds: [42] },
+    { ...base, attachments: "nope" },
+  ];
+  for (const backup of broken) {
+    await assert.rejects(
+      () => importMailbox(db, harness.storageFor, "bak-dee", backup as unknown as typeof base),
+      /Unsupported mailbox backup/,
+    );
+  }
+  const left = await db.query<{ reason: string }>(`select reason from cumulus_mail.suppressions where tenant_id = $1`, ["bak-dee"]);
+  assert.deepEqual(left.map((row) => row.reason), ["kept"]);
 });
