@@ -9,7 +9,7 @@ import { betterAuth } from "better-auth";
 import { memoryAdapter } from "better-auth/adapters/memory";
 import { authRateLimit, deployedTrustedOrigins } from "./auth/auth-settings.ts";
 import { csrfRefusal } from "./csrf.ts";
-import { ACTION_LIMITS, RateLimitedError, resetActionLimits, takeAction } from "./rate-limit.ts";
+import { ACTION_LIMITS, actionRefusal, RateLimitedError, resetActionLimits, takeAction } from "./rate-limit.ts";
 
 const root = join(import.meta.dirname, "..", "..");
 const headers = (h: Record<string, string>) => new Headers(h);
@@ -191,6 +191,25 @@ test("rate limits: SCALVS briefs are limited per user", () => {
   const [limit] = ACTION_LIMITS.brief;
   for (let i = 0; i < limit; i += 1) takeAction("brief-user", "brief", 0);
   assert.throws(() => takeAction("brief-user", "brief", 1), RateLimitedError);
+});
+
+test("rate limits: @scalvs, @search and @conjure starts are limited per user and answer { error }", () => {
+  for (const [file, action] of [
+    ["src/lib/mail/scalvs.ts", "scalvs"],
+    ["src/lib/mail/web-search.ts", "search"],
+    ["src/lib/mail/conjure.ts", "conjure"],
+  ] as const) {
+    const source = readFileSync(join(root, file), "utf8");
+    assert.ok(source.includes(`actionRefusal(context.userId, "${action}")`), file);
+    const [limit] = ACTION_LIMITS[action];
+    for (let i = 0; i < limit; i += 1) assert.equal(actionRefusal(`${action}-user`, action, 0), null);
+    assert.match(actionRefusal(`${action}-user`, action, 1) ?? "", /^Too many .+ Try again in \d+ s\.$/);
+    assert.equal(actionRefusal("someone-else", action, 1), null);
+  }
+  // Following a running forecast is polling, not a new forecast: not counted.
+  const conjure = readFileSync(join(root, "src/lib/mail/conjure.ts"), "utf8");
+  const follow = conjure.slice(conjure.indexOf("export const followConjure"));
+  assert.doesNotMatch(follow, /actionRefusal|takeAction/);
 });
 
 test("SCALVS drafts are written for the signed-in person, never a hard-coded name", async () => {

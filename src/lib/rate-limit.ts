@@ -23,6 +23,10 @@ export const ACTION_LIMITS = {
   unsubscribe: [60, 3600],
   /** SCALVS briefs and drafts: each one is a model call the operator pays for. Keyed by user. */
   brief: [60, 3600],
+  /** @scalvs, @search and @conjure in a draft: an agent run, a paid search API, a forecast. Keyed by user. */
+  scalvs: [60, 3600],
+  search: [60, 3600],
+  conjure: [20, 3600],
   spamReport: [200, 3600],
   deletion: [20, 3600],
   /** Authenticator and security-key attempts, and WKD lookups. */
@@ -51,6 +55,20 @@ export function takeAction(tenantId: string, action: LimitedAction, now = Date.n
   }
   if (window.used >= limit) throw new RateLimitedError(action, Math.max(1, Math.ceil((window.until - now) / 1000)));
   window.used += 1;
+}
+
+/**
+ * takeAction for handlers that answer `{ error }` instead of throwing: the refusal's message when the
+ * key is over the action's limit, otherwise null (and the request is counted).
+ */
+export function actionRefusal(key: string, action: LimitedAction, now = Date.now()): string | null {
+  try {
+    takeAction(key, action, now);
+    return null;
+  } catch (error) {
+    if (error instanceof RateLimitedError) return error.message;
+    throw error;
+  }
 }
 
 /** For tests. */
