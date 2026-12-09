@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { shareRequest } from "./calendar-share.ts";
+import { parseInvite } from "./invite.ts";
 
 test("a shared invitation takes only a real address, and its text cannot add iCalendar lines", () => {
   const event = { id: "e1", title: "Plan; review, then\r\nATTENDEE:mailto:eve@example.com", whenLabel: "", where: "Room 1\nBEGIN:VALARM", with: "", sort: "2026-11-19T15:00:00.000Z" };
@@ -12,4 +13,30 @@ test("a shared invitation takes only a real address, and its text cannot add iCa
   assert.equal(lines.filter((line) => line.startsWith("ATTENDEE:")).length, 1);
   assert.equal(lines.some((line) => line.startsWith("BEGIN:VALARM")), false);
   assert.ok(lines.includes("SUMMARY:Plan\\; review\\, then\\nATTENDEE:mailto:eve@example.com"));
+});
+
+test("a shared recurring event keeps its rule and exceptions, and carries DTSTAMP", () => {
+  const event = {
+    id: "e2",
+    uid: "weekly-1",
+    title: "Standup",
+    whenLabel: "",
+    where: "",
+    with: "",
+    sort: "2026-11-19T15:00:00.000Z",
+    rrule: "FREQ=WEEKLY;COUNT=4",
+    exdates: ["2026-11-26T15:00:00.000Z"],
+  };
+  const now = new Date("2026-11-18T10:00:00.000Z");
+  const message = shareRequest(event, { name: "Ada", email: "ada@cumuluscloud.app" }, "bea@cumuluscloud.app", "m2", now);
+  const lines = message.body.split("\r\n");
+  assert.ok(lines.includes("DTSTAMP:20261118T100000Z"));
+  assert.ok(lines.includes("RRULE:FREQ=WEEKLY;COUNT=4"));
+  assert.ok(lines.includes("EXDATE:20261126T150000Z"));
+  const back = parseInvite(message.body);
+  assert.equal(back?.rrule, "FREQ=WEEKLY;COUNT=4");
+  assert.deepEqual(back?.exdates, ["2026-11-26T15:00:00.000Z"]);
+  // A rule that could carry another line is left out.
+  const hostile = shareRequest({ ...event, rrule: "FREQ=DAILY\r\nATTENDEE:mailto:eve@example.com" }, { name: "Ada", email: "ada@cumuluscloud.app" }, "bea@cumuluscloud.app", "m3");
+  assert.equal(hostile.body.split("\r\n").some((line) => line.startsWith("RRULE") || line.includes("eve@")), false);
 });
