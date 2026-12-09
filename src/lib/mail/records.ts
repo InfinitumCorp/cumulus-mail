@@ -484,6 +484,11 @@ export async function insertAttachment(
   );
 }
 
+/** One row per id, the last copy winning (as for messages): a client that sent an id twice must not fail every save on the primary key. */
+function lastById<T extends { id: string }>(items: readonly T[]): T[] {
+  return [...new Map(items.map((item) => [item.id, item])).values()];
+}
+
 export async function replaceMailboxContents(
   db: MailQuery,
   tenantId: string,
@@ -577,7 +582,7 @@ export async function replaceMailboxContents(
         [tenantId, sealText(tenantId, alias), addressBlind(tenantId, alias)],
       );
     }
-    for (const contact of snapshot.contacts) {
+    for (const contact of lastById(snapshot.contacts)) {
       assertId(contact.id, "contact id");
       await db.query(
         `insert into cumulus_mail.contacts (tenant_id, id, name, email, org, note, private_enc) values ($1,$2,$3,$4,$5,$6,$7)`,
@@ -592,14 +597,14 @@ export async function replaceMailboxContents(
         ],
       );
     }
-    for (const task of snapshot.tasks) {
+    for (const task of lastById(snapshot.tasks)) {
       assertId(task.id, "task id");
       await db.query(
         `insert into cumulus_mail.tasks (tenant_id, id, title, detail, done, message_id) values ($1,$2,$3,$4,$5,$6)`,
         [tenantId, task.id, task.title.slice(0, 300), task.detail.slice(0, 2000), task.done, task.messageId ?? null],
       );
     }
-    for (const rule of snapshot.rules) {
+    for (const rule of lastById(snapshot.rules)) {
       assertId(rule.id, "rule id");
       await db.query(
         `insert into cumulus_mail.rules (tenant_id, id, from_match, action, label) values ($1,$2,$3,$4,$5)`,
@@ -609,10 +614,10 @@ export async function replaceMailboxContents(
     await publishRoutes(db, tenantId, { ...snapshot, settings });
     // IMAP UID bookkeeping for the read-only bridge. A no-op unless MAIL_BRIDGE=on.
     await syncUidsForMailbox(db, tenantId, snapshot.messages.map((m) => ({ id: m.id, folder: asFolder(m.folder) })));
-    for (const [key, text] of Object.entries(snapshot.briefs)) {
+    for (const [key, text] of new Map(Object.entries(snapshot.briefs).map(([key, text]) => [key.slice(0, 2000), text]))) {
       await db.query(
         `insert into cumulus_mail.briefs (tenant_id, brief_key, body) values ($1,$2,$3)`,
-        [tenantId, key.slice(0, 2000), text.slice(0, 8000)],
+        [tenantId, key, text.slice(0, 8000)],
       );
     }
   });

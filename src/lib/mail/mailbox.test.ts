@@ -380,3 +380,31 @@ test("a save over the contact, task, rule or brief limits is refused; an import 
     await harness.close();
   }
 });
+
+test("an id sent twice in contacts, tasks or rules is saved once (the last copy), not a failed save", async () => {
+  const harness = await createHarness();
+  try {
+    await openMailbox(harness.db, "dup-ids", profile("dup-ids", "dupids@cumuluscloud.app", "Dup"));
+    const base = await readSnapshot(harness.db, "dup-ids");
+    const saved = await writeSnapshot(harness.db, harness.storageFor, "dup-ids", {
+      ...base,
+      contacts: [
+        { id: "c1", name: "First", email: "a@example.org", org: "", note: "" },
+        { id: "c1", name: "Second", email: "a@example.org", org: "", note: "" },
+      ],
+      tasks: [
+        { id: "t1", title: "Old", detail: "", done: false },
+        { id: "t1", title: "New", detail: "", done: true },
+      ],
+      rules: [
+        { id: "r1", from: "x@example.org", action: "star" },
+        { id: "r1", from: "y@example.org", action: "archive" },
+      ],
+    });
+    assert.deepEqual(saved.contacts.map((item) => item.name), ["Second"]);
+    assert.deepEqual(saved.tasks.map((item) => item.title), ["New"]);
+    assert.deepEqual(saved.rules.map((item) => item.from), ["y@example.org"]);
+  } finally {
+    await harness.close();
+  }
+});
