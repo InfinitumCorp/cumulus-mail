@@ -347,3 +347,36 @@ test("an alias must be the owner's name plus a word (or Mail's random form) on t
   const verified = await readSnapshot(db, "alias-own");
   assert.deepEqual((await writeSnapshot(db, storageFor, "alias-own", { ...verified, aliases: ["me@own.example"] })).aliases, ["me@own.example"]);
 });
+
+test("a save over the contact, task, rule or brief limits is refused; an import keeps the first ones", async () => {
+  const { MAX_CONTACTS, MAX_RULES, MAX_TASKS, MAX_BRIEFS } = await import("./mailbox.ts");
+  const { exportMailbox, importMailbox } = await import("./backup.ts");
+  const harness = await createHarness();
+  try {
+    await openMailbox(harness.db, "row-cap", profile("row-cap", "rowcap@cumuluscloud.app", "Row"));
+    const base = await readSnapshot(harness.db, "row-cap");
+    const contact = (index: number) => ({ id: `c${index}`, name: `C ${index}`, email: `c${index}@example.org`, org: "", note: "" });
+    const task = (index: number) => ({ id: `t${index}`, title: "T", detail: "", done: false });
+    const rule = (index: number) => ({ id: `r${index}`, from: "x@example.org", action: "star" as const });
+    function tooMany<T>(count: number, make: (index: number) => T): T[] {
+      return Array.from({ length: count + 1 }, (_, index) => make(index));
+    }
+    await assert.rejects(() => writeSnapshot(harness.db, harness.storageFor, "row-cap", { ...base, contacts: tooMany(MAX_CONTACTS, contact) }), /up to 10000 contacts/);
+    await assert.rejects(() => writeSnapshot(harness.db, harness.storageFor, "row-cap", { ...base, tasks: tooMany(MAX_TASKS, task) }), /up to 5000 tasks/);
+    await assert.rejects(() => writeSnapshot(harness.db, harness.storageFor, "row-cap", { ...base, rules: tooMany(MAX_RULES, rule) }), /up to 500 rules/);
+    const briefs = Object.fromEntries(Array.from({ length: MAX_BRIEFS + 1 }, (_, index) => [`b${index}`, "x"]));
+    await assert.rejects(() => writeSnapshot(harness.db, harness.storageFor, "row-cap", { ...base, briefs }), /up to 1000 briefs/);
+
+    const backup = await exportMailbox(harness.db, harness.storageFor("row-cap"), "row-cap");
+    const restored = await importMailbox(harness.db, harness.storageFor, "row-cap", {
+      ...backup,
+      rules: [...tooMany(MAX_RULES, rule), { id: "bad", from: "y@example.org", action: "delete" as never }],
+      signature: "s".repeat(5000),
+    });
+    assert.equal(restored.rules.length, MAX_RULES);
+    assert.equal(restored.rules.some((item) => item.id === "bad"), false);
+    assert.equal(restored.signature.length, 4000);
+  } finally {
+    await harness.close();
+  }
+});

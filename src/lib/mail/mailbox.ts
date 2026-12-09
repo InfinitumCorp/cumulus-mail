@@ -33,6 +33,28 @@ export const MAX_ATTACHMENT = 25 * 1024 * 1024;
 export const MAX_FILES = 8;
 export const MAX_BODY = 1_000_000;
 
+/**
+ * Rows a save may hold besides messages. The client sends these lists whole and every save rewrites
+ * them in one transaction, so without a bound one request could insert any number of rows.
+ */
+export const MAX_CONTACTS = 10_000;
+export const MAX_TASKS = 5_000;
+export const MAX_RULES = 500;
+export const MAX_BRIEFS = 1_000;
+
+function listSize(value: unknown): number {
+  if (Array.isArray(value)) return value.length;
+  return value && typeof value === "object" ? Object.keys(value).length : 0;
+}
+
+/** A save over these is refused, like the domain and folder limits; nothing is silently dropped. */
+export function assertListSizes(snapshot: Pick<MailboxSnapshot, "contacts" | "tasks" | "rules" | "briefs">): void {
+  if (listSize(snapshot.contacts) > MAX_CONTACTS) throw new Error(`You can have up to ${MAX_CONTACTS} contacts.`);
+  if (listSize(snapshot.tasks) > MAX_TASKS) throw new Error(`You can have up to ${MAX_TASKS} tasks.`);
+  if (listSize(snapshot.rules) > MAX_RULES) throw new Error(`You can have up to ${MAX_RULES} rules.`);
+  if (listSize(snapshot.briefs) > MAX_BRIEFS) throw new Error(`You can keep up to ${MAX_BRIEFS} briefs.`);
+}
+
 
 export async function openMailbox(db: MailQuery, tenantId: string, profile: MailProfile): Promise<MailboxSnapshot> {
   assertTenantId(tenantId);
@@ -305,6 +327,7 @@ async function storeSnapshot(
   if (sanitizeSettings(snapshot.settings).folders.length > limits.folders) {
     throw new Error(`You can have up to ${limits.folders} folders.`);
   }
+  assertListSizes(snapshot);
 
   const aliases = await checkedAliases(db, tenantId, current, snapshot.aliases);
 
