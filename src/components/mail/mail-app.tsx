@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState, type ComponentType } from 
 import { useDialogFocus } from "@/lib/a11y/focus";
 import { Menu, Search, SquarePen } from "lucide-react";
 import { exportMailboxBackup, getAttachment, importMailboxBackup, lookupPgpKeys, secondFactor, startEasySwitch, submitAbuseReport, checkCustomDomain, unsubscribeList, reportSpamMessage } from "@/lib/mail/api";
-import { unlockWithSecurityKey } from "@/lib/mail/security-key-client";
+import { unlockWithSecurityKey } from "./second-factor-controls";
 import { FACTOR_REQUIRED } from "@/lib/auth/factor-gate";
 import { categorize, subscriptions as listSubscriptions, type Subscription } from "@/lib/mail/categories";
 import { base64ToBytes, bytesToBase64 } from "@/lib/mail/bytes";
