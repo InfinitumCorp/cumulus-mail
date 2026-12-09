@@ -26,7 +26,9 @@ export async function runScheduledJobsOn(
   options: { outbound: OutboundConfig | null; stripe?: StripeClient | null },
 ): Promise<ScheduledJobsReport> {
   const failures: ScheduledJobFailure[] = [];
-  const job = async <T>(name: string, run: () => Promise<T>, fallback: T): Promise<T> => {
+  // A function declaration, not a generic arrow: scripts/i18n-extract.mjs parses .ts as TSX, where
+  // `<T>(…) =>` reads as a JSX element and its code would land in the UI string catalog.
+  async function job<T>(name: string, run: () => Promise<T>, fallback: T): Promise<T> {
     try {
       return await run();
     } catch (error) {
@@ -34,7 +36,7 @@ export async function runScheduledJobsOn(
       console.error(JSON.stringify({ event: "mail.schedule.stage_failed", stage: name, error: jobErrorText(error) }));
       return fallback;
     }
-  };
+  }
   const released = await job("release", () => releaseScheduledMail(db, storageFor, now), { tenants: 0, released: 0, failed: 0 });
   const outbound = options.outbound;
   const queue = outbound ? await job("outbound", () => processOutboundQueue(db, outbound, { now: new Date(now) }), null) : null;
