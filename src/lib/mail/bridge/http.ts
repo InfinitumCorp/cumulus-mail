@@ -37,3 +37,24 @@ export async function bridgeDb(): Promise<MailQuery> {
   const sql = await getSql();
   return { query: (text, params) => sql.query(text, params ?? []), transaction: sql.transaction?.bind(sql) };
 }
+
+/** Largest JSON body a bridge control route (sync, idle, move) reads. A 500-UID move is well under 16 KiB. */
+export const MAX_JSON_BODY = 64 * 1024;
+
+/**
+ * A bridge route's JSON body as an object: `{}` when it is missing, not JSON, or not an object (each
+ * route then rejects the missing fields itself), and null when it passes `max` bytes, declared or
+ * actually sent (a chunked body has no Content-Length).
+ */
+export async function readJsonObject(request: Request, max = MAX_JSON_BODY): Promise<Record<string, unknown> | null> {
+  if (Number(request.headers.get("content-length") ?? "0") > max) return null;
+  const { readCappedBytes } = await import("../../csp-report.ts");
+  const bytes = await readCappedBytes(request, max);
+  if (bytes === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}

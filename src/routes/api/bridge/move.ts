@@ -9,13 +9,15 @@ export const Route = createFileRoute("/api/bridge/move")({
   server: {
     handlers: {
       POST: async ({ request }) => {
-        const { authorize, bridgeDb, json, FOLDER_NAME } = await import("@/lib/mail/bridge/http");
+        const { authorize, bridgeDb, json, readJsonObject, FOLDER_NAME } = await import("@/lib/mail/bridge/http");
         const { bridgeEnabled } = await import("@/lib/mail/bridge/config");
         if (!bridgeEnabled()) return new Response("Not found", { status: 404 });
         const db = await bridgeDb();
         const who = await authorize(db, request, "write");
         if (who instanceof Response) return who;
-        const body = ((await request.json().catch(() => null)) ?? {}) as { from?: unknown; to?: unknown; uids?: unknown };
+        const read = await readJsonObject(request);
+        if (read === null) return json({ error: "too_large" }, 413);
+        const body = read as { from?: unknown; to?: unknown; uids?: unknown };
         const from = typeof body.from === "string" ? body.from : "";
         const to = typeof body.to === "string" ? body.to : "";
         if (!FOLDER_NAME.test(from) || !FOLDER_NAME.test(to)) return json({ error: "bad_folder" }, 400);
