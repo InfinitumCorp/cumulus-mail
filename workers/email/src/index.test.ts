@@ -262,3 +262,21 @@ test("mail for a routed custom-domain address is stored; an unrouted domain is s
     await harness.close();
   }
 });
+
+test("Cloudflare's Authentication-Results from message.headers reach the stored verdict", async () => {
+  const harness = await createHarness();
+  try {
+    await openMailbox(harness.db, "worker-ada", profile("worker-ada", "worker.ada@cumuluscloud.app", "Ada"));
+    const headers = new Headers({ "authentication-results": "mx.cloudflare.net; spf=pass smtp.mailfrom=leah@cumuluscloud.app; dkim=none; dmarc=none" });
+    await handler.email(
+      { from: "leah@cumuluscloud.app", to: "worker.ada@cumuluscloud.app", raw: RAW, headers },
+      { ingest: { db: harness.db, storageFor: harness.storageFor } },
+    );
+    const box = await readSnapshot(harness.db, "worker-ada");
+    const message = box.messages.find((item) => item.subject === "Worker");
+    // Without the header the worker's own SPF check runs against a placeholder IP and never passes.
+    assert.equal(message?.auth?.spf, "pass");
+  } finally {
+    await harness.close();
+  }
+});

@@ -28,6 +28,8 @@ export type EmailMessage = {
   from: string;
   to: string;
   raw: ReadableStream<Uint8Array> | Uint8Array;
+  /** Cloudflare Email Routing: the message headers, with its own Authentication-Results first. */
+  headers?: { get(name: string): string | null };
   /** Cloudflare Email Routing: refuse the message with an SMTP reply the sender sees as a bounce. */
   setReject?: (reason: string) => void;
 };
@@ -135,6 +137,8 @@ export async function handleEmail(
       from: message.from,
       to: recipient,
       raw: await rawBytes(message.raw),
+      // SPF, DKIM and DMARC as Cloudflare found them (it knows the connecting IP; this worker does not).
+      authResults: message.headers?.get("authentication-results") ?? null,
     };
     const stored = await ingestInboundEmail(
       ingest.db,

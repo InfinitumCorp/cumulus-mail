@@ -45,15 +45,64 @@ export type InboundEnvelope = {
   helo: string;
 };
 
+/** The authserv-id Cloudflare Email Routing stamps on the Authentication-Results header it adds. */
+export const CLOUDFLARE_AUTHSERV_ID = "mx.cloudflare.net";
+
+export type TrustedAuthResults = { spf: string; dkim: string; dmarc: string };
+
+const RESULT_WORDS = new Set(["pass", "fail", "softfail", "neutral", "none", "temperror", "permerror", "policy"]);
+
+/**
+ * SPF, DKIM and DMARC as Cloudflare Email Routing found them, from the `Authentication-Results`
+ * value the Email Worker reads through `message.headers`. Cloudflare prepends its header, so only
+ * the first header counts, and only when its authserv-id is `mx.cloudflare.net`; headers a sender
+ * supplied (joined after it by `Headers.get` with ", ") are cut off and never read. Null when the
+ * value is missing or not Cloudflare's, so the caller falls back to evaluating the message itself.
+ */
+export function parseTrustedAuthResults(value: string | null | undefined, authservId = CLOUDFLARE_AUTHSERV_ID): TrustedAuthResults | null {
+  if (!value) return null;
+  // Comments (RFC 8601 CFWS) out first, so "( ... ; spf=pass )" inside one is never read as a result.
+  let text = value.replace(/\r?\n[ \t]+/g, " ");
+  for (let previous = ""; previous !== text; ) {
+    previous = text;
+    text = text.replace(/\([^()]*\)/g, " ");
+  }
+  // A second header joined by Headers.get starts at ", <authserv-id>;" (or ", <authserv-id> <version>;").
+  const first = text.split(/,\s*(?=[A-Za-z0-9.-]+(?:\s+\d+)?\s*;)/)[0]!;
+  const parts = first.split(";").map((part) => part.trim());
+  const id = (parts[0] ?? "").split(/\s+/)[0]!.toLowerCase();
+  if (id !== authservId.toLowerCase()) return null;
+  const found: Partial<TrustedAuthResults> = {};
+  for (const part of parts.slice(1)) {
+    const match = /^(spf|dkim|dmarc)\s*=\s*([a-z]+)\b/i.exec(part);
+    if (!match) continue;
+    const method = match[1]!.toLowerCase() as keyof TrustedAuthResults;
+    const result = match[2]!.toLowerCase();
+    if (!RESULT_WORDS.has(result)) continue;
+    // Several DKIM signatures: any pass is a pass (as authenticateInbound reads mailauth's results).
+    if (method === "dkim" && found.dkim && result !== "pass") continue;
+    if (method !== "dkim" && found[method]) continue;
+    found[method] = result;
+  }
+  if (!found.spf && !found.dkim && !found.dmarc) return null;
+  return { spf: found.spf ?? "none", dkim: found.dkim ?? "none", dmarc: found.dmarc ?? "none" };
+}
+
 /**
  * SPF, DKIM and DMARC via mailauth. `resolver` is required so a test cannot
  * fall through to live DNS. A failing DMARC policy of quarantine or reject
  * keeps the message out of the inbox.
+ *
+ * `trusted` (Cloudflare's own results, parseTrustedAuthResults) replaces mailauth's SPF, DKIM and
+ * DMARC verdicts: the Email Worker never learns the connecting IP, so mailauth's SPF (and the DMARC
+ * built on it) is evaluated against a placeholder address and cannot pass. mailauth still supplies
+ * the sender domain's published DMARC policy.
  */
 export async function authenticateInbound(
   raw: Uint8Array | string,
   envelope: InboundEnvelope,
   resolver: DNSResolver,
+  trusted: TrustedAuthResults | null = null,
 ): Promise<MailAuth> {
   const result = await authenticate(Buffer.from(raw), {
     sender: envelope.sender,
@@ -64,13 +113,15 @@ export async function authenticateInbound(
     disableArc: true,
     disableBimi: true,
   });
-  const spf = result.spf ? result.spf.status.result : "none";
   const dkimResults = result.dkim?.results ?? [];
-  const dkim = dkimResults.some((row) => row.status?.result === "pass")
-    ? "pass"
-    : dkimResults[0]?.status?.result ?? "none";
   const dmarcRecord = result.dmarc ? result.dmarc : null;
-  const dmarc = dmarcRecord ? dmarcRecord.status.result : "none";
+  const spf = trusted ? trusted.spf : result.spf ? result.spf.status.result : "none";
+  const dkim = trusted
+    ? trusted.dkim
+    : dkimResults.some((row) => row.status?.result === "pass")
+      ? "pass"
+      : dkimResults[0]?.status?.result ?? "none";
+  const dmarc = trusted ? trusted.dmarc : dmarcRecord ? dmarcRecord.status.result : "none";
   const policy = (dmarcRecord?.policy ?? "none").toLowerCase();
   const failing = dmarc === "fail";
   const disposition = failing && (policy === "quarantine" || policy === "reject") ? "quarantine" : "deliver";
