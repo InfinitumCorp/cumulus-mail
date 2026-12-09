@@ -408,3 +408,24 @@ test("an id sent twice in contacts, tasks or rules is saved once (the last copy)
     await harness.close();
   }
 });
+
+test("contact, task and rule fields that aren't text are stored empty instead of failing the save", async () => {
+  const harness = await createHarness();
+  try {
+    await openMailbox(harness.db, "odd-fields", profile("odd-fields", "oddfields@cumuluscloud.app", "Odd"));
+    const base = await readSnapshot(harness.db, "odd-fields");
+    const saved = await writeSnapshot(harness.db, harness.storageFor, "odd-fields", {
+      ...base,
+      contacts: [{ id: "c1", name: "Ada", email: "ada@example.org", org: null, phone: 42 } as never],
+      tasks: [{ id: "t1", title: "Call", done: "yes", messageId: { x: 1 } } as never],
+      rules: [{ id: "r1", from: "x@example.org", action: "label", label: 7 } as never],
+    });
+    assert.equal(saved.contacts[0]?.name, "Ada");
+    assert.equal(saved.contacts[0]?.note, "");
+    assert.equal(saved.tasks[0]?.done, false);
+    assert.equal(saved.tasks[0]?.detail, "");
+    assert.equal(saved.rules[0]?.from, "x@example.org");
+  } finally {
+    await harness.close();
+  }
+});

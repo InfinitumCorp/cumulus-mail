@@ -484,6 +484,11 @@ export async function insertAttachment(
   );
 }
 
+/** A text field from the client, cut to its column's size; anything that isn't a string is stored empty. */
+function cut(value: unknown, max: number): string {
+  return typeof value === "string" ? value.slice(0, max) : "";
+}
+
 /** One row per id, the last copy winning (as for messages): a client that sent an id twice must not fail every save on the primary key. */
 function lastById<T extends { id: string }>(items: readonly T[]): T[] {
   return [...new Map(items.map((item) => [item.id, item])).values()];
@@ -589,10 +594,10 @@ export async function replaceMailboxContents(
         [
           tenantId,
           contact.id,
-          contact.name.slice(0, 200),
-          contact.email.slice(0, 320),
-          contact.org.slice(0, 200),
-          contact.note.slice(0, 2000),
+          cut(contact.name, 200),
+          cut(contact.email, 320),
+          cut(contact.org, 200),
+          cut(contact.note, 2000),
           sealPrivate(tenantId, contact),
         ],
       );
@@ -601,14 +606,14 @@ export async function replaceMailboxContents(
       assertId(task.id, "task id");
       await db.query(
         `insert into cumulus_mail.tasks (tenant_id, id, title, detail, done, message_id) values ($1,$2,$3,$4,$5,$6)`,
-        [tenantId, task.id, task.title.slice(0, 300), task.detail.slice(0, 2000), task.done, task.messageId ?? null],
+        [tenantId, task.id, cut(task.title, 300), cut(task.detail, 2000), task.done === true, typeof task.messageId === "string" ? task.messageId : null],
       );
     }
     for (const rule of lastById(snapshot.rules)) {
       assertId(rule.id, "rule id");
       await db.query(
         `insert into cumulus_mail.rules (tenant_id, id, from_match, action, label) values ($1,$2,$3,$4,$5)`,
-        [tenantId, rule.id, rule.from.slice(0, 320), rule.action, rule.label?.slice(0, 80) ?? null],
+        [tenantId, rule.id, cut(rule.from, 320), rule.action, typeof rule.label === "string" ? rule.label.slice(0, 80) : null],
       );
     }
     await publishRoutes(db, tenantId, { ...snapshot, settings });
@@ -675,9 +680,9 @@ export function dueHour(message: Pick<MailMessage, "folder" | "extra">): string 
 }
 
 function sealPrivate(tenantId: string, contact: Contact): string | null {
-  const phone = contact.phone?.trim().slice(0, 40) ?? "";
-  const address = contact.address?.trim().slice(0, 300) ?? "";
-  const publicKey = contact.publicKey?.trim().slice(0, 20_000) ?? "";
+  const phone = cut(contact.phone, 1_000).trim().slice(0, 40);
+  const address = cut(contact.address, 10_000).trim().slice(0, 300);
+  const publicKey = cut(contact.publicKey, 100_000).trim().slice(0, 20_000);
   const groups = cleanGroups(contact.groups);
   if (!phone && !address && !publicKey && groups.length === 0) return null;
   return sealText(tenantId, JSON.stringify({ phone, address, publicKey, groups }));
