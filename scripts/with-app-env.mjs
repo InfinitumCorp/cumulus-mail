@@ -137,14 +137,32 @@ export function spawnPlan(command, args, platform = process.platform, env = proc
   };
 }
 
+/**
+ * Split leading `NAME=value` words off the argument list, the way a POSIX shell treats
+ * `NAME=value command …`. package.json scripts put them after the wrapper
+ * (`with-app-env.mjs NITRO_PRESET=node-server vite build`) so the same script runs under
+ * cmd.exe, which has no such syntax. Like the shell form, they override the inherited env.
+ */
+export function splitAssignments(argv) {
+  const assignments = {};
+  let index = 0;
+  for (; index < argv.length; index += 1) {
+    const match = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(argv[index]);
+    if (!match) break;
+    assignments[match[1]] = match[2];
+  }
+  const [command, ...args] = argv.slice(index);
+  return { assignments, command, args };
+}
+
 function main(argv) {
-  const [command, ...args] = argv;
+  const { assignments, command, args } = splitAssignments(argv);
   if (!command) {
-    console.error("usage: node scripts/with-app-env.mjs <command> [args…]");
+    console.error("usage: node scripts/with-app-env.mjs [NAME=value…] <command> [args…]");
     process.exit(2);
   }
   const root = process.env.GROK_APP_ENV_ROOT?.trim() || projectRoot();
-  const env = mergeAppEnv(readAppEnv(root), process.env);
+  const env = { ...mergeAppEnv(readAppEnv(root), process.env), ...assignments };
   const plan = spawnPlan(command, args, process.platform, env);
   const child = spawn(plan.file, plan.args, { stdio: "inherit", env, ...plan.options });
   // The dev server is long-running and is stopped by signalling this wrapper.
