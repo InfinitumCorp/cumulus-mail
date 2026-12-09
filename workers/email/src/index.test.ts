@@ -170,3 +170,73 @@ test("inbound mail for the admin address is stored without a login, including th
     await harness.close();
   }
 });
+
+/** The harness database, except that any query about the admin mailbox fails (a broken founder setup). */
+function founderBroken(db: import("../../../src/lib/mail/query.ts").MailQuery) {
+  return {
+    query: async <T>(text: string, params: unknown[] = []): Promise<T[]> => {
+      if (params.includes(FOUNDER_CID)) throw new Error("founder setup is broken");
+      return db.query<T>(text, params);
+    },
+  };
+}
+
+test("a broken admin-mailbox setup does not stop other people's inbound mail; the admin's own mail fails for a retry", async () => {
+  const harness = await createHarness();
+  try {
+    await openMailbox(harness.db, "worker-bea", profile("worker-bea", "worker.bea@cumuluscloud.app", "Bea"));
+    const ingest = { db: founderBroken(harness.db), storageFor: harness.storageFor };
+    const raw = new TextEncoder().encode("From: x@example.com\r\nTo: worker.bea@cumuluscloud.app\r\nSubject: Still here\r\n\r\nhi\r\n");
+    const result = await handleEmail({ from: "x@example.com", to: "worker.bea@cumuluscloud.app", raw }, { ingest });
+    assert.equal(result.stored.length, 1);
+    const box = await readSnapshot(harness.db, "worker-bea");
+    assert.ok(box.messages.some((message) => message.subject === "Still here"));
+
+    const toAdmin = new TextEncoder().encode(`From: x@example.com\r\nTo: ${founderAddress()}\r\nSubject: Admin\r\n\r\nhi\r\n`);
+    await assert.rejects(
+      () => handleEmail({ from: "x@example.com", to: founderAddress(), raw: toAdmin }, { ingest }),
+      /founder setup is broken/,
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+test("one failing cron stage does not skip the others, and the run still reports failure", async () => {
+  const harness = await createHarness();
+  try {
+    const me = profile("worker-stage", "worker.stage@cumuluscloud.app", "Stage");
+    await openMailbox(harness.db, "worker-stage", me);
+    await insertMessage(
+      harness.db,
+      "worker-stage",
+      {
+        id: "stage-1",
+        threadId: "stage-t1",
+        folder: "drafts",
+        from: { name: me.name, email: me.email },
+        to: [{ name: "Out", email: "out@example.org" }],
+        cc: [],
+        subject: "Stage",
+        body: "Released although the queue stage fails.",
+        at: "2026-01-01T00:00:00.000Z",
+        unread: false,
+        starred: false,
+        labels: [],
+        extra: { scheduleAt: "2000-01-01T00:00:00.000Z" },
+      },
+      null,
+    );
+    const env = {
+      ingest: { db: harness.db, storageFor: harness.storageFor },
+      get outbound(): never {
+        throw new Error("smtp settings unreadable");
+      },
+    };
+    await assert.rejects(() => handleScheduled(env), /outbound failed: smtp settings unreadable/);
+    const box = await readSnapshot(harness.db, "worker-stage");
+    assert.equal(box.messages.find((item) => item.id === "stage-1")?.folder, "sent");
+  } finally {
+    await harness.close();
+  }
+});
