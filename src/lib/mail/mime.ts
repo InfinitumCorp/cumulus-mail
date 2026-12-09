@@ -124,10 +124,30 @@ function mediaType(value: string | undefined): string {
   return (value ?? "text/plain").split(";")[0]?.trim().toLowerCase() || "text/plain";
 }
 
+/**
+ * Split on the commas followed by an even number of quotes (outside a quoted display name). Counted
+ * right to left in one pass: the old lookahead `/,(?=(?:[^"]*"[^"]*")*[^"]*$)/` rescanned to the end
+ * at every comma, so a long To/Cc header took quadratic time (a 240 KB header: ~17 s).
+ */
+function splitOutsideQuotes(value: string): string[] {
+  const parts: string[] = [];
+  let quotesAfter = 0;
+  let end = value.length;
+  for (let index = value.length - 1; index >= 0; index -= 1) {
+    const char = value[index];
+    if (char === '"') quotesAfter += 1;
+    else if (char === "," && quotesAfter % 2 === 0) {
+      parts.push(value.slice(index + 1, end));
+      end = index;
+    }
+  }
+  parts.push(value.slice(0, end));
+  return parts.reverse();
+}
+
 export function parseAddressList(value: string | undefined): Person[] {
   if (!value) return [];
-  return value
-    .split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/)
+  return splitOutsideQuotes(value)
     .map((part) => part.trim())
     .filter(Boolean)
     .map((part) => {

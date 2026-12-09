@@ -4,7 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseMime } from "./mime.ts";
+import { parseAddressList, parseMime } from "./mime.ts";
 
 const CRLF = "\r\n";
 const latin1 = (text: string) => Uint8Array.from(text, (c) => c.charCodeAt(0));
@@ -236,4 +236,15 @@ test("windows-1251 and KOI8-R decode from the built-in tables when the runtime's
   } finally {
     globalThis.TextDecoder = Native;
   }
+});
+
+test("address lists split outside quotes, and a huge To header parses in linear time", () => {
+  assert.deepEqual(
+    parseAddressList('"Doe, Jane" <jane@example.org>, bob@example.org').map((person) => person.email),
+    ["jane@example.org", "bob@example.org"],
+  );
+  const huge = "a@example.org,".repeat(100_000);
+  const started = Date.now();
+  assert.equal(parseAddressList(huge).length, 100_000);
+  assert.ok(Date.now() - started < 2000, "parsed quickly");
 });
