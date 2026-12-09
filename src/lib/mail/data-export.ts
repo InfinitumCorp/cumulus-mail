@@ -44,6 +44,19 @@ export async function claimExport(db: MailQuery, tenantId: string, part: ExportP
   return rows.length > 0;
 }
 
+/**
+ * Give back a claim made at `claimedAt` when the file could not be built, so a failed download does
+ * not use up the day. Only that exact claim is removed; a newer one is left alone.
+ */
+export async function releaseExportClaim(db: MailQuery, tenantId: string, part: ExportPart, claimedAt: Date): Promise<void> {
+  assertTenantId(tenantId);
+  await db.query(`delete from cumulus_mail.data_exports where tenant_id = $1 and part = $2 and last_at = $3`, [
+    tenantId,
+    part,
+    claimedAt.toISOString(),
+  ]);
+}
+
 /** When `part` can next be downloaded, or null when it can be now. */
 export async function nextExportAt(db: MailQuery, tenantId: string, part: ExportPart, now = new Date()): Promise<Date | null> {
   assertTenantId(tenantId);
