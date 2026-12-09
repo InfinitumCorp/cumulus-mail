@@ -100,7 +100,9 @@ export const Route = createFileRoute("/api/rtc")({
         if (text === null) return new Response("Too large", { status: 413 });
         let body: Record<string, unknown>;
         try {
-          body = JSON.parse(text) as Record<string, unknown>;
+          const parsed: unknown = JSON.parse(text);
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
+          body = parsed as Record<string, unknown>;
         } catch {
           return new Response("Bad request", { status: 400 });
         }
