@@ -739,7 +739,10 @@ export async function driveUploadForSession(
   const db = await database();
   await openMailbox(db, tenantId, profile);
   const { putDriveFile } = await import("../suite/drive-store.ts");
-  return putDriveFile(db, storageFor(tenantId), tenantId, upload ?? {});
+  const { storageEnforced } = await import("./inbound.ts");
+  return putDriveFile(db, storageFor(tenantId), tenantId, upload ?? {}, {
+    enforceStorage: storageEnforced(process.env.MAIL_ENFORCE_STORAGE),
+  });
 }
 
 export async function driveDownloadForSession(
