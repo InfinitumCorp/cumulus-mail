@@ -17,7 +17,7 @@ export const Route = createFileRoute("/api/bridge/sync")({
         const db = await bridgeDb();
         const who = await authorize(db, request, "read");
         if (who instanceof Response) return who;
-        const body = (await request.json().catch(() => ({}))) as { folder?: unknown; sinceModseq?: unknown; limit?: unknown };
+        const body = ((await request.json().catch(() => null)) ?? {}) as { folder?: unknown; sinceModseq?: unknown; limit?: unknown };
         const folder = typeof body.folder === "string" ? body.folder : "";
         if (!FOLDER_NAME.test(folder)) return json({ error: "bad_folder" }, 400);
         const { syncFolder } = await import("@/lib/mail/bridge/sync");

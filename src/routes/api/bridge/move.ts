@@ -15,7 +15,7 @@ export const Route = createFileRoute("/api/bridge/move")({
         const db = await bridgeDb();
         const who = await authorize(db, request, "write");
         if (who instanceof Response) return who;
-        const body = (await request.json().catch(() => ({}))) as { from?: unknown; to?: unknown; uids?: unknown };
+        const body = ((await request.json().catch(() => null)) ?? {}) as { from?: unknown; to?: unknown; uids?: unknown };
         const from = typeof body.from === "string" ? body.from : "";
         const to = typeof body.to === "string" ? body.to : "";
         if (!FOLDER_NAME.test(from) || !FOLDER_NAME.test(to)) return json({ error: "bad_folder" }, 400);

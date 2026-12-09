@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { createHarness } from "./test-support.ts";
-import { handleCidEvent, noticeFor, parseCidEvent, tenantForBearer, tenantForCid, verifyCidEventSignature, type CidEvent } from "./cid-events.ts";
+import { MAX_CID_EVENT_BYTES, handleCidEvent, noticeFor, parseCidEvent, readCidEventBody, tenantForBearer, tenantForCid, verifyCidEventSignature, type CidEvent } from "./cid-events.ts";
 import { findTenantByAddress } from "./directory.ts";
 import { readSnapshot } from "./records.ts";
 
@@ -206,3 +206,26 @@ test("account.deleted for a cid Mail doesn't know never links by email or closes
   assert.equal(await findTenantByAddress(harness.db, "carol@cumuluscloud.app"), carol, "still routed");
 });
 
+
+test("the event body is read only up to the cap: an oversized or endless anonymous POST is refused unread", async () => {
+  const small = '{"cid":"cid_x","type":"account.created","detail":{},"at":"2026-01-01T00:00:00Z"}';
+  assert.equal(await readCidEventBody(new Request("http://localhost/api/cid-events", { method: "POST", body: small })), small);
+  const declared = new Request("http://localhost/api/cid-events", {
+    method: "POST",
+    body: "x",
+    headers: { "content-length": String(MAX_CID_EVENT_BYTES + 1) },
+  });
+  assert.equal(await readCidEventBody(declared), null);
+  let pulled = 0;
+  const endless = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulled += 1;
+      controller.enqueue(new Uint8Array(4096).fill(65));
+    },
+  });
+  const chunked = new Request("http://localhost/api/cid-events", { method: "POST", body: endless, duplex: "half" } as RequestInit);
+  assert.equal(await readCidEventBody(chunked), null);
+  assert.ok(pulled <= MAX_CID_EVENT_BYTES / 4096 + 2, `stopped after ${pulled} chunks`);
+  // Everything receiveCidEvent accepts (16,384 characters, any of them) fits under the cap.
+  assert.ok(MAX_CID_EVENT_BYTES >= 16_384 * 4);
+});

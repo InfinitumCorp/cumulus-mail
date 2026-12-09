@@ -18,7 +18,10 @@ export const Route = createFileRoute("/api/bridge/append")({
         if (who instanceof Response) return who;
         const declared = Number(request.headers.get("content-length") ?? "0");
         if (declared > appendMaxBytes()) return json({ error: "too_large" }, 413);
-        const raw = new Uint8Array(await request.arrayBuffer());
+        // Capped read: a chunked body has no Content-Length, so the check above alone would not bound it.
+        const { readCappedBytes } = await import("@/lib/csp-report");
+        const raw = await readCappedBytes(request, appendMaxBytes());
+        if (raw === null) return json({ error: "too_large" }, 413);
         const url = new URL(request.url);
         const { BridgeWriteError, appendSentCopy } = await import("@/lib/mail/bridge/write");
         const { openTenantStorage } = await import("@/lib/storage");
