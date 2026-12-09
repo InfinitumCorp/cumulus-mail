@@ -15,7 +15,7 @@ import { readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { gzipSync } from "node:zlib";
 import { readFileSync } from "node:fs";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import { main as guard } from "./deploy-guard.mjs";
 import { projectRoot } from "./nitro-preset.mjs";
 
