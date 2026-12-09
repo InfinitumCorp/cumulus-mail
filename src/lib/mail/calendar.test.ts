@@ -278,3 +278,15 @@ test("parseInvite reads the VEVENT only: VTIMEZONE and VALARM lines don't leak i
   const reply = buildReply(invite, { name: "A", email: "a@b.example" }, "ACCEPTED");
   assert.ok(reply.includes("SUMMARY:Q4 review\\, budget\\; plan\r\n"));
 });
+
+test("a DTSTART line full of quoted parameters is read in linear time (no regex backtracking)", () => {
+  const hostile = `DTSTART;X=${'"a"'.repeat(5000)}`;
+  const ics = ["BEGIN:VCALENDAR", "BEGIN:VEVENT", "SUMMARY:Trap", hostile, "END:VEVENT", "END:VCALENDAR"].join("\r\n");
+  const started = Date.now();
+  const invite = parseInvite(ics);
+  assert.ok(Date.now() - started < 1000, "parsed quickly");
+  assert.equal(invite?.title, "Trap");
+  // A quoted colon still doesn't end the parameters.
+  const quoted = parseInvite(["BEGIN:VCALENDAR", "BEGIN:VEVENT", "SUMMARY:Q", 'DTSTART;X="a:b":20261215T100000Z', "END:VEVENT", "END:VCALENDAR"].join("\r\n"));
+  assert.equal(quoted?.sort, "2026-12-15T10:00:00.000Z");
+});

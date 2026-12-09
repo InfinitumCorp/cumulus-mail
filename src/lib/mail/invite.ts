@@ -86,7 +86,10 @@ function zonedToUtc(wallMs: number, zone: string): number | null {
 }
 
 function whenLabel(line: string): { label: string; sort: string } {
-  const value = line.replace(/^[^:]*(?:"[^"]*"[^:]*)*:/, "").trim();
+  // Everything up to the first colon outside quoted parameters. Each character is either inside a
+  // quoted run or a plain non-colon, so the match is linear: the old `[^:]*(?:"[^"]*"[^:]*)*` let both
+  // parts take a quote and backtracked exponentially (one invite line froze the reader's tab).
+  const value = line.replace(/^(?:"[^"]*"|[^:"])*:/, "").trim();
   const match = value.match(/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})?)?(Z)?$/);
   if (!match) return { label: value || line, sort: value || line };
   const [, y, mo, d, h = "00", mi = "00", sec = "00", z] = match;
