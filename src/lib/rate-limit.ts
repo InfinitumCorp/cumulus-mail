@@ -28,6 +28,8 @@ export const ACTION_LIMITS = {
   search: [60, 3600],
   conjure: [20, 3600],
   spamReport: [200, 3600],
+  /** Stripe Checkout and Billing Portal sessions: each is a Stripe API call on the platform's shared rate limit. */
+  billing: [30, 3600],
   deletion: [20, 3600],
   /** Authenticator and security-key attempts, and WKD lookups. */
   factor: [30, 600],

@@ -71,6 +71,8 @@ test("rate limits: every limited action is applied in the session functions that
     ["unsubscribeForSession", "unsubscribe"],
     ["reportSpamForSession", "spamReport"],
     ["accountDeletionForSession", "deletion"],
+    ["startCheckoutForSession", "billing"],
+    ["openBillingPortalForSession", "billing"],
   ]) {
     const body = source.slice(source.indexOf(`export async function ${fn}(`)).split("\nexport ")[0]!;
     assert.match(body, new RegExp(`takeAction\\(tenantId, "${action}"\\)`), fn);

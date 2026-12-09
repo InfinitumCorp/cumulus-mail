@@ -538,6 +538,7 @@ export async function startCheckoutForSession(
 ): Promise<{ url: string }> {
   const stripe = billingStripe();
   const { tenantId } = await sessionMailbox(contextUserId, bearerToken);
+  takeAction(tenantId, "billing");
   return startCheckout(await database(), stripe, { tenantId, lookupKey, returnUrl: billingReturnUrl() });
 }
 
@@ -551,6 +552,7 @@ export async function billingStatusForSession(contextUserId: string, bearerToken
 export async function openBillingPortalForSession(contextUserId: string, bearerToken?: string): Promise<{ url: string }> {
   const stripe = billingStripe();
   const { tenantId } = await sessionMailbox(contextUserId, bearerToken);
+  takeAction(tenantId, "billing");
   return openBillingPortal(await database(), stripe, { tenantId, returnUrl: billingReturnUrl() });
 }
 
