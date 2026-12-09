@@ -8,6 +8,7 @@ import { dialCloudflare } from "../../../src/lib/mail/outbound/cf-socket.ts";
 import type { SmtpDial } from "../../../src/lib/mail/outbound/smtp.ts";
 import { processOutboundQueue, queueDepth, type QueueReport } from "../../../src/lib/mail/outbound/queue.ts";
 import { metric } from "../../../src/lib/observability/metrics.ts";
+import { findTenantByAddress } from "../../../src/lib/mail/directory.ts";
 import { FOUNDER_UNREGISTERED_ALIAS, ensureFounderMailbox, isFounderAddress } from "../../../src/lib/mail/founder.ts";
 import { openWorkerIngest, type IngestHooks, type WorkerBindings } from "./bindings.ts";
 
@@ -119,8 +120,14 @@ export async function handleEmail(
       console.error(JSON.stringify({ event: "mail.founder.ensure_failed", error: safeError(error) }));
     }
     // cumulusmail.app is not a live domain. The alias is accepted only when a
-    // message for it actually reaches this worker.
-    if (!recipient.endsWith(`@${domain}`) && recipient !== FOUNDER_UNREGISTERED_ALIAS) {
+    // message for it actually reaches this worker. Any other domain is a customer's custom domain:
+    // its addresses (and catch-all) are routed only while the domain is verified for that mailbox
+    // (routedAddresses in records.ts), so a recipient with no route there is not ours.
+    if (
+      !recipient.endsWith(`@${domain}`) &&
+      recipient !== FOUNDER_UNREGISTERED_ALIAS &&
+      !(await findTenantByAddress(ingest.db, recipient))
+    ) {
       metric("mail.inbound.result", { outcome: "other_domain" });
       return { stored: [] };
     }

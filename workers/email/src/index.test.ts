@@ -4,7 +4,7 @@ import { createHarness, profile } from "../../../src/lib/mail/test-support.ts";
 import { openMailbox } from "../../../src/lib/mail/mailbox.ts";
 import { insertMessage, readSnapshot } from "../../../src/lib/mail/records.ts";
 import { FOUNDER_CID, FOUNDER_UNREGISTERED_ALIAS, founderAddress } from "../../../src/lib/mail/founder.ts";
-import { findTenantByAddress } from "../../../src/lib/mail/directory.ts";
+import { findTenantByAddress, publishAddress } from "../../../src/lib/mail/directory.ts";
 import handler, { handleEmail, handleScheduled } from "./index.ts";
 
 const RAW = new TextEncoder().encode(
@@ -236,6 +236,28 @@ test("one failing cron stage does not skip the others, and the run still reports
     await assert.rejects(() => handleScheduled(env), /outbound failed: smtp settings unreadable/);
     const box = await readSnapshot(harness.db, "worker-stage");
     assert.equal(box.messages.find((item) => item.id === "stage-1")?.folder, "sent");
+  } finally {
+    await harness.close();
+  }
+});
+
+test("mail for a routed custom-domain address is stored; an unrouted domain is still dropped", async () => {
+  const harness = await createHarness();
+  try {
+    await openMailbox(harness.db, "worker-custom", profile("worker-custom", "worker.custom@cumuluscloud.app", "Custom"));
+    // What a verified custom domain publishes (routedAddresses -> publishAddress).
+    await publishAddress(harness.db, "worker-custom", "hello@ada-studio.example");
+    const raw = (to: string) =>
+      new TextEncoder().encode(["From: Leah <leah@example.net>", `To: ${to}`, `Subject: To ${to}`, "Content-Type: text/plain", "", "Hi."].join("\r\n"));
+    const env = { ingest: { db: harness.db, storageFor: harness.storageFor } };
+
+    const routed = await handleEmail({ from: "leah@example.net", to: "hello@ada-studio.example", raw: raw("hello@ada-studio.example") }, env);
+    assert.equal(routed.stored.length, 1);
+    const box = await readSnapshot(harness.db, "worker-custom");
+    assert.ok(box.messages.some((item) => item.subject === "To hello@ada-studio.example"));
+
+    const unrouted = await handleEmail({ from: "leah@example.net", to: "someone@not-ours.example", raw: raw("someone@not-ours.example") }, env);
+    assert.deepEqual(unrouted, { stored: [] });
   } finally {
     await harness.close();
   }
