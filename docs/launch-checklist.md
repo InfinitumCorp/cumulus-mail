@@ -123,7 +123,7 @@ Routing catch-all** from `cumulus-mail` until the handoff's section 6 test has p
 - [ ] **Grandfathering decision** (docs/plans.md §6): keep existing mailboxes on Plus for free, or tell them
       ahead and move them to Free. Existing mailboxes are on Plus today and nothing moves them.
 - [ ] `MAIL_DEFAULT_PLAN=free` when new sign-ups should start on Free. Unset keeps Plus.
-- [ ] `MAIL_ENFORCE_STORAGE=1` on the inbound worker (US) / the RU container when full mailboxes should bounce new mail
+- [ ] `MAIL_ENFORCE_STORAGE=1` on the inbound worker (US) / the RU container when full mailboxes should bounce new mail (and on the app server, so Drive uploads and bridge APPENDs stop at the quota too)
       (`552 5.2.2 Mailbox full`). Unset accepts mail as before. The sidebar already warns at 90% and 100%.
 
 ## 6. Outbound mail to the internet (PR #40, #47, #56, #57, #61, #45, #49)
