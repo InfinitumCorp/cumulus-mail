@@ -818,7 +818,7 @@ export async function meetSignalForSession(contextUserId: string, body: unknown,
   const { cleanSignal, postSignal } = await import("../meet/signaling.ts");
   const signal = cleanSignal(body);
   if (!signal) throw new Error("Bad signal");
-  await postSignal(db, signal);
+  await postSignal(db, tenantId, signal);
   return { ok: true };
 }
 
@@ -827,11 +827,11 @@ export async function meetLeaveForSession(
   body: { room?: unknown; peer?: unknown },
   bearerToken?: string,
 ): Promise<{ ok: true }> {
-  await sessionMailbox(contextUserId, bearerToken);
+  const { tenantId } = await sessionMailbox(contextUserId, bearerToken);
   const db = await database();
   const { cleanPeer, cleanRoom, leaveRoom } = await import("../meet/signaling.ts");
   const room = cleanRoom(body?.room);
   const peer = cleanPeer(body?.peer);
-  if (room && peer) await leaveRoom(db, room, peer);
+  if (room && peer) await leaveRoom(db, tenantId, room, peer);
   return { ok: true };
 }

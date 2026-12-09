@@ -9,6 +9,7 @@ import {
   MAX_MEET_PEERS,
   MAX_SIGNAL_BYTES,
   PEER_TTL_MS,
+  PeerNotYoursError,
   pollRoom,
   postSignal,
   RoomFullError,
@@ -52,7 +53,7 @@ test("two devices see each other in the roster and signals arrive once", async (
   assert.deepEqual(again.peers, [{ id: TWO, name: "Lev" }]);
 
   const offer = cleanSignal({ room: ROOM, from: ONE, to: TWO, kind: "offer", payload: { type: "offer", sdp: "…" } })!;
-  await postSignal(db, offer);
+  await postSignal(db, "meet-a", offer);
   const got = await pollRoom(db, "meet-b", ROOM, TWO, "Lev", 0);
   assert.equal(got.signals.length, 1);
   assert.equal(got.signals[0]!.from, ONE);
@@ -81,8 +82,8 @@ test("leaving drops the roster row at once and drains the queue", async (t) => {
   t.after(close);
   await pollRoom(db, "meet-a", ROOM, ONE, "Dana", 0);
   await pollRoom(db, "meet-b", ROOM, TWO, "Lev", 0);
-  await postSignal(db, cleanSignal({ room: ROOM, from: ONE, to: TWO, kind: "ice", payload: {} })!);
-  await leaveRoom(db, ROOM, TWO);
+  await postSignal(db, "meet-a", cleanSignal({ room: ROOM, from: ONE, to: TWO, kind: "ice", payload: {} })!);
+  await leaveRoom(db, "meet-b", ROOM, TWO);
   const after = await pollRoom(db, "meet-a", ROOM, ONE, "Dana", 0);
   assert.deepEqual(after.peers, [], "the leaver is off the roster immediately");
   const queued = await db.query<{ id: string }>(
@@ -100,4 +101,44 @@ test("a roster row nobody refreshes expires", async (t) => {
   const later = Date.now() + PEER_TTL_MS + 1000;
   const second = await pollRoom(db, "meet-b", ROOM, TWO, "Lev", 0, later);
   assert.deepEqual(second.peers, []);
+});
+
+test("a device id belongs to its mailbox: no spoofed signals, no takeover, no kicking", async (t) => {
+  const { db, close } = await createHarness();
+  t.after(close);
+  await pollRoom(db, "meet-a", ROOM, ONE, "Dana", 0);
+  await pollRoom(db, "meet-b", ROOM, TWO, "Lev", 0);
+  const EVE = "eeeeeeeeeeeeeeee";
+  await pollRoom(db, "meet-eve", ROOM, EVE, "Eve", 0);
+
+  // Eve read ONE off the roster; she can't send as ONE...
+  const spoof = cleanSignal({ room: ROOM, from: ONE, to: TWO, kind: "offer", payload: { sdp: "evil" } })!;
+  await assert.rejects(() => postSignal(db, "meet-eve", spoof), PeerNotYoursError);
+  // ...nor poll as ONE (which would read ONE's queue and rename it)...
+  await postSignal(db, "meet-b", cleanSignal({ room: ROOM, from: TWO, to: ONE, kind: "answer", payload: {} })!);
+  await assert.rejects(() => pollRoom(db, "meet-eve", ROOM, ONE, "Not Dana", 0), PeerNotYoursError);
+  // ...nor make ONE leave.
+  await leaveRoom(db, "meet-eve", ROOM, ONE);
+  const mine = await pollRoom(db, "meet-a", ROOM, ONE, "Dana", 0);
+  assert.equal(mine.signals.length, 1, "ONE's queue is intact");
+  const seen = await pollRoom(db, "meet-b", ROOM, TWO, "Lev", 0);
+  assert.deepEqual(seen.peers.find((peer) => peer.id === ONE), { id: ONE, name: "Dana" });
+  assert.equal(seen.signals.length, 0, "nothing spoofed arrived");
+  // A sender with no live device in the room is refused too.
+  await assert.rejects(
+    () => postSignal(db, "meet-a", cleanSignal({ room: ROOM, from: "cccccccccccccccc", to: TWO, kind: "ice", payload: {} })!),
+    PeerNotYoursError,
+  );
+});
+
+test("signals queued for an expired device are dropped before its id can be claimed again", async (t) => {
+  const { db, close } = await createHarness();
+  t.after(close);
+  await pollRoom(db, "meet-a", ROOM, ONE, "Dana", 0);
+  await pollRoom(db, "meet-b", ROOM, TWO, "Lev", 0);
+  await postSignal(db, "meet-b", cleanSignal({ room: ROOM, from: TWO, to: ONE, kind: "offer", payload: { sdp: "x" } })!);
+  const later = Date.now() + PEER_TTL_MS + 1000;
+  await pollRoom(db, "meet-b", ROOM, TWO, "Lev", 0, later);
+  const claimed = await pollRoom(db, "meet-eve", ROOM, ONE, "Eve", 0, later);
+  assert.deepEqual(claimed.signals, []);
 });

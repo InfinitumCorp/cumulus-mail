@@ -65,6 +65,7 @@ async function errorResponse(error: unknown): Promise<Response> {
   if (message === FACTOR_REQUIRED) return new Response(message, { status: 403 });
   if (error instanceof TenantAccessError) return new Response("Forbidden", { status: 403 });
   if (error instanceof Error && error.name === "RoomFullError") return new Response(message, { status: 409 });
+  if (error instanceof Error && error.name === "PeerNotYoursError") return new Response(message, { status: 403 });
   if (error instanceof Error && error.name === "RateLimitedError") return new Response(message, { status: 429 });
   if (error instanceof Error && error.name === "UnauthorizedError") return new Response("Unauthorized", { status: 401 });
   if (BAD_REQUEST.has(message)) return new Response(message, { status: 400 });
