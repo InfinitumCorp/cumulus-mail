@@ -3,7 +3,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { promises as dns } from "node:dns";
 import { test } from "node:test";
 import { authenticate, dkimSign, type DNSResolver } from "mailauth";
-import { authenticateInbound, emptyResolver, resolverFromEnv } from "./authenticate.ts";
+import { authenticateInbound, emptyResolver, resolverFrom, resolverFromEnv } from "./authenticate.ts";
 
 const dnsAny = dns as typeof dns & { resolveTxt?: (host: string) => Promise<string[][]> };
 
@@ -98,4 +98,24 @@ test("a DMARC quarantine or reject failure stays out of the inbox", async () => 
   );
   assert.equal(delivered.policy, "none");
   assert.equal(delivered.disposition, "deliver");
+});
+
+test("live-shaped DNS answers reach mailauth unchanged, so an SPF mx mechanism can pass", async () => {
+  // What dns.promises.resolve returns: TXT as chunks, MX as objects, A as address strings.
+  const answers: Record<string, unknown> = {
+    "TXT example.test": [["v=spf1 mx -all"]],
+    "MX example.test": [{ exchange: "mx.example.test", priority: 10 }],
+    "A mx.example.test": ["203.0.113.25"],
+  };
+  const queried: string[] = [];
+  const resolver = resolverFrom(async (name, rrtype) => {
+    queried.push(`${rrtype} ${name}`);
+    const hit = answers[`${rrtype} ${name}`];
+    if (hit) return hit;
+    throw Object.assign(new Error(`queryTxt ENOTFOUND ${name}`), { code: "ENOTFOUND" });
+  });
+  const raw = ["From: Ada <ada@example.test>", "To: bob@cumuluscloud.app", "Subject: Hi", "", "hello", ""].join("\r\n");
+  const result = await authenticateInbound(raw, { sender: "ada@example.test", ip: "203.0.113.25", helo: "mx.example.test" }, resolver);
+  assert.equal(result.spf, "pass");
+  assert.ok(queried.includes("MX example.test"));
 });

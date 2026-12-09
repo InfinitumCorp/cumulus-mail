@@ -6,19 +6,27 @@ export type { DNSResolver };
 /** Resolver that answers nothing. Tests use this or a fixture map. It does not query the network. */
 export const emptyResolver: DNSResolver = async () => [];
 
+/** A `dns.promises.resolve`-shaped lookup. */
+export type DnsResolve = (name: string, rrtype: string) => Promise<unknown>;
+
+/**
+ * mailauth calls its resolver exactly like `dns.promises.resolve` (its own default) and reads the
+ * answers in that shape: TXT as string chunks, A/AAAA as address strings, MX as
+ * `{ exchange, priority }` and PTR as names. Anything reshaped here (MX as text, say) silently
+ * makes the SPF `mx` and `ptr` mechanisms never match, so answers are passed through unchanged.
+ */
+export function resolverFrom(resolve: DnsResolve): DNSResolver {
+  return (async (name: string, rrtype: string) => resolve(name, rrtype.toUpperCase())) as DNSResolver;
+}
+
 /**
  * Live DNS, only when `MAIL_AUTH_DNS=live`. The default stays on `emptyResolver`
  * so tests and the undeployed worker do not query the network.
  */
-export const liveResolver: DNSResolver = async (name, rrtype) => {
+export const liveResolver: DNSResolver = resolverFrom(async (name, rrtype) => {
   const dns = await import("node:dns/promises");
-  const type = rrtype.toUpperCase();
-  if (type === "TXT") return dns.resolveTxt(name);
-  if (type === "MX") return (await dns.resolveMx(name)).map((row) => [`${row.priority} ${row.exchange}`]);
-  if (type === "A") return (await dns.resolve4(name)).map((row) => [row]);
-  if (type === "AAAA") return (await dns.resolve6(name)).map((row) => [row]);
-  return [];
-};
+  return dns.resolve(name, rrtype);
+});
 
 export function resolverFromEnv(env: { MAIL_AUTH_DNS?: string } = process.env): DNSResolver {
   return env.MAIL_AUTH_DNS === "live" ? liveResolver : emptyResolver;
