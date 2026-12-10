@@ -46,7 +46,7 @@ export function dialWith(connect: CfConnect, timeoutMs = SMTP_TIMEOUT_MS): SmtpD
     await timed(socket.opened);
     let reader = socket.readable.getReader();
     let writer = socket.writable.getWriter();
-    const decoder = new TextDecoder();
+    let decoder = new TextDecoder();
     const encoder = new TextEncoder();
     let buffer = "";
 
@@ -77,7 +77,9 @@ export function dialWith(connect: CfConnect, timeoutMs = SMTP_TIMEOUT_MS): SmtpD
         await timed(socket.opened);
         reader = socket.readable.getReader();
         writer = socket.writable.getWriter();
+        // Nothing read before the upgrade, not even half a UTF-8 sequence, carries into the TLS session.
         buffer = "";
+        decoder = new TextDecoder();
       },
       async close() {
         try {
