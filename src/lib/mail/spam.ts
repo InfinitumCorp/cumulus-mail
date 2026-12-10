@@ -191,10 +191,14 @@ export function dohResolver(env: Record<string, string | undefined> = process.en
   const base = env.MAIL_RBL_DOH_URL?.trim() || "https://cloudflare-dns.com/dns-query";
   return async (name) => {
     const url = `${base}?name=${encodeURIComponent(name)}&type=A`;
-    const response = await fetcher(url, { headers: { accept: "application/dns-json" } });
+    // Its own deadline: the caller stops waiting after its timeout, and the request must not outlive it.
+    const response = await fetcher(url, { headers: { accept: "application/dns-json" }, redirect: "manual", signal: AbortSignal.timeout(3000) });
     if (!response.ok) return [];
-    const body = (await response.json()) as { Answer?: Array<{ type: number; data: string }> };
-    return (body.Answer ?? []).filter((a) => a.type === 1).map((a) => a.data);
+    const body = (await response.json()) as { Answer?: unknown };
+    if (!Array.isArray(body?.Answer)) return [];
+    return (body.Answer as Array<{ type?: unknown; data?: unknown }>)
+      .filter((a): a is { type: number; data: string } => Boolean(a) && a.type === 1 && typeof a.data === "string")
+      .map((a) => a.data);
   };
 }
 
