@@ -54,6 +54,21 @@ export async function verifyCidEventSignature(secret: string, body: string, head
   return diff === 0;
 }
 
+/**
+ * Bytes read from a `/api/cid-events` body before giving up. receiveCidEvent refuses more than 16,384
+ * characters, which is at most 4 bytes each in UTF-8; past that the body is refused unread, so an
+ * anonymous POST cannot make the server buffer a large upload before the signature is checked.
+ */
+export const MAX_CID_EVENT_BYTES = 65_536;
+
+/** The event body as text, or null when it is larger than MAX_CID_EVENT_BYTES (answer 413). */
+export async function readCidEventBody(request: Request, max: number = MAX_CID_EVENT_BYTES): Promise<string | null> {
+  const declared = Number(request.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > max) return null;
+  const { readCappedText } = await import("../csp-report.ts");
+  return readCappedText(request, max);
+}
+
 export function parseCidEvent(body: string): CidEvent | null {
   let v: unknown;
   try {

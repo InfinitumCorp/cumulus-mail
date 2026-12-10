@@ -14,15 +14,36 @@ export type CfConnect = (
   options: { secureTransport: "on" | "off" | "starttls"; allowHalfOpen: boolean },
 ) => CfSocket;
 
+/** How long one socket step (open, a write, a read) may take before the connection is closed. */
+const SMTP_TIMEOUT_MS = 30_000;
+/** A reply line longer than this ends the session instead of growing the buffer. */
+const MAX_REPLY_LINE = 8 * 1024;
+
 /**
  * SmtpDial over Cloudflare Workers TCP sockets (`connect` from `cloudflare:sockets`).
  * Implicit TLS uses `secureTransport: "on"`; STARTTLS opens with "starttls" and
  * upgrades with `socket.startTls()` when the SMTP client asks.
  */
-export function dialWith(connect: CfConnect): SmtpDial {
+export function dialWith(connect: CfConnect, timeoutMs = SMTP_TIMEOUT_MS): SmtpDial {
   return async (host, port, implicitTls) => {
     let socket = connect({ hostname: host, port }, { secureTransport: implicitTls ? "on" : "starttls", allowHalfOpen: false });
-    await socket.opened;
+    // A relay that stops answering is closed, like dialNode's 30 s socket timeout, so one stalled
+    // server cannot hold the whole outbound queue run open.
+    async function timed<T>(step: Promise<T>): Promise<T> {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          void socket.close().catch(() => undefined);
+          reject(new Error("SMTP timeout"));
+        }, timeoutMs);
+      });
+      try {
+        return await Promise.race([step, timeout]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    await timed(socket.opened);
     let reader = socket.readable.getReader();
     let writer = socket.writable.getWriter();
     const decoder = new TextDecoder();
@@ -31,7 +52,7 @@ export function dialWith(connect: CfConnect): SmtpDial {
 
     const api: SmtpSocket = {
       async write(data) {
-        await writer.write(encoder.encode(data));
+        await timed(writer.write(encoder.encode(data)));
       },
       async readLine() {
         for (;;) {
@@ -41,7 +62,9 @@ export function dialWith(connect: CfConnect): SmtpDial {
             buffer = buffer.slice(at + 2);
             return line;
           }
-          const { value, done } = await reader.read();
+          // RFC 5321 replies are at most 512 octets; a server that never ends its line is not one.
+          if (buffer.length > MAX_REPLY_LINE) throw new Error("SMTP reply line too long");
+          const { value, done } = await timed(reader.read());
           if (done) throw new Error("SMTP connection closed");
           buffer += decoder.decode(value, { stream: true });
         }
@@ -51,7 +74,7 @@ export function dialWith(connect: CfConnect): SmtpDial {
         reader.releaseLock();
         writer.releaseLock();
         socket = socket.startTls();
-        await socket.opened;
+        await timed(socket.opened);
         reader = socket.readable.getReader();
         writer = socket.writable.getWriter();
         buffer = "";

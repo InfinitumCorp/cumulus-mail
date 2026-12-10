@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mailAppHost } from "./domain.ts";
 import { sealText, openText } from "./field-crypto.ts";
 import type { ProtectedEnvelope } from "./model.ts";
-import type { MailQuery } from "./query.ts";
+import { withTransaction, type MailQuery } from "./query.ts";
 
 export type ProtectedLinkView = {
   envelope: ProtectedEnvelope;
@@ -82,23 +82,34 @@ export async function readProtectedLink(db: MailQuery, token: string, now = Date
   };
 }
 
+/**
+ * One read of a protected link. The row is locked for the read-modify-write, so two opens at the
+ * same moment take two reads (without the lock both wrote back the same count and one was lost).
+ */
 export async function burnProtectedLink(db: MailQuery, token: string): Promise<void> {
-  const rows = await db.query<{ tenant_id: string; reads_left: number; self_destruct: boolean; envelope_enc: string }>(
-    `select tenant_id, reads_left, self_destruct, envelope_enc from cumulus_mail.protected_links where token_hash = $1`,
-    [hashToken(token)],
-  );
-  const row = rows[0];
-  if (!row) return;
-  const readsLeft = Math.max(0, Number(row.reads_left) - 1);
-  if (row.self_destruct || readsLeft === 0) {
-    await db.query(`delete from cumulus_mail.protected_links where token_hash = $1`, [hashToken(token)]);
-    return;
-  }
-  const envelope = parseEnvelope(row.tenant_id, row.envelope_enc);
-  if (!envelope) return;
-  envelope.readsLeft = readsLeft;
-  await db.query(
-    `update cumulus_mail.protected_links set reads_left = $2, envelope_enc = $3 where token_hash = $1`,
-    [hashToken(token), readsLeft, sealText(row.tenant_id, JSON.stringify(envelope))],
-  );
+  const tokenHash = hashToken(token);
+  await withTransaction(db, async () => {
+    const rows = await db.query<{ tenant_id: string; reads_left: number; self_destruct: boolean; envelope_enc: string }>(
+      `select tenant_id, reads_left, self_destruct, envelope_enc from cumulus_mail.protected_links where token_hash = $1 for update`,
+      [tokenHash],
+    );
+    const row = rows[0];
+    if (!row) return;
+    const readsLeft = Math.max(0, Number(row.reads_left) - 1);
+    if (row.self_destruct || readsLeft === 0) {
+      await db.query(`delete from cumulus_mail.protected_links where token_hash = $1`, [tokenHash]);
+      return;
+    }
+    const envelope = parseEnvelope(row.tenant_id, row.envelope_enc);
+    // An envelope that no longer opens still loses the read.
+    if (!envelope) {
+      await db.query(`update cumulus_mail.protected_links set reads_left = $2 where token_hash = $1`, [tokenHash, readsLeft]);
+      return;
+    }
+    envelope.readsLeft = readsLeft;
+    await db.query(
+      `update cumulus_mail.protected_links set reads_left = $2, envelope_enc = $3 where token_hash = $1`,
+      [tokenHash, readsLeft, sealText(row.tenant_id, JSON.stringify(envelope))],
+    );
+  });
 }

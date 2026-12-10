@@ -347,3 +347,85 @@ test("an alias must be the owner's name plus a word (or Mail's random form) on t
   const verified = await readSnapshot(db, "alias-own");
   assert.deepEqual((await writeSnapshot(db, storageFor, "alias-own", { ...verified, aliases: ["me@own.example"] })).aliases, ["me@own.example"]);
 });
+
+test("a save over the contact, task, rule or brief limits is refused; an import keeps the first ones", async () => {
+  const { MAX_CONTACTS, MAX_RULES, MAX_TASKS, MAX_BRIEFS } = await import("./mailbox.ts");
+  const { exportMailbox, importMailbox } = await import("./backup.ts");
+  const harness = await createHarness();
+  try {
+    await openMailbox(harness.db, "row-cap", profile("row-cap", "rowcap@cumuluscloud.app", "Row"));
+    const base = await readSnapshot(harness.db, "row-cap");
+    const contact = (index: number) => ({ id: `c${index}`, name: `C ${index}`, email: `c${index}@example.org`, org: "", note: "" });
+    const task = (index: number) => ({ id: `t${index}`, title: "T", detail: "", done: false });
+    const rule = (index: number) => ({ id: `r${index}`, from: "x@example.org", action: "star" as const });
+    function tooMany<T>(count: number, make: (index: number) => T): T[] {
+      return Array.from({ length: count + 1 }, (_, index) => make(index));
+    }
+    await assert.rejects(() => writeSnapshot(harness.db, harness.storageFor, "row-cap", { ...base, contacts: tooMany(MAX_CONTACTS, contact) }), /up to 10000 contacts/);
+    await assert.rejects(() => writeSnapshot(harness.db, harness.storageFor, "row-cap", { ...base, tasks: tooMany(MAX_TASKS, task) }), /up to 5000 tasks/);
+    await assert.rejects(() => writeSnapshot(harness.db, harness.storageFor, "row-cap", { ...base, rules: tooMany(MAX_RULES, rule) }), /up to 500 rules/);
+    const briefs = Object.fromEntries(Array.from({ length: MAX_BRIEFS + 1 }, (_, index) => [`b${index}`, "x"]));
+    await assert.rejects(() => writeSnapshot(harness.db, harness.storageFor, "row-cap", { ...base, briefs }), /up to 1000 briefs/);
+
+    const backup = await exportMailbox(harness.db, harness.storageFor("row-cap"), "row-cap");
+    const restored = await importMailbox(harness.db, harness.storageFor, "row-cap", {
+      ...backup,
+      rules: [...tooMany(MAX_RULES, rule), { id: "bad", from: "y@example.org", action: "delete" as never }],
+      signature: "s".repeat(5000),
+    });
+    assert.equal(restored.rules.length, MAX_RULES);
+    assert.equal(restored.rules.some((item) => item.id === "bad"), false);
+    assert.equal(restored.signature.length, 4000);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("an id sent twice in contacts, tasks or rules is saved once (the last copy), not a failed save", async () => {
+  const harness = await createHarness();
+  try {
+    await openMailbox(harness.db, "dup-ids", profile("dup-ids", "dupids@cumuluscloud.app", "Dup"));
+    const base = await readSnapshot(harness.db, "dup-ids");
+    const saved = await writeSnapshot(harness.db, harness.storageFor, "dup-ids", {
+      ...base,
+      contacts: [
+        { id: "c1", name: "First", email: "a@example.org", org: "", note: "" },
+        { id: "c1", name: "Second", email: "a@example.org", org: "", note: "" },
+      ],
+      tasks: [
+        { id: "t1", title: "Old", detail: "", done: false },
+        { id: "t1", title: "New", detail: "", done: true },
+      ],
+      rules: [
+        { id: "r1", from: "x@example.org", action: "star" },
+        { id: "r1", from: "y@example.org", action: "archive" },
+      ],
+    });
+    assert.deepEqual(saved.contacts.map((item) => item.name), ["Second"]);
+    assert.deepEqual(saved.tasks.map((item) => item.title), ["New"]);
+    assert.deepEqual(saved.rules.map((item) => item.from), ["y@example.org"]);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("contact, task and rule fields that aren't text are stored empty instead of failing the save", async () => {
+  const harness = await createHarness();
+  try {
+    await openMailbox(harness.db, "odd-fields", profile("odd-fields", "oddfields@cumuluscloud.app", "Odd"));
+    const base = await readSnapshot(harness.db, "odd-fields");
+    const saved = await writeSnapshot(harness.db, harness.storageFor, "odd-fields", {
+      ...base,
+      contacts: [{ id: "c1", name: "Ada", email: "ada@example.org", org: null, phone: 42 } as never],
+      tasks: [{ id: "t1", title: "Call", done: "yes", messageId: { x: 1 } } as never],
+      rules: [{ id: "r1", from: "x@example.org", action: "label", label: 7 } as never],
+    });
+    assert.equal(saved.contacts[0]?.name, "Ada");
+    assert.equal(saved.contacts[0]?.note, "");
+    assert.equal(saved.tasks[0]?.done, false);
+    assert.equal(saved.tasks[0]?.detail, "");
+    assert.equal(saved.rules[0]?.from, "x@example.org");
+  } finally {
+    await harness.close();
+  }
+});

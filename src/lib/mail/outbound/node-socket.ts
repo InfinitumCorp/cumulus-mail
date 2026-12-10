@@ -20,11 +20,12 @@ export const dialNode: SmtpDial = async (host, port, implicitTls) => {
   let socket: import("node:net").Socket = implicitTls
     ? tls.connect({ host, port, ...(await sniOptions(host)) })
     : net.connect({ host, port });
+  // Set before the handshake too: a host that drops packets would otherwise hang at connect.
+  socket.setTimeout(30_000, () => socket.destroy(new Error("SMTP timeout")));
   await new Promise<void>((resolve, reject) => {
     socket.once(implicitTls ? "secureConnect" : "connect", () => resolve());
     socket.once("error", reject);
   });
-  socket.setTimeout(30_000, () => socket.destroy(new Error("SMTP timeout")));
 
   let buffer = "";
   const waiting: Array<(line: string) => void> = [];

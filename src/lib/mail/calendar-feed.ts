@@ -67,9 +67,18 @@ export async function feedTenant(db: MailQuery, token: string): Promise<string |
 
 /* ---------------- iCalendar ---------------- */
 
-/** RFC 5545 TEXT escaping. */
-export function icsText(value: string): string {
-  return value.replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r?\n/g, "\\n");
+/**
+ * RFC 5545 TEXT escaping. Any line break (CRLF, lone CR or LF) becomes `\n`, and other control
+ * characters are dropped, so a title can never start a new property line in the feed.
+ */
+export function icsText(value: unknown): string {
+  return String(value ?? "")
+    .replace(/\\/g, "\\\\")
+    .replace(/;/g, "\\;")
+    .replace(/,/g, "\\,")
+    .replace(/\r\n|\r|\n/g, "\\n")
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "");
 }
 
 const stamp = (date: Date) => date.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");

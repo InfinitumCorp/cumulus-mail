@@ -9,7 +9,9 @@ import { assertTenantId } from "../storage/adapter.ts";
 import type { TenantBlobs } from "../storage/index.ts";
 import { base64ToBytes, newId } from "../mail/bytes.ts";
 import { openText, sealText } from "../mail/field-crypto.ts";
+import { limitsFor } from "../mail/plans.ts";
 import type { MailQuery } from "../mail/query.ts";
+import { storageUsedBytes } from "../mail/records.ts";
 import { assertId } from "../mail/snapshot.ts";
 import {
   driveFileName,
@@ -68,22 +70,43 @@ export type DriveUpload = {
   dataBase64?: unknown;
 };
 
-/** Store one uploaded file and its row. Returns the metadata as the client sees it. */
+async function activeFileCount(db: MailQuery, tenantId: string): Promise<number> {
+  const rows = await db.query<{ count: string | number }>(
+    `select count(*) as count from cumulus_mail.drive_files where tenant_id = $1 and trashed = false`,
+    [tenantId],
+  );
+  return Number(rows[0]?.count ?? 0);
+}
+
+/** True when `incoming` more bytes would take the mailbox over its plan's storage quota (inbound.ts overQuotaWith). */
+async function overPlanQuota(db: MailQuery, tenantId: string, incoming: number): Promise<boolean> {
+  const rows = await db.query<{ plan_id: string; plan_status: string }>(
+    `select plan_id, plan_status from cumulus_mail.mailboxes where tenant_id = $1`,
+    [tenantId],
+  );
+  const row = rows[0];
+  if (!row) return false;
+  return (await storageUsedBytes(db, tenantId)) + incoming > limitsFor(row.plan_id, row.plan_status).quotaGb * 1e9;
+}
+
+/**
+ * Store one uploaded file and its row. Returns the metadata as the client sees it.
+ * With `enforceStorage` (MAIL_ENFORCE_STORAGE), an upload that would take the mailbox over its plan's
+ * quota is refused before anything is stored, the same rule inbound mail and bridge APPEND follow.
+ */
 export async function putDriveFile(
   db: MailQuery,
   storage: TenantBlobs,
   tenantId: string,
   upload: DriveUpload,
+  options: { enforceStorage?: boolean } = {},
 ): Promise<DriveFile> {
   assertTenantId(tenantId);
   if (typeof upload.dataBase64 !== "string" || !upload.dataBase64) throw new Error("Missing file");
   const bytes = base64ToBytes(upload.dataBase64);
   if (bytes.byteLength > MAX_DRIVE_FILE_BYTES) throw new Error("File is too large");
-  const rows = await db.query<{ count: string | number }>(
-    `select count(*) as count from cumulus_mail.drive_files where tenant_id = $1 and trashed = false`,
-    [tenantId],
-  );
-  if (Number(rows[0]?.count ?? 0) >= MAX_DRIVE_FILES) throw new Error(`Drive holds up to ${MAX_DRIVE_FILES} files.`);
+  if ((await activeFileCount(db, tenantId)) >= MAX_DRIVE_FILES) throw new Error(`Drive holds up to ${MAX_DRIVE_FILES} files.`);
+  if (options.enforceStorage && (await overPlanQuota(db, tenantId, bytes.byteLength))) throw new Error("The mailbox is full.");
   const saved = await storage.put(bytes);
   const id = newId("drv");
   const file: DriveFile = {
@@ -96,12 +119,18 @@ export async function putDriveFile(
     trashed: false,
     at: new Date().toISOString(),
   };
-  await db.query(
-    `insert into cumulus_mail.drive_files (
-       tenant_id, id, name_enc, folder_enc, size, content_type, sha256, object_key, starred, trashed, created_at, updated_at
-     ) values ($1,$2,$3,$4,$5,$6,$7,$8,false,false,now(),now())`,
-    [tenantId, id, sealText(tenantId, file.name), sealText(tenantId, file.folder), file.size, file.contentType, saved.sha256, saved.blobId],
-  );
+  try {
+    await db.query(
+      `insert into cumulus_mail.drive_files (
+         tenant_id, id, name_enc, folder_enc, size, content_type, sha256, object_key, starred, trashed, created_at, updated_at
+       ) values ($1,$2,$3,$4,$5,$6,$7,$8,false,false,now(),now())`,
+      [tenantId, id, sealText(tenantId, file.name), sealText(tenantId, file.folder), file.size, file.contentType, saved.sha256, saved.blobId],
+    );
+  } catch (error) {
+    // No row points at the bytes: remove them now rather than leave them for the orphan sweep.
+    await storage.delete(saved.blobId).catch(() => undefined);
+    throw error;
+  }
   return file;
 }
 
@@ -158,6 +187,10 @@ export async function updateDriveFile(db: MailQuery, tenantId: string, fileId: s
     ...(patch.trashed !== undefined ? { trashed: patch.trashed === true } : {}),
   });
   if (!next) throw new Error("No such file");
+  // Restoring from the trash brings a file back into the count, so it meets the same cap an upload does.
+  if (current.trashed && !next.trashed && (await activeFileCount(db, tenantId)) >= MAX_DRIVE_FILES) {
+    throw new Error(`Drive holds up to ${MAX_DRIVE_FILES} files.`);
+  }
   await db.query(
     `update cumulus_mail.drive_files
      set name_enc = $3, folder_enc = $4, starred = $5, trashed = $6, updated_at = now()

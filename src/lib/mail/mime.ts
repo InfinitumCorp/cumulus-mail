@@ -124,17 +124,60 @@ function mediaType(value: string | undefined): string {
   return (value ?? "text/plain").split(";")[0]?.trim().toLowerCase() || "text/plain";
 }
 
+/**
+ * Split on the commas followed by an even number of quotes (outside a quoted display name). Counted
+ * right to left in one pass: the old lookahead `/,(?=(?:[^"]*"[^"]*")*[^"]*$)/` rescanned to the end
+ * at every comma, so a long To/Cc header took quadratic time (a 240 KB header: ~17 s).
+ */
+function splitOutsideQuotes(value: string): string[] {
+  const parts: string[] = [];
+  let quotesAfter = 0;
+  let end = value.length;
+  for (let index = value.length - 1; index >= 0; index -= 1) {
+    const char = value[index];
+    if (char === '"') quotesAfter += 1;
+    else if (char === "," && quotesAfter % 2 === 0) {
+      parts.push(value.slice(index + 1, end));
+      end = index;
+    }
+  }
+  parts.push(value.slice(0, end));
+  return parts.reverse();
+}
+
+function firstLineBreak(text: string): number {
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code === 10 || code === 13 || code === 0x2028 || code === 0x2029) return index;
+  }
+  return text.length;
+}
+
+/**
+ * `Name <address>`: what `/^(.*)<([^>]+)>$/` matched (the last `<` before the first line break with
+ * no `>` after it), found by index instead. The regex retried every `<` against the rest of the part,
+ * so a header of `<<<<…` took quadratic time.
+ */
+function angleAddress(part: string): { name: string; address: string } | null {
+  if (!part.endsWith(">") || part.length < 3) return null;
+  const inner = part.slice(0, -1);
+  const limit = Math.min(inner.length - 2, firstLineBreak(inner) - 1);
+  if (limit < 0) return null;
+  const lt = inner.lastIndexOf("<", limit);
+  if (lt < 0 || lt < inner.lastIndexOf(">")) return null;
+  return { name: inner.slice(0, lt), address: inner.slice(lt + 1) };
+}
+
 export function parseAddressList(value: string | undefined): Person[] {
   if (!value) return [];
-  return value
-    .split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/)
+  return splitOutsideQuotes(value)
     .map((part) => part.trim())
     .filter(Boolean)
     .map((part) => {
-      const match = /^(.*)<([^>]+)>$/.exec(part);
-      if (match?.[2]) {
-        const name = decodeWords(match[1]?.trim().replace(/^"|"$/g, "") ?? "").trim() || match[2].trim();
-        return { name, email: match[2].trim() };
+      const match = angleAddress(part);
+      if (match) {
+        const name = decodeWords(match.name.trim().replace(/^"|"$/g, "")).trim() || match.address.trim();
+        return { name, email: match.address.trim() };
       }
       return { name: part.split("@")[0] || part, email: part };
     });

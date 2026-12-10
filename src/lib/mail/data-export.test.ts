@@ -12,6 +12,7 @@ import {
   mboxStream,
   nextExportAt,
   rebuildMessage,
+  releaseExportClaim,
   TOKEN_TTL_MS,
   verifyExportToken,
 } from "./data-export.ts";
@@ -108,6 +109,19 @@ test("once a day per part: the first claim wins, a second within 24h does not, t
   assert.equal((await nextExportAt(db, "export-limit", "mbox", start))?.toISOString(), "2026-11-14T10:00:00.000Z");
   assert.equal(await claimExport(db, "export-limit", "json", start), true, "the other part has its own day");
   assert.equal(await claimExport(db, "export-limit", "mbox", new Date(start.getTime() + DAY_MS)), true);
+});
+
+test("a failed build gives the claim back; a newer claim is not touched", async () => {
+  const { db } = harness;
+  await openMailbox(db, "export-release", profile("export-release", "release@cumuluscloud.app"));
+  const at = new Date("2026-11-20T10:00:00Z");
+  assert.equal(await claimExport(db, "export-release", "json", at), true);
+  await releaseExportClaim(db, "export-release", "json", at);
+  assert.equal(await nextExportAt(db, "export-release", "json", at), null, "the day is not used up");
+  assert.equal(await claimExport(db, "export-release", "json", new Date(at.getTime() + 1000)), true);
+  // Releasing the older timestamp leaves the newer claim alone.
+  await releaseExportClaim(db, "export-release", "json", at);
+  assert.equal(await claimExport(db, "export-release", "json", new Date(at.getTime() + 2000)), false);
 });
 
 test("two simultaneous claims: exactly one wins", async () => {

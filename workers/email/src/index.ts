@@ -8,7 +8,8 @@ import { dialCloudflare } from "../../../src/lib/mail/outbound/cf-socket.ts";
 import type { SmtpDial } from "../../../src/lib/mail/outbound/smtp.ts";
 import { processOutboundQueue, queueDepth, type QueueReport } from "../../../src/lib/mail/outbound/queue.ts";
 import { metric } from "../../../src/lib/observability/metrics.ts";
-import { FOUNDER_UNREGISTERED_ALIAS, ensureFounderMailbox } from "../../../src/lib/mail/founder.ts";
+import { findTenantByAddress } from "../../../src/lib/mail/directory.ts";
+import { FOUNDER_UNREGISTERED_ALIAS, ensureFounderMailbox, isFounderAddress } from "../../../src/lib/mail/founder.ts";
 import { openWorkerIngest, type IngestHooks, type WorkerBindings } from "./bindings.ts";
 
 /**
@@ -27,6 +28,8 @@ export type EmailMessage = {
   from: string;
   to: string;
   raw: ReadableStream<Uint8Array> | Uint8Array;
+  /** Cloudflare Email Routing: the message headers, with its own Authentication-Results first. */
+  headers?: { get(name: string): string | null };
   /** Cloudflare Email Routing: refuse the message with an SMTP reply the sender sees as a bounce. */
   setReject?: (reason: string) => void;
 };
@@ -107,13 +110,26 @@ export async function handleEmail(
     );
   }
   try {
-    await ensureFounderMailbox(ingest.db);
     const domain = (env.MAIL_DOMAIN || "cumuluscloud.app").trim().toLowerCase();
     const bracket = /<([^>]+)>/.exec(message.to);
     const recipient = (bracket?.[1] ?? message.to).trim().toLowerCase();
+    try {
+      await ensureFounderMailbox(ingest.db);
+    } catch (error) {
+      // Mail for the admin mailbox needs it in place: fail so the sender retries rather than lose it.
+      // Everyone else's mail does not depend on it, so one broken setup step must not stop all inbound.
+      if (isFounderAddress(recipient)) throw error;
+      console.error(JSON.stringify({ event: "mail.founder.ensure_failed", error: safeError(error) }));
+    }
     // cumulusmail.app is not a live domain. The alias is accepted only when a
-    // message for it actually reaches this worker.
-    if (!recipient.endsWith(`@${domain}`) && recipient !== FOUNDER_UNREGISTERED_ALIAS) {
+    // message for it actually reaches this worker. Any other domain is a customer's custom domain:
+    // its addresses (and catch-all) are routed only while the domain is verified for that mailbox
+    // (routedAddresses in records.ts), so a recipient with no route there is not ours.
+    if (
+      !recipient.endsWith(`@${domain}`) &&
+      recipient !== FOUNDER_UNREGISTERED_ALIAS &&
+      !(await findTenantByAddress(ingest.db, recipient))
+    ) {
       metric("mail.inbound.result", { outcome: "other_domain" });
       return { stored: [] };
     }
@@ -121,6 +137,8 @@ export async function handleEmail(
       from: message.from,
       to: recipient,
       raw: await rawBytes(message.raw),
+      // SPF, DKIM and DMARC as Cloudflare found them (it knows the connecting IP; this worker does not).
+      authResults: message.headers?.get("authentication-results") ?? null,
     };
     const stored = await ingestInboundEmail(
       ingest.db,
@@ -156,20 +174,47 @@ export async function handleScheduled(env: EmailEnv, now = Date.now()): Promise<
       "Cumulus mail inbound ingest is not configured. This worker template is not deployed.",
     );
   }
+  // Each stage runs even when an earlier one throws: a stuck SMTP queue must not hold up scheduled
+  // drafts or account deletions. Failures are logged per stage and the run still fails at the end.
+  const failures: Array<{ stage: string; error: unknown }> = [];
+  const stage = async <T>(name: string, run: () => Promise<T>, fallback: T): Promise<T> => {
+    try {
+      return await run();
+    } catch (error) {
+      failures.push({ stage: name, error });
+      console.error(JSON.stringify({ event: "mail.schedule.stage_failed", stage: name, error: safeError(error) }));
+      return fallback;
+    }
+  };
   try {
-    await ensureFounderMailbox(ingest.db);
-    const released = await releaseScheduledMail(ingest.db, ingest.storageFor, now);
+    await stage("founder", () => ensureFounderMailbox(ingest.db), undefined);
+    const released = await stage(
+      "release",
+      () => releaseScheduledMail(ingest.db, ingest.storageFor, now),
+      { tenants: 0, released: 0, failed: 0 } satisfies ReleaseReport,
+    );
     // Retries for outside mail: every due queue row, all tenants. Off unless SMTP is configured.
-    const outbound = workerOutbound(env);
-    const queue = outbound ? await processOutboundQueue(ingest.db, outbound, { now: new Date(now) }) : null;
-    if (outbound) metric("mail.queue.depth", await queueDepth(ingest.db, new Date(now)));
+    const queue = await stage("outbound", async () => {
+      const outbound = workerOutbound(env);
+      if (!outbound) return null;
+      const report = await processOutboundQueue(ingest.db, outbound, { now: new Date(now) });
+      metric("mail.queue.depth", await queueDepth(ingest.db, new Date(now)));
+      return report;
+    }, null);
     // Account deletions whose 7-day grace period has ended: hard delete, every row and blob.
-    const { deletionStripe, purgeDueDeletions } = await import("../../../src/lib/mail/account-deletion.ts");
-    const deletions = await purgeDueDeletions(ingest.db, ingest.storageFor, new Date(now), {
-      stripe: await deletionStripe(),
-    });
+    const deletions = await stage("deletions", async () => {
+      const { deletionStripe, purgeDueDeletions } = await import("../../../src/lib/mail/account-deletion.ts");
+      return purgeDueDeletions(ingest.db, ingest.storageFor, new Date(now), { stripe: await deletionStripe() });
+    }, null);
     const report: ScheduledReport = { ...released, outbound: queue };
     console.log(JSON.stringify({ event: "mail.schedule.ran", ...released, outbound: queue, deletions }));
+    if (failures.length > 0) {
+      const first = failures[0]!;
+      throw new Error(
+        `scheduled run: ${failures.map((item) => item.stage).join(", ")} failed: ${safeError(first.error)}`,
+        { cause: first.error },
+      );
+    }
     return report;
   } finally {
     await opened?.close();

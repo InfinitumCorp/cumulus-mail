@@ -260,19 +260,28 @@ export async function requestDataExportForSession(
 
 /** The download itself, for the route: the once-a-day claim, then the streamed file. */
 export async function dataExportResponse(token: string): Promise<Response> {
-  const { claimExport, dataJsonText, mboxStream, nextExportAt, verifyExportToken } = await import("./data-export.ts");
+  const { claimExport, dataJsonText, mboxStream, nextExportAt, releaseExportClaim, verifyExportToken } = await import("./data-export.ts");
   const link = verifyExportToken(token);
   if (!link) return new Response("This download link is not valid or has expired.", { status: 403 });
   const db = await database();
-  if (!(await claimExport(db, link.tenantId, link.part))) {
+  const claimedAt = new Date();
+  if (!(await claimExport(db, link.tenantId, link.part, claimedAt))) {
     const next = await nextExportAt(db, link.tenantId, link.part);
     const seconds = next ? Math.max(1, Math.ceil((next.getTime() - Date.now()) / 1000)) : 3600;
     return new Response("Already downloaded today.", { status: 429, headers: { "retry-after": String(seconds) } });
   }
   const day = new Date().toISOString().slice(0, 10);
   const common = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
+  // Build before answering; if that fails, give the day's download back so the person can retry.
+  let body: string | ReadableStream<Uint8Array>;
+  try {
+    body = link.part === "json" ? await dataJsonText(db, link.tenantId) : await mboxStream(db, storageFor(link.tenantId), link.tenantId);
+  } catch (error) {
+    await releaseExportClaim(db, link.tenantId, link.part, claimedAt).catch(() => {});
+    throw error;
+  }
   if (link.part === "json") {
-    return new Response(await dataJsonText(db, link.tenantId), {
+    return new Response(body, {
       headers: {
         ...common,
         "content-type": "application/json; charset=utf-8",
@@ -280,7 +289,7 @@ export async function dataExportResponse(token: string): Promise<Response> {
       },
     });
   }
-  return new Response(await mboxStream(db, storageFor(link.tenantId), link.tenantId), {
+  return new Response(body, {
     headers: {
       ...common,
       "content-type": "application/mbox",
@@ -529,6 +538,7 @@ export async function startCheckoutForSession(
 ): Promise<{ url: string }> {
   const stripe = billingStripe();
   const { tenantId } = await sessionMailbox(contextUserId, bearerToken);
+  takeAction(tenantId, "billing");
   return startCheckout(await database(), stripe, { tenantId, lookupKey, returnUrl: billingReturnUrl() });
 }
 
@@ -542,6 +552,7 @@ export async function billingStatusForSession(contextUserId: string, bearerToken
 export async function openBillingPortalForSession(contextUserId: string, bearerToken?: string): Promise<{ url: string }> {
   const stripe = billingStripe();
   const { tenantId } = await sessionMailbox(contextUserId, bearerToken);
+  takeAction(tenantId, "billing");
   return openBillingPortal(await database(), stripe, { tenantId, returnUrl: billingReturnUrl() });
 }
 
@@ -730,7 +741,10 @@ export async function driveUploadForSession(
   const db = await database();
   await openMailbox(db, tenantId, profile);
   const { putDriveFile } = await import("../suite/drive-store.ts");
-  return putDriveFile(db, storageFor(tenantId), tenantId, upload ?? {});
+  const { storageEnforced } = await import("./inbound.ts");
+  return putDriveFile(db, storageFor(tenantId), tenantId, upload ?? {}, {
+    enforceStorage: storageEnforced(process.env.MAIL_ENFORCE_STORAGE),
+  });
 }
 
 export async function driveDownloadForSession(
@@ -806,7 +820,7 @@ export async function meetSignalForSession(contextUserId: string, body: unknown,
   const { cleanSignal, postSignal } = await import("../meet/signaling.ts");
   const signal = cleanSignal(body);
   if (!signal) throw new Error("Bad signal");
-  await postSignal(db, signal);
+  await postSignal(db, tenantId, signal);
   return { ok: true };
 }
 
@@ -815,11 +829,11 @@ export async function meetLeaveForSession(
   body: { room?: unknown; peer?: unknown },
   bearerToken?: string,
 ): Promise<{ ok: true }> {
-  await sessionMailbox(contextUserId, bearerToken);
+  const { tenantId } = await sessionMailbox(contextUserId, bearerToken);
   const db = await database();
   const { cleanPeer, cleanRoom, leaveRoom } = await import("../meet/signaling.ts");
   const room = cleanRoom(body?.room);
   const peer = cleanPeer(body?.peer);
-  if (room && peer) await leaveRoom(db, room, peer);
+  if (room && peer) await leaveRoom(db, tenantId, room, peer);
   return { ok: true };
 }

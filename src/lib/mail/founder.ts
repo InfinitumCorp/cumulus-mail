@@ -1,5 +1,5 @@
 import { TenantAccessError } from "../storage/adapter.ts";
-import { mailDomain, mailboxAddress } from "./domain.ts";
+import { mailboxAddress } from "./domain.ts";
 import { findOwnerOfAddress, publishAddress, addressBlind } from "./directory.ts";
 import { sealText } from "./field-crypto.ts";
 import type { MailQuery } from "./query.ts";

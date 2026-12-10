@@ -114,7 +114,7 @@ function privateIPv4(h) {
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
   if (!m) return false;
   const [a, b] = [Number(m[1]), Number(m[2])];
-  return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+  return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || (a === 198 && (b === 18 || b === 19)) || a >= 224;
 }
 
 /**
@@ -132,11 +132,13 @@ export function isPublicUrl(raw) {
   if (u.protocol !== "https:" && u.protocol !== "http:") return false;
   if (u.username || u.password) return false;
   if (u.port && u.port !== "80" && u.port !== "443") return false;
-  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  // A trailing dot ("localhost.", "metadata.google.internal.") names the same host; drop it before checking.
+  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase().replace(/\.+$/, "");
   if (!host || PRIVATE_HOST.test(host) || privateIPv4(host)) return false;
   if (host.includes(":")) {
     // IPv6 literal: only public unicast (2000::/3), and never IPv4-mapped.
-    if (!/^[23][0-9a-f]{0,3}:/.test(host) || host.includes("::ffff:")) return false;
+    // 6to4 (2002::/16) carries an IPv4 address, which may be private.
+    if (!/^[23][0-9a-f]{0,3}:/.test(host) || host.includes("::ffff:") || /^2002:/.test(host)) return false;
   }
   if (/^\d+$/.test(host) || /^0x/i.test(host)) return false; // decimal or hex IPv4 forms
   return true;
@@ -336,8 +338,23 @@ export function createCrawler({ fetch: fetchImpl, timeoutMs = 7_000, robots = tr
     if (robotsCache.has(origin)) return robotsCache.get(origin);
     let rules = { allow: [], disallow: [] };
     try {
-      const r = await timed(doFetch, `${origin}/robots.txt`, { headers: { "user-agent": userAgent }, redirect: "follow" }, 2_500, signal);
-      if (r.ok && /text\/plain/i.test(r.headers.get("content-type") || "text/plain")) rules = parseRobots((await r.text()).slice(0, 200_000));
+      // Redirects are followed by hand so each hop is re-checked: "follow" let a public site bounce
+      // this request to a private address (169.254.169.254, localhost, the LAN).
+      let at = `${origin}/robots.txt`;
+      for (let hop = 0; hop < 4; hop++) {
+        if (!isPublicUrl(at)) break;
+        const r = await timed(doFetch, at, { headers: { "user-agent": userAgent }, redirect: "manual" }, 2_500, signal);
+        if (r.status >= 300 && r.status < 400) {
+          const next = r.headers.get("location");
+          await r.body?.cancel?.().catch(() => {});
+          if (!next) break;
+          at = new URL(next, at).toString();
+          continue;
+        }
+        if (r.ok && /text\/plain/i.test(r.headers.get("content-type") || "text/plain")) rules = parseRobots((await readCapped(r)).slice(0, 200_000));
+        else await r.body?.cancel?.().catch(() => {});
+        break;
+      }
     } catch { /* robots.txt unreachable: no rules, as if it were absent */ }
     if (robotsCache.size > 500) robotsCache.clear();
     robotsCache.set(origin, rules);
@@ -385,7 +402,12 @@ export function createCrawler({ fetch: fetchImpl, timeoutMs = 7_000, robots = tr
       if (!res.ok) return null;
       const type = res.headers.get("content-type") || "";
       if (!/text\/html|application\/xhtml|text\/plain/i.test(type)) { await res.body?.cancel?.().catch(() => {}); return null; }
-      const raw = await readCapped(res);
+      let raw;
+      try {
+        raw = await readCapped(res);
+      } catch {
+        return null; // the connection dropped mid-body
+      }
       const page = /text\/plain/i.test(type) ? { title: "", description: "", text: raw.replace(/\s+\n/g, "\n").trim() } : extractText(raw);
       return { url: current, title: page.title, description: page.description, text: page.text.slice(0, MAX_PAGE_TEXT) };
     }

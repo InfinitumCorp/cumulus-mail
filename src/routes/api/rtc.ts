@@ -65,9 +65,17 @@ async function errorResponse(error: unknown): Promise<Response> {
   if (message === FACTOR_REQUIRED) return new Response(message, { status: 403 });
   if (error instanceof TenantAccessError) return new Response("Forbidden", { status: 403 });
   if (error instanceof Error && error.name === "RoomFullError") return new Response(message, { status: 409 });
+  if (error instanceof Error && error.name === "PeerNotYoursError") return new Response(message, { status: 403 });
   if (error instanceof Error && error.name === "RateLimitedError") return new Response(message, { status: 429 });
-  return new Response(message || "Bad request", { status: 400 });
+  if (error instanceof Error && error.name === "UnauthorizedError") return new Response("Unauthorized", { status: 401 });
+  if (BAD_REQUEST.has(message)) return new Response(message, { status: 400 });
+  // A failure on our side (database, storage): its message may name internals, so it is logged, not sent.
+  console.error(JSON.stringify({ event: "meet.rtc.failed", error: error instanceof Error ? error.name : "unknown" }));
+  return new Response("Server error", { status: 500 });
 }
+
+/** The request-shape errors the meeting functions throw (src/lib/mail/mailbox.server.ts meet*ForSession). */
+const BAD_REQUEST = new Set(["Bad meeting request", "Bad signal"]);
 
 export const Route = createFileRoute("/api/rtc")({
   server: {
@@ -100,7 +108,9 @@ export const Route = createFileRoute("/api/rtc")({
         if (text === null) return new Response("Too large", { status: 413 });
         let body: Record<string, unknown>;
         try {
-          body = JSON.parse(text) as Record<string, unknown>;
+          const parsed: unknown = JSON.parse(text);
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
+          body = parsed as Record<string, unknown>;
         } catch {
           return new Response("Bad request", { status: 400 });
         }

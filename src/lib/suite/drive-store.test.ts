@@ -149,3 +149,43 @@ test("drive bytes count toward the mailbox's used storage and are never swept as
   const ours = [...referenced].filter((key) => key.startsWith(`${TENANT}/`));
   assert.equal(ours.length, 1);
 });
+
+test("with storage enforcement, an upload that would pass the plan quota is refused and nothing is stored", async (t) => {
+  const { db, storageFor, close } = await setup();
+  t.after(close);
+  const storage = storageFor(TENANT);
+  // A metadata-only row that already fills the free plan's quota.
+  await db.query(
+    `insert into cumulus_mail.drive_files (tenant_id, id, name_enc, folder_enc, size, content_type, sha256, object_key)
+     values ($1,'drv-${"f".repeat(24)}','','',100000000000,'text/plain','x','missing')`,
+    [TENANT],
+  );
+  await assert.rejects(
+    () => putDriveFile(db, storage, TENANT, { name: "full.txt", dataBase64: enc("x") }, { enforceStorage: true }),
+    /mailbox is full/,
+  );
+  assert.equal((await listDriveFiles(db, TENANT)).length, 1);
+  // Enforcement off (the default) keeps the old behaviour.
+  await putDriveFile(db, storage, TENANT, { name: "ok.txt", dataBase64: enc("x") });
+  assert.equal((await listDriveFiles(db, TENANT)).length, 2);
+});
+
+test("restoring a file from the trash meets the same row cap as an upload", async (t) => {
+  const { db, storageFor, close } = await setup();
+  t.after(close);
+  const storage = storageFor(TENANT);
+  const trashed = await putDriveFile(db, storage, TENANT, { name: "old.txt", dataBase64: enc("x") });
+  await updateDriveFile(db, TENANT, trashed.id, { trashed: true });
+  for (let index = 0; index < MAX_DRIVE_FILES; index += 1) {
+    const id = `drv-${index.toString(16).padStart(24, "0")}`;
+    await db.query(
+      `insert into cumulus_mail.drive_files (tenant_id, id, name_enc, folder_enc, size, content_type, sha256, object_key)
+       values ($1,$2,'','' ,0,'text/plain','x','missing')`,
+      [TENANT, id],
+    );
+  }
+  await assert.rejects(() => updateDriveFile(db, TENANT, trashed.id, { trashed: false }), /up to 500 files/);
+  // Other edits on a trashed file still work at the cap.
+  const renamed = await updateDriveFile(db, TENANT, trashed.id, { name: "renamed.txt" });
+  assert.equal(renamed.trashed, true);
+});

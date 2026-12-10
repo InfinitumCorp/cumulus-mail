@@ -166,7 +166,7 @@ export function stripeClient(secretKey: string, fetcher: typeof fetch = fetch): 
     const headers: Record<string, string> = { authorization: `Bearer ${secretKey}` };
     if (method === "POST") headers["content-type"] = "application/x-www-form-urlencoded";
     if (options.idempotencyKey) headers["idempotency-key"] = options.idempotencyKey;
-    const response = await fetcher(url, { method, headers, body: method === "POST" ? body : undefined });
+    const response = await fetcher(url, { method, headers, body: method === "POST" ? body : undefined, signal: AbortSignal.timeout(30_000) });
     const json = (await response.json().catch(() => ({}))) as Record<string, unknown>;
     if (!response.ok) {
       const error = json.error as { message?: string } | undefined;

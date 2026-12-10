@@ -7,7 +7,7 @@ import type { MailboxSnapshot } from "./snapshot.ts";
 import type { MailQuery } from "./query.ts";
 import { loadAttachmentMap, previousRawKeys, readSnapshot, replaceMailboxContents } from "./records.ts";
 import { createSuppressionList } from "./suppression.ts";
-import { checkedAliases, MAX_ATTACHMENT, MAX_BODY, MAX_FILES } from "./mailbox.ts";
+import { checkedAliases, MAX_ATTACHMENT, MAX_BODY, MAX_BRIEFS, MAX_CONTACTS, MAX_FILES, MAX_RULES, MAX_TASKS } from "./mailbox.ts";
 import { mailDomain } from "./domain.ts";
 import { reconcileFolders } from "./folders.ts";
 import { sanitizeSettings } from "./settings.ts";
@@ -152,6 +152,37 @@ export async function exportMailbox(
   };
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function stringFields(value: unknown, keys: string[]): boolean {
+  return isRecord(value) && keys.every((key) => typeof value[key] === "string");
+}
+
+function optionalList(value: unknown, item: (entry: unknown) => boolean): boolean {
+  return value === undefined || (Array.isArray(value) && value.every(item));
+}
+
+/**
+ * A backup is a file the person uploads. Check the shape of everything the import reads before it
+ * writes anything, so a hand-edited or truncated file is refused up front instead of failing halfway
+ * with a TypeError (blobs already stored, suppressions already cleared).
+ */
+function assertBackupShape(backup: MailboxBackup): void {
+  const ok =
+    Array.isArray(backup.messages) &&
+    backup.messages.every((message) => stringFields(message, ["id", "body", "folder"])) &&
+    Array.isArray(backup.blobs) &&
+    backup.blobs.every((blob) => stringFields(blob, ["objectKey", "dataBase64", "sha256"])) &&
+    optionalList(backup.attachments, (file) => stringFields(file, ["messageId", "objectKey"])) &&
+    optionalList(backup.rawKeys, (entry) => stringFields(entry, ["messageId", "objectKey"])) &&
+    optionalList(backup.suppressions, (entry) => stringFields(entry, ["address", "reason"])) &&
+    optionalList(backup.deliveredIds, (id) => typeof id === "string") &&
+    optionalList(backup.driveFiles, (entry) => stringFields(entry, ["objectKey"]));
+  if (!ok) throw new Error("Unsupported mailbox backup");
+}
+
 export async function importMailbox(
   db: MailQuery,
   storageFor: TenantStorage,
@@ -160,6 +191,7 @@ export async function importMailbox(
 ): Promise<MailboxSnapshot> {
   assertTenantId(tenantId);
   if (backup.version !== 1) throw new Error("Unsupported mailbox backup");
+  assertBackupShape(backup);
   // An import is checked like a save (mailbox.ts writeSnapshot): the backup is a file the person
   // uploads, so it can say anything. Aliases must be theirs to have, and the message count is the plan's.
   const current = await readSnapshot(db, tenantId);
@@ -279,11 +311,14 @@ export async function importMailbox(
       me: current.me,
       messages,
       aliases,
-      briefs: backup.briefs,
-      tasks: backup.tasks,
-      contacts: backup.contacts,
-      signature: backup.signature,
-      rules: backup.rules,
+      // The save's row limits, applied the import way: the first ones are restored.
+      briefs: Object.fromEntries(Object.entries(backup.briefs ?? {}).slice(0, MAX_BRIEFS)),
+      tasks: (backup.tasks ?? []).slice(0, MAX_TASKS),
+      contacts: (backup.contacts ?? []).slice(0, MAX_CONTACTS),
+      signature: typeof backup.signature === "string" ? backup.signature.slice(0, 4000) : "",
+      rules: (backup.rules ?? [])
+        .filter((rule) => rule.action === "star" || rule.action === "archive" || rule.action === "label")
+        .slice(0, MAX_RULES),
       geoRouting: backup.geoRouting === true,
       settings,
     },

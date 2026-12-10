@@ -82,6 +82,9 @@ export function cumulusJwksUrl(issuer = cumulusIssuer(), env: IssuerEnv = proces
 
 export type JwkSet = { keys: unknown[] };
 
+/** Each key-server request gives up after this long, so a stalled issuer cannot hold every bearer-token request open. */
+const JWKS_TIMEOUT_MS = 5_000;
+
 /**
  * Read the signing keys for `issuer`: OpenID discovery first, so a provider that
  * publishes its JWKS somewhere else still works, then the conventional path.
@@ -98,7 +101,7 @@ export async function fetchCumulusJwks(
   let jwksUrl = cumulusJwksUrl(expected, env);
   if (!env.CUMULUS_OIDC_JWKS_URL?.trim()) {
     try {
-      const discovery = await get(cumulusDiscoveryUrl(expected));
+      const discovery = await get(cumulusDiscoveryUrl(expected), { signal: AbortSignal.timeout(JWKS_TIMEOUT_MS) });
       if (discovery.ok) {
         const document = (await discovery.json()) as { issuer?: unknown; jwks_uri?: unknown };
         if (document.issuer !== expected) throw new Error("OIDC discovery returned another issuer");
@@ -113,7 +116,7 @@ export async function fetchCumulusJwks(
       if (error instanceof Error && error.message.startsWith("OIDC discovery")) throw error;
     }
   }
-  const response = await get(jwksUrl);
+  const response = await get(jwksUrl, { signal: AbortSignal.timeout(JWKS_TIMEOUT_MS) });
   if (!response.ok) throw new Error(`JWKS returned HTTP ${response.status}`);
   return (await response.json()) as JwkSet;
 }

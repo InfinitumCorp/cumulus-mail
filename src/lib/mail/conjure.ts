@@ -28,9 +28,13 @@ export const startConjure = createServerFn({ method: "POST" })
     if (!text.trim()) throw new Error("Write @conjure and a question.");
     return { text, context: String(value?.context ?? "").slice(0, 20000) };
   })
-  .handler(async ({ data, context }) =>
-    call(new Request("https://mail.local/conjure", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: data.text, context: data.context, source: "mail" }) }), context.userId),
-  );
+  .handler(async ({ data, context }): Promise<ConjureReply> => {
+    // Each start is a paid forecast: limited per user. Following one (followConjure) is not counted.
+    const { actionRefusal } = await import("@/lib/rate-limit");
+    const refused = actionRefusal(context.userId, "conjure");
+    if (refused) return { error: refused };
+    return call(new Request("https://mail.local/conjure", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: data.text, context: data.context, source: "mail" }) }), context.userId);
+  });
 
 export const followConjure = createServerFn({ method: "POST" })
   .middleware([authMiddleware])

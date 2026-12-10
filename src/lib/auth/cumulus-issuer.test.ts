@@ -201,3 +201,16 @@ test("an opt-in Cognito token without tenant_id is scoped to its verified subjec
   const mapped = await verifyCumulusToken(await sign({ "custom:tenant_id": "tenant-ada" }), { issuer, keys });
   assert.equal(mapped.tenantId, "tenant-ada");
 });
+
+test("discovery and JWKS requests carry a timeout signal", async () => {
+  const signals: unknown[] = [];
+  await fetchCumulusJwks(DEFAULT_CUMULUS_ISSUER, {
+    env: {},
+    fetch: (async (_input: string, init?: RequestInit) => {
+      signals.push(init?.signal);
+      return { ok: false, status: 404, json: async () => ({}) } as unknown as Response;
+    }) as unknown as typeof fetch,
+  }).catch(() => undefined);
+  assert.equal(signals.length, 2);
+  for (const signal of signals) assert.ok(signal instanceof AbortSignal);
+});

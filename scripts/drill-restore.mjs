@@ -19,12 +19,12 @@
  * mailbox in the source; the target must be an empty, throwaway database. Prints each step's time,
  * the RTO for this data set.
  */
-import { execSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import pg from "pg";
+import { runTool } from "./command-argv.mjs";
 
 const arg = (name, fallback) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -139,10 +139,11 @@ await step("seed a second message under a MAIL_BLOB_KEYS ring (key 1)", async ()
 
 const dumpFile = join(mkdtempSync(join(tmpdir(), "drill-dump-")), "mail.sql");
 await step("pg_dump the source", () => {
-  execSync(`${PG_DUMP} --no-owner --no-privileges "${SOURCE}" > "${dumpFile}"`, { stdio: ["ignore", "ignore", "inherit"], shell: "/bin/bash" });
+  // No shell: the URLs carry passwords, and a $, quote or backtick in one must not be interpreted.
+  runTool(PG_DUMP, ["--no-owner", "--no-privileges", SOURCE], { stdoutFile: dumpFile });
 });
 await step("restore into the empty target", () => {
-  execSync(`${PSQL} -v ON_ERROR_STOP=1 -q "${TARGET}" < "${dumpFile}"`, { stdio: ["ignore", "ignore", "inherit"], shell: "/bin/bash" });
+  runTool(PSQL, ["-v", "ON_ERROR_STOP=1", "-q", TARGET], { stdinFile: dumpFile });
 });
 
 const dstStore = rawDriver("dst");
