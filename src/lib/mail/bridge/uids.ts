@@ -107,6 +107,11 @@ export async function changesSince(
  * write, which replaces the whole mailbox: a message that is still there keeps its UID, one that is
  * gone (deleted, or moved to another folder) is expunged, and a new one takes the next UID.
  *
+ * Every save runs this for the whole mailbox, so it works a folder at a time in set statements (a few
+ * queries per folder) instead of four per message: a 10,000-message mailbox used to cost 40,000 round
+ * trips on every save. The result is the same as touching and expunging one message at a time: each
+ * changed row gets its own modseq (so a sync page never splits one), new rows take UIDs in order.
+ *
  * Does nothing while `MAIL_BRIDGE` is off, so a deployment without the bridge writes no bridge rows.
  */
 export async function syncUidsForMailbox(
@@ -123,17 +128,76 @@ export async function syncUidsForMailbox(
     if (!byFolder.has(message.folder)) byFolder.set(message.folder, new Set());
     byFolder.get(message.folder)!.add(message.id);
   }
-  const known = await db.query<{ folder: string; message_id: string; expunged: boolean }>(
-    `select folder, message_id, expunged from cumulus_mail.message_uids where tenant_id = $1`,
+  const live = await db.query<{ folder: string }>(
+    `select distinct folder from cumulus_mail.message_uids where tenant_id = $1 and expunged = false`,
     [tenantId],
   );
-  for (const [folder, ids] of byFolder) {
-    for (const id of ids) await touchMessage(db, tenantId, folder, id, options.now);
+  for (const [folder, ids] of byFolder) await reconcileFolder(db, tenantId, folder, [...ids], options.now);
+  // A folder the snapshot no longer has any message in: everything still listed there is gone.
+  for (const { folder } of live) if (!byFolder.has(folder)) await expungeAllBut(db, tenantId, folder, []);
+}
+
+/** Present messages keep (or revive) their UID with a fresh modseq; new ones take the next UIDs; the rest are expunged. */
+async function reconcileFolder(db: MailQuery, tenantId: string, folder: string, ids: string[], now = new Date()): Promise<void> {
+  await folderState(db, tenantId, folder, now);
+  const kept = await db.query<{ message_id: string }>(
+    `with targets as (
+       select u.uid, row_number() over (order by u.uid) as rn, count(*) over () as total
+         from cumulus_mail.message_uids u
+         join unnest($3::text[]) as x(id) on x.id = u.message_id
+        where u.tenant_id = $1 and u.folder = $2
+     ), bumped as (
+       update cumulus_mail.bridge_folders set modseq = modseq + coalesce((select max(total) from targets), 0)
+        where tenant_id = $1 and folder = $2
+        returning modseq
+     )
+     update cumulus_mail.message_uids u
+        set modseq = bumped.modseq - t.total + t.rn, expunged = false
+       from targets t, bumped
+      where u.tenant_id = $1 and u.folder = $2 and u.uid = t.uid
+      returning u.message_id`,
+    [tenantId, folder, ids],
+  );
+  const known = new Set(kept.map((row) => row.message_id));
+  const fresh = ids.filter((id) => !known.has(id));
+  if (fresh.length) {
+    // Reserve the UIDs and modseqs in one locked update, then insert in snapshot order.
+    await db.query(
+      `with bumped as (
+         update cumulus_mail.bridge_folders
+            set uid_next = uid_next + $4, modseq = modseq + $4
+          where tenant_id = $1 and folder = $2
+          returning uid_next, modseq
+       )
+       insert into cumulus_mail.message_uids (tenant_id, folder, uid, message_id, modseq, expunged)
+       select $1, $2, bumped.uid_next - $4 + x.ord - 1, x.id, bumped.modseq - $4 + x.ord, false
+         from unnest($3::text[]) with ordinality as x(id, ord), bumped
+       on conflict do nothing`,
+      [tenantId, folder, fresh, fresh.length],
+    );
   }
-  for (const row of known) {
-    if (row.expunged) continue;
-    if (!byFolder.get(row.folder)?.has(row.message_id)) await expungeMessage(db, tenantId, row.folder, row.message_id);
-  }
+  await expungeAllBut(db, tenantId, folder, ids);
+}
+
+/** Expunge every live row in the folder whose message is not in `ids`, each with its own modseq. */
+async function expungeAllBut(db: MailQuery, tenantId: string, folder: string, ids: string[]): Promise<void> {
+  await db.query(
+    `with gone as (
+       select u.uid, row_number() over (order by u.uid) as rn, count(*) over () as total
+         from cumulus_mail.message_uids u
+         left join unnest($3::text[]) as x(id) on x.id = u.message_id
+        where u.tenant_id = $1 and u.folder = $2 and u.expunged = false and x.id is null
+     ), bumped as (
+       update cumulus_mail.bridge_folders set modseq = modseq + coalesce((select max(total) from gone), 0)
+        where tenant_id = $1 and folder = $2
+        returning modseq
+     )
+     update cumulus_mail.message_uids u
+        set expunged = true, modseq = bumped.modseq - g.total + g.rn
+       from gone g, bumped
+      where u.tenant_id = $1 and u.folder = $2 and u.uid = g.uid`,
+    [tenantId, folder, ids],
+  );
 }
 
 /**
