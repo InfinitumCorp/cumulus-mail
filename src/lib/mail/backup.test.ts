@@ -160,3 +160,28 @@ test("a malformed backup is refused before anything is written", async () => {
   const left = await db.query<{ reason: string }>(`select reason from cumulus_mail.suppressions where tenant_id = $1`, ["bak-dee"]);
   assert.deepEqual(left.map((row) => row.reason), ["kept"]);
 });
+
+test("an import skips suppression entries that are not addresses (it used to fail halfway, list already cleared) and bounds the lists", async () => {
+  const db = harness.db;
+  await openMailbox(db, "bak-eve", profile("bak-eve", "eve@cumulus.test"));
+  const base = await exportMailbox(db, harness.storageFor("bak-eve"), "bak-eve");
+  const sent: MailMessage = {
+    id: "m-eve-sent", threadId: "m-eve-sent", folder: "sent", from: { name: "Eve", email: "eve@cumulus.test" },
+    to: [{ name: "X", email: "x@example.org" }], cc: [], subject: "s", body: "b", at: "2026-11-07T18:00:00.000Z",
+    unread: false, starred: false, labels: [],
+  };
+  await importMailbox(db, harness.storageFor, "bak-eve", {
+    ...base,
+    messages: [sent],
+    suppressions: [
+      { address: "not-an-address", reason: "x" },
+      { address: "Bounced@Example.org", reason: "dsn:5.1.1" },
+      { address: "bounced@example.org", reason: "again" },
+    ],
+    deliveredIds: ["m-eve-sent", ...Array.from({ length: 20_000 }, (_, i) => `ghost-${i}`)],
+  });
+  const left = await createSuppressionList(db, "bak-eve").list();
+  assert.deepEqual(left, [{ address: "bounced@example.org", reason: "again" }]);
+  const marks = await db.query<{ message_id: string }>(`select message_id from cumulus_mail.deliveries where sender_tenant = $1`, ["bak-eve"]);
+  assert.deepEqual(marks.map((row) => row.message_id), ["m-eve-sent"], "only ids the import brings");
+});

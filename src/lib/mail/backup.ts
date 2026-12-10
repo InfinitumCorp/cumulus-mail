@@ -152,6 +152,9 @@ export async function exportMailbox(
   };
 }
 
+/** The most suppressed addresses an import restores. */
+export const MAX_IMPORTED_SUPPRESSIONS = 10_000;
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
@@ -231,13 +234,26 @@ export async function importMailbox(
     idMap.set(blob.objectKey, saved.blobId);
   }
 
+  // Only entries that are addresses (add() would throw on one without "@", halfway through, after the
+  // old list was already cleared), each once, at most MAX_IMPORTED_SUPPRESSIONS.
+  const wantedSuppressions = new Map<string, string>();
+  for (const entry of backup.suppressions ?? []) {
+    const address = entry.address.trim().toLowerCase();
+    if (!address.includes("@") || address.length > 320) continue;
+    wantedSuppressions.set(address, entry.reason);
+    if (wantedSuppressions.size >= MAX_IMPORTED_SUPPRESSIONS) break;
+  }
   await db.query(`delete from cumulus_mail.suppressions where tenant_id = $1`, [tenantId]);
   const suppressions = createSuppressionList(db, tenantId);
-  for (const entry of backup.suppressions ?? []) {
-    await suppressions.add(entry.address, entry.reason);
+  for (const [address, reason] of wantedSuppressions) {
+    await suppressions.add(address, reason);
   }
+  // Delivered marks only for messages this import brings (deliverPending reads them for those alone);
+  // a mark for any other id would do nothing but cost an insert.
+  const importedIds = new Set(messages.map((message) => message.id));
   const importedSent = messages.filter((message) => message.folder === "sent").map((message) => message.id);
-  for (const messageId of new Set([...(backup.deliveredIds ?? []), ...importedSent])) {
+  const deliveredIds = (backup.deliveredIds ?? []).filter((id) => importedIds.has(id));
+  for (const messageId of new Set([...deliveredIds, ...importedSent])) {
     await db.query(
       `insert into cumulus_mail.deliveries (sender_tenant, message_id) values ($1, $2) on conflict do nothing`,
       [tenantId, messageId],
