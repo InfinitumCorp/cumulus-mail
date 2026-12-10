@@ -101,3 +101,39 @@ test("a huge From header without an address is read in linear time", () => {
   assert.ok(performance.now() - started < 500);
   assert.equal(message!.from.email, "imported@localhost");
 });
+
+test("Gmail import reads the text of multipart messages (the body sits in parts, not payload.body)", async () => {
+  const { gmailBodyText, messagesFromGraph } = await import("./easy-switch.ts");
+  const b64 = (text: string) => Buffer.from(text, "utf8").toString("base64url");
+  const [mixed] = messagesFromGmail([{
+    id: "m1",
+    payload: {
+      mimeType: "multipart/mixed",
+      body: {},
+      headers: [{ name: "Subject", value: "Report" }],
+      parts: [
+        { mimeType: "multipart/alternative", body: {}, parts: [
+          { mimeType: "text/plain", body: { data: b64("Plain text — привет") } },
+          { mimeType: "text/html", body: { data: b64("<p>HTML</p>") } },
+        ] },
+        { mimeType: "application/pdf", body: {} },
+      ],
+    },
+  } as never]);
+  assert.equal(mixed?.body, "Plain text — привет");
+  // HTML only: read as text, tags gone.
+  const htmlOnly = gmailBodyText({ mimeType: "multipart/alternative", parts: [{ mimeType: "text/html", body: { data: b64("<p>Hello <b>there</b></p>") } }] });
+  assert.match(htmlOnly, /Hello\s+there/);
+  assert.equal(htmlOnly.includes("<"), false);
+  // Single part still works; nothing readable gives an empty body; absurd nesting stops.
+  assert.equal(gmailBodyText({ mimeType: "text/plain", body: { data: b64("one") } }), "one");
+  assert.equal(gmailBodyText({ mimeType: "multipart/mixed", parts: [{ mimeType: "image/png", body: {} }] }), "");
+  let deep: Record<string, unknown> = { mimeType: "text/plain", body: { data: b64("deep") } };
+  for (let i = 0; i < 1_000; i++) deep = { mimeType: "multipart/mixed", parts: [deep] };
+  assert.equal(gmailBodyText(deep as never), "");
+  // Outlook: the full body (asked for as text) beats the 255-character preview.
+  const [graph] = messagesFromGraph([{ id: "g", bodyPreview: "short", body: { contentType: "text", content: "the whole message" } }]);
+  assert.equal(graph?.body, "the whole message");
+  const [graphHtml] = messagesFromGraph([{ id: "h", body: { contentType: "html", content: "<div>hi <i>you</i></div>" } }]);
+  assert.match(graphHtml?.body ?? "", /hi\s+you/);
+});

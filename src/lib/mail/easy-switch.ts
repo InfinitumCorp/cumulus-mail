@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { htmlToText } from "./mime.ts";
 import type { MailMessage } from "./model.ts";
 
 export type ImportProvider = "google" | "microsoft";
@@ -124,21 +125,54 @@ function messageFrom(id: string, from: string, to: string, subject: string, body
   };
 }
 
-export function messagesFromGmail(pages: Array<{ id?: string; payload?: { headers?: Array<{ name: string; value: string }>; body?: { data?: string } } }>): MailMessage[] {
+/** One MIME part of a Gmail `format=full` message (users.messages.get). */
+type GmailPart = { mimeType?: string; body?: { data?: string }; parts?: GmailPart[] };
+
+/**
+ * The readable text of a Gmail message. A single-part message has its text in `payload.body.data`; a
+ * multipart one (almost all real mail: text plus HTML, attachments) has an empty body there and the text
+ * in `payload.parts`, nested for multipart/mixed around multipart/alternative. The first text/plain part
+ * wins; failing that the first text/html part, as plain text. Depth and part count are bounded.
+ */
+export function gmailBodyText(payload: GmailPart | undefined): string {
+  if (!payload) return "";
+  const decode = (data: string) => Buffer.from(data, "base64url").toString("utf8");
+  let html: string | null = null;
+  let visited = 0;
+  const walk = (part: GmailPart, depth: number): string | null => {
+    if (++visited > 200 || depth > 12) return null;
+    const type = (part.mimeType ?? "").toLowerCase();
+    const data = typeof part.body?.data === "string" ? part.body.data : "";
+    if (data && (type === "" || type === "text/plain")) return decode(data);
+    if (data && type === "text/html" && html === null) html = decode(data);
+    for (const child of Array.isArray(part.parts) ? part.parts : []) {
+      const found = child && typeof child === "object" ? walk(child, depth + 1) : null;
+      if (found !== null) return found;
+    }
+    return null;
+  };
+  const text = walk(payload, 0);
+  if (text !== null) return text;
+  return html === null ? "" : htmlToText(html);
+}
+
+export function messagesFromGmail(pages: Array<{ id?: string; payload?: GmailPart & { headers?: Array<{ name: string; value: string }> } }>): MailMessage[] {
   return pages.flatMap((page) => {
     if (!page.id) return [];
     const headers = new Map((page.payload?.headers ?? []).map((header) => [header.name.toLowerCase(), header.value]));
-    const data = page.payload?.body?.data;
-    const body = data ? Buffer.from(data, "base64url").toString("utf8") : "";
+    const body = gmailBodyText(page.payload);
     return [messageFrom(page.id, headers.get("from") ?? "", headers.get("to") ?? "", headers.get("subject") ?? "", body, headers.get("date") ?? "")];
   });
 }
 
-export function messagesFromGraph(rows: Array<{ id?: string; from?: { emailAddress?: { name?: string; address?: string } }; subject?: string; bodyPreview?: string; receivedDateTime?: string }>): MailMessage[] {
+export function messagesFromGraph(rows: Array<{ id?: string; from?: { emailAddress?: { name?: string; address?: string } }; subject?: string; bodyPreview?: string; body?: { contentType?: string; content?: string }; receivedDateTime?: string }>): MailMessage[] {
   return rows.flatMap((row) => {
     if (!row.id) return [];
     const from = row.from?.emailAddress;
-    return [messageFrom(row.id, `${from?.name ?? ""} <${from?.address ?? ""}>`, "", row.subject ?? "", row.bodyPreview ?? "", row.receivedDateTime ?? "")];
+    // The whole body (asked for as text); bodyPreview is only its first 255 characters.
+    const content = typeof row.body?.content === "string" ? row.body.content : "";
+    const body = content ? (row.body?.contentType?.toLowerCase() === "html" ? htmlToText(content) : content) : (row.bodyPreview ?? "");
+    return [messageFrom(row.id, `${from?.name ?? ""} <${from?.address ?? ""}>`, "", row.subject ?? "", body, row.receivedDateTime ?? "")];
   });
 }
 
@@ -154,8 +188,8 @@ export async function listProviderMessages(provider: ImportProvider, accessToken
     }
     return messagesFromGmail(pages);
   }
-  const list = await fetcher(`${MS_LIST}?$top=20&$select=id,subject,bodyPreview,from,receivedDateTime`, {
-    headers: { authorization: `Bearer ${accessToken}` },
+  const list = await fetcher(`${MS_LIST}?$top=20&$select=id,subject,bodyPreview,body,from,receivedDateTime`, {
+    headers: { authorization: `Bearer ${accessToken}`, prefer: 'outlook.body-content-type="text"' },
     signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
   });
   if (!list.ok) throw new Error("Outlook refused the mailbox read");
