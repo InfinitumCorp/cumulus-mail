@@ -367,7 +367,7 @@ export function parsePeople(value: string): Person[] {
     .map((part) => part.trim())
     .filter(Boolean)
     .map((part) => {
-      const match = part.match(/^(.*)<([^>]+)>$/);
+      const match = part.match(/^(.*)<([^<>]+)>$/);
       if (match) {
         return { name: match[1].trim().replace(/^"|"$/g, "") || match[2].trim(), email: match[2].trim() };
       }

@@ -104,7 +104,7 @@ export async function exchangeCode(
 function messageFrom(id: string, from: string, to: string, subject: string, body: string, at: string): MailMessage {
   const person = (value: string) => {
     const email = /[\w.+-]+@[\w.-]+/.exec(value)?.[0]?.toLowerCase() ?? "imported@localhost";
-    const name = value.replace(/<[^>]+>/, "").replace(/"/g, "").trim() || email;
+    const name = value.replace(/<[^<>]+>/, "").replace(/"/g, "").trim() || email;
     return { name: name.slice(0, 200), email };
   };
   return {

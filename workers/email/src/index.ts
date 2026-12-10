@@ -111,7 +111,7 @@ export async function handleEmail(
   }
   try {
     const domain = (env.MAIL_DOMAIN || "cumuluscloud.app").trim().toLowerCase();
-    const bracket = /<([^>]+)>/.exec(message.to);
+    const bracket = /<([^<>]+)>/.exec(message.to);
     const recipient = (bracket?.[1] ?? message.to).trim().toLowerCase();
     try {
       await ensureFounderMailbox(ingest.db);

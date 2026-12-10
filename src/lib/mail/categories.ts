@@ -124,7 +124,7 @@ export type Subscription = {
 
 function listKey(message: MailMessage): string {
   const listId = header(message, "list-id");
-  const inner = /<([^>]+)>/.exec(listId)?.[1] ?? listId;
+  const inner = /<([^<>]+)>/.exec(listId)?.[1] ?? listId;
   return (inner || message.from.email).trim().toLowerCase();
 }
 
