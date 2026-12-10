@@ -1,21 +1,33 @@
 import { isDriveShareHref } from "./cloud-link.ts";
 import type { MailMessage, MessageExtra } from "./model.ts";
 
+const text = (value: unknown, max: number): string => (typeof value === "string" ? value.slice(0, max) : "");
+const whole = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : Number.NaN);
+/** A date string (ISO, from the page). Not a number: Date.parse(12345) would read it as the year 12345. */
+const dateText = (value: unknown): value is string =>
+  typeof value === "string" && value.length <= 64 && Number.isFinite(Date.parse(value));
+
+/**
+ * The extras a message may store, from a save (untrusted: any JSON) or a stored row. Fields of the wrong
+ * type are dropped or stored empty, never a TypeError, so one malformed message does not fail the save.
+ */
 export function sanitizeExtra(extra: MessageExtra | undefined): MessageExtra | undefined {
-  if (!extra) return undefined;
+  if (!extra || typeof extra !== "object") return undefined;
   const next: MessageExtra = {};
-  if (extra.scheduleAt && Number.isFinite(Date.parse(extra.scheduleAt))) next.scheduleAt = extra.scheduleAt;
-  if (extra.heldUntil && Number.isFinite(Date.parse(extra.heldUntil))) next.heldUntil = extra.heldUntil;
-  if (extra.protection && typeof extra.protection.ciphertext === "string" && typeof extra.protection.expiresAt === "string") {
+  if (dateText(extra.scheduleAt)) next.scheduleAt = extra.scheduleAt;
+  if (dateText(extra.heldUntil)) next.heldUntil = extra.heldUntil;
+  const protection = extra.protection as Partial<Record<keyof NonNullable<MessageExtra["protection"]>, unknown>> | undefined;
+  if (protection && typeof protection === "object" && typeof protection.ciphertext === "string" && typeof protection.expiresAt === "string") {
+    const reads = whole(protection.readsLeft);
     next.protection = {
-      salt: extra.protection.salt.slice(0, 80),
-      iv: extra.protection.iv.slice(0, 40),
-      ciphertext: extra.protection.ciphertext.slice(0, 200_000),
-      expiresAt: extra.protection.expiresAt.slice(0, 40),
-      readsLeft: Math.max(0, Math.min(100, Math.trunc(extra.protection.readsLeft))),
-      selfDestruct: extra.protection.selfDestruct === true,
+      salt: text(protection.salt, 80),
+      iv: text(protection.iv, 40),
+      ciphertext: protection.ciphertext.slice(0, 200_000),
+      expiresAt: protection.expiresAt.slice(0, 40),
+      readsLeft: Number.isNaN(reads) ? 0 : Math.max(0, Math.min(100, reads)),
+      selfDestruct: protection.selfDestruct === true,
       // 1,000,000 = MAX_ITERATIONS in protect.ts (new envelopes use 600,000; older ones 20,000).
-      iterations: Math.max(1_000, Math.min(1_000_000, Math.trunc(extra.protection.iterations) || 20_000)),
+      iterations: Math.max(1_000, Math.min(1_000_000, whole(protection.iterations) || 20_000)),
     };
   }
   if (extra.readReceipt === "requested" || extra.readReceipt === "accepted" || extra.readReceipt === "declined") {
@@ -24,13 +36,15 @@ export function sanitizeExtra(extra: MessageExtra | undefined): MessageExtra | u
   if (extra.pgp) next.pgp = true;
   if (extra.zeroAccess) next.zeroAccess = true;
   if (extra.autoReply) next.autoReply = true;
-  const links = (extra.cloudLinks ?? []).filter((link) => isDriveShareHref(link.href)).slice(0, 8);
+  const links = (Array.isArray(extra.cloudLinks) ? extra.cloudLinks : [])
+    .filter((link) => link && typeof link === "object" && typeof link.href === "string" && isDriveShareHref(link.href))
+    .slice(0, 8);
   if (links.length) {
     next.cloudLinks = links.map((link) => ({
-      name: link.name.slice(0, 180),
-      size: Math.max(0, Math.trunc(link.size)),
+      name: text(link.name, 180),
+      size: Math.max(0, whole(link.size) || 0),
       href: link.href,
-      expiresAt: link.expiresAt.slice(0, 40),
+      expiresAt: text(link.expiresAt, 40),
     }));
   }
   return Object.keys(next).length ? next : undefined;
