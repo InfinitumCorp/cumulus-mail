@@ -24,15 +24,20 @@ function unfold(text: string): string[] {
 
 /** vCard 2.1 QUOTED-PRINTABLE lines end in "=" to continue (soft breaks), which unfolding misses. */
 function joinSoftBreaks(lines: string[]): string[] {
+  // A soft-broken line is gathered in pieces and joined once (re-reading the growing line was quadratic).
   const out: string[] = [];
+  let pieces: string[] | null = null;
   for (const line of lines) {
-    const previous = out[out.length - 1];
-    if (previous !== undefined && /QUOTED-PRINTABLE/i.test(previous.split(":")[0] ?? "") && previous.endsWith("=")) {
-      out[out.length - 1] = previous.slice(0, -1) + line;
-    } else {
-      out.push(line);
+    if (pieces && pieces[pieces.length - 1]!.endsWith("=")) {
+      pieces[pieces.length - 1] = pieces[pieces.length - 1]!.slice(0, -1);
+      pieces.push(line);
+      continue;
     }
+    if (pieces) out.push(pieces.join(""));
+    pieces = /QUOTED-PRINTABLE/i.test(line.split(":")[0] ?? "") ? [line] : null;
+    if (!pieces) out.push(line);
   }
+  if (pieces) out.push(pieces.join(""));
   return out;
 }
 
