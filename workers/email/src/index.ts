@@ -8,6 +8,7 @@ import { dialCloudflare } from "../../../src/lib/mail/outbound/cf-socket.ts";
 import type { SmtpDial } from "../../../src/lib/mail/outbound/smtp.ts";
 import { processOutboundQueue, queueDepth, type QueueReport } from "../../../src/lib/mail/outbound/queue.ts";
 import { metric } from "../../../src/lib/observability/metrics.ts";
+import { sweepExpiredMeet } from "../../../src/lib/meet/signaling.ts";
 import { findTenantByAddress } from "../../../src/lib/mail/directory.ts";
 import { FOUNDER_UNREGISTERED_ALIAS, ensureFounderMailbox, isFounderAddress } from "../../../src/lib/mail/founder.ts";
 import { openWorkerIngest, type IngestHooks, type WorkerBindings } from "./bindings.ts";
@@ -206,8 +207,10 @@ export async function handleScheduled(env: EmailEnv, now = Date.now()): Promise<
       const { deletionStripe, purgeDueDeletions } = await import("../../../src/lib/mail/account-deletion.ts");
       return purgeDueDeletions(ingest.db, ingest.storageFor, new Date(now), { stripe: await deletionStripe() });
     }, null);
+    // Cumulus Meet rows in rooms nobody polls any more (pollRoom only cleans the room it polls).
+    const meet = await stage("meet", () => sweepExpiredMeet(ingest.db, now), null);
     const report: ScheduledReport = { ...released, outbound: queue };
-    console.log(JSON.stringify({ event: "mail.schedule.ran", ...released, outbound: queue, deletions }));
+    console.log(JSON.stringify({ event: "mail.schedule.ran", ...released, outbound: queue, deletions, meet }));
     if (failures.length > 0) {
       const first = failures[0]!;
       throw new Error(
