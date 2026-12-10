@@ -132,7 +132,7 @@ export function createReportBudget(perMinute = 120, now: () => number = Date.now
  * read only up to the cap, so an anonymous sender cannot make the server buffer a huge upload.
  * Returns null when the body is larger than `max`.
  */
-export async function readCappedText(request: Request, max: number = MAX_REPORT_BYTES): Promise<string | null> {
+export async function readCappedText(request: Pick<Request, "body">, max: number = MAX_REPORT_BYTES): Promise<string | null> {
   const bytes = await readCappedBytes(request, max);
   return bytes === null ? null : new TextDecoder().decode(bytes);
 }

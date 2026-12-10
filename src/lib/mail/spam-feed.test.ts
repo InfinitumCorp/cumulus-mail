@@ -38,3 +38,21 @@ test("a failed or redirected feed adds nothing and is cached as empty for the ho
   assert.equal(calls, 2);
   resetFeedCache();
 });
+
+test("a directory key lookup reads at most 256 KB of the answer", async () => {
+  const { lookupDirectoryKey } = await import("./id-directory.ts");
+  let pulled = 0;
+  const endless: typeof fetch = async () =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          const chunk = new TextEncoder().encode("-----BEGIN PGP PUBLIC KEY BLOCK-----\n".repeat(1_000));
+          pulled += chunk.byteLength;
+          controller.enqueue(chunk);
+        },
+      }),
+    );
+  const env = { CID_KEYS_URL: "https://id.example/keys" };
+  assert.equal(await lookupDirectoryKey("ada@example.com", endless, env), null);
+  assert.ok(pulled < 400_000, `read ${pulled} bytes`);
+});
