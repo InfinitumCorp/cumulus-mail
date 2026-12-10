@@ -39,6 +39,8 @@ export const ACTION_LIMITS = {
   /** Cumulus Meet signalling (src/routes/api/rtc.ts): roster polls and WebRTC signals while in a meeting. */
   meetPoll: [600, 60],
   meetSignal: [1200, 60],
+  /** Cumulus Drive uploads (up to 25 MB each): stops a script churning upload/delete against the blob store. */
+  driveUpload: [300, 3600],
 } as const satisfies Record<string, readonly [number, number]>;
 
 export type LimitedAction = keyof typeof ACTION_LIMITS;

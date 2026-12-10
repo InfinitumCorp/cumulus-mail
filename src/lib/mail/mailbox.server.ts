@@ -746,6 +746,7 @@ export async function driveUploadForSession(
   bearerToken?: string,
 ) {
   const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
+  takeAction(tenantId, "driveUpload");
   const db = await database();
   await openMailbox(db, tenantId, profile);
   const { putDriveFile } = await import("../suite/drive-store.ts");

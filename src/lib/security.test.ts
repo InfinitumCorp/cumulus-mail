@@ -73,6 +73,8 @@ test("rate limits: every limited action is applied in the session functions that
     ["accountDeletionForSession", "deletion"],
     ["startCheckoutForSession", "billing"],
     ["openBillingPortalForSession", "billing"],
+    ["lookupPgpKeysForSession", "pgpLookup"],
+    ["driveUploadForSession", "driveUpload"],
   ]) {
     const body = source.slice(source.indexOf(`export async function ${fn}(`)).split("\nexport ")[0]!;
     assert.match(body, new RegExp(`takeAction\\(tenantId, "${action}"\\)`), fn);
