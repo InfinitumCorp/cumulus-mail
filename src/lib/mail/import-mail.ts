@@ -12,7 +12,8 @@ export function splitMbox(raw: string): string[] {
   if (!text.startsWith("From ")) return [raw];
   return text
     .split(/\n(?=From )/)
-    .map((part) => part.replace(/\n>From /g, "\nFrom ").trim())
+    // mboxrd: a writer adds one ">" to every line matching /^>*From /, so one is removed from each.
+    .map((part) => part.replace(/\n>(>*From )/g, "\n$1").trim())
     .filter((part) => part.includes("\n") || part.includes("@"));
 }
 
