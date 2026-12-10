@@ -16,7 +16,7 @@ import { bytesToBase64 } from "./bytes.ts";
 import { importMailbox, exportMailbox, type MailboxBackup } from "./backup.ts";
 import { createAbuseIntake } from "./abuse.ts";
 import { createBounceHandler } from "./dsn.ts";
-import { ensureMailbox, openMailbox, readAttachment, writeDelta, writeSnapshot } from "./mailbox.ts";
+import { ensureMailbox, openMailbox, readAttachment, storeDelta, writeSnapshot } from "./mailbox.ts";
 import type { MailboxDelta } from "./delta.ts";
 import { withTransaction, type MailQuery } from "./query.ts";
 import { assertTenantId } from "@/lib/storage/adapter";
@@ -192,7 +192,7 @@ export async function writeMailboxDeltaForSession(
   const db = await database();
   await ensureMailbox(db, tenantId, profile);
   if (verified) await markSendVerified(db, tenantId);
-  await writeDelta(db, storageFor, tenantId, delta);
+  await storeDelta(db, storageFor, tenantId, delta);
   // The page is gone: nobody reads a snapshot back.
   return { ok: true };
 }
@@ -753,7 +753,7 @@ export async function easySwitchCallbackForSession(
   const known = new Set(existing.map((row) => row.id));
   const fresh = messages.filter((message) => !known.has(message.id));
   if (!fresh.length) return { imported: 0 };
-  await writeDelta(db, storageFor, tenantId, { base: {}, upsert: fresh, remove: [] });
+  await storeDelta(db, storageFor, tenantId, { base: {}, upsert: fresh, remove: [] });
   return { imported: fresh.length };
 }
 

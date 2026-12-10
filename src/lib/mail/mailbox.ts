@@ -208,11 +208,24 @@ export async function writeDelta(
   tenantId: string,
   delta: MailboxDelta,
 ): Promise<MailboxSnapshot> {
+  await storeDelta(db, storageFor, tenantId, delta);
+  return readSnapshot(db, tenantId);
+}
+
+/**
+ * writeDelta without reading the mailbox back: for callers that do not use the result (a closing tab's
+ * keepalive save, an Easy Switch import), which otherwise decrypted every message once more for nothing.
+ */
+export async function storeDelta(
+  db: MailQuery,
+  storageFor: TenantStorage,
+  tenantId: string,
+  delta: MailboxDelta,
+): Promise<void> {
   assertTenantId(tenantId);
   const tag = asSaveTag(delta.tab, delta.seq);
-  if (tag && !(await claimSave(db, tenantId, tag))) return readSnapshot(db, tenantId);
-  // The mailbox this delta is applied to is also what the write checks against, so it is read once; the
-  // write's own result is not needed either, since the snapshot is read again below.
+  if (tag && !(await claimSave(db, tenantId, tag))) return;
+  // The mailbox this delta is applied to is also what the write checks against, so it is read once.
   const current = await readSnapshot(db, tenantId);
   await storeSnapshot(db, storageFor, tenantId, applyDelta(current, delta), current, tag);
   // The full save this delta stands in for may still be on the wire, carrying an older copy of these
@@ -222,7 +235,6 @@ export async function writeDelta(
   if (ids.length) {
     await db.query(`update cumulus_mail.messages set server_rev = server_rev + 1 where tenant_id = $1 and id = any($2::text[])`, [tenantId, ids]);
   }
-  return readSnapshot(db, tenantId);
 }
 
 export async function writeSnapshot(
