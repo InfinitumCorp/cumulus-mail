@@ -81,3 +81,21 @@ test("readMessages with ids reads only those messages (the cron paths no longer 
     await harness.close();
   }
 });
+
+test("ensureMailbox provisions without reading any message; openMailbox still returns the snapshot", async () => {
+  const harness = await createHarness();
+  try {
+    const { db } = harness;
+    const { ensureMailbox } = await import("./mailbox.ts");
+    const me = profile("sb-ens", "sb.ens@cumuluscloud.app", "Ens");
+    let messageReads = 0;
+    const counting = { query: (text: string, params?: unknown[]) => { if (/from cumulus_mail\.messages/.test(text)) messageReads += 1; return db.query(text, params); } };
+    await ensureMailbox(counting as never, "sb-ens", me);
+    await ensureMailbox(counting as never, "sb-ens", me);
+    assert.equal(messageReads, 0);
+    const opened = await openMailbox(db, "sb-ens", me);
+    assert.equal(opened.me.email, "sb.ens@cumuluscloud.app");
+  } finally {
+    await harness.close();
+  }
+});

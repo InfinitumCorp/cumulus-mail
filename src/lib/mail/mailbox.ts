@@ -56,10 +56,19 @@ export function assertListSizes(snapshot: Pick<MailboxSnapshot, "contacts" | "ta
 }
 
 
-export async function openMailbox(db: MailQuery, tenantId: string, profile: MailProfile): Promise<MailboxSnapshot> {
+/**
+ * Makes sure the mailbox exists (provisioned, the admin mailbox set up), without reading it. For requests
+ * that only need the mailbox to be there: openMailbox also decrypts every message, which a poll or a Drive
+ * call then threw away.
+ */
+export async function ensureMailbox(db: MailQuery, tenantId: string, profile: MailProfile): Promise<void> {
   assertTenantId(tenantId);
   await provisionMailbox(db, tenantId, profile);
   if (isFounderTenant(tenantId)) await ensureFounderMailbox(db);
+}
+
+export async function openMailbox(db: MailQuery, tenantId: string, profile: MailProfile): Promise<MailboxSnapshot> {
+  await ensureMailbox(db, tenantId, profile);
   return readSnapshot(db, tenantId);
 }
 
