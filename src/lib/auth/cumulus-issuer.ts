@@ -175,3 +175,42 @@ export function unverifiedIssuer(token: string): string | null {
 }
 
 export { createLocalJWKSet };
+
+/** How long fetched signing keys are reused before the issuer is asked again. */
+export const JWKS_CACHE_MS = 5 * 60_000;
+
+type CachedJwks = { issuer: string; jwks: JwkSet; fetchedAt: number };
+const jwksCache = new Map<string, CachedJwks>();
+const jwksInFlight = new Map<string, Promise<JwkSet>>();
+
+/**
+ * `fetchCumulusJwks`, remembered for `JWKS_CACHE_MS` per issuer, so a bearer-token request does
+ * not cost two round trips to the identity provider every time. Concurrent misses share one fetch.
+ * `fresh: true` skips the cache (used once when a token names a key the cached set does not have,
+ * so a key rotation is picked up at once). A failed fetch is never cached.
+ */
+export async function cachedCumulusJwks(
+  issuer = cumulusIssuer(),
+  options: { fetch?: typeof fetch; env?: IssuerEnv; now?: number; fresh?: boolean } = {},
+): Promise<JwkSet> {
+  const key = issuer.replace(/\/+$/, "");
+  const now = options.now ?? Date.now();
+  const hit = jwksCache.get(key);
+  if (!options.fresh && hit && now - hit.fetchedAt >= 0 && now - hit.fetchedAt < JWKS_CACHE_MS) return hit.jwks;
+  const pending = jwksInFlight.get(key);
+  if (pending) return pending;
+  const request = fetchCumulusJwks(key, { fetch: options.fetch, env: options.env })
+    .then((jwks) => {
+      if (jwks && Array.isArray(jwks.keys)) jwksCache.set(key, { issuer: key, jwks, fetchedAt: now });
+      return jwks;
+    })
+    .finally(() => jwksInFlight.delete(key));
+  jwksInFlight.set(key, request);
+  return request;
+}
+
+/** Forget cached signing keys (tests). */
+export function clearJwksCache(): void {
+  jwksCache.clear();
+  jwksInFlight.clear();
+}

@@ -6,7 +6,7 @@ import { DEV_USER_ID, UnauthorizedError, getSessionUser } from "@/lib/auth/verif
 import {
   createLocalJWKSet,
   cumulusIssuer,
-  fetchCumulusJwks,
+  cachedCumulusJwks,
   unverifiedIssuer,
   verifyCumulusToken,
 } from "@/lib/auth/cumulus-issuer";
@@ -68,16 +68,24 @@ async function database(): Promise<MailQuery> {
 async function tenantFromCumulusToken(token: string): Promise<string> {
   const issuer = cumulusIssuer();
   if (unverifiedIssuer(token) !== issuer) return "";
-  let jwks;
+  const verifyWith = async (fresh: boolean) => {
+    let jwks;
+    try {
+      jwks = await cachedCumulusJwks(issuer, { fresh });
+    } catch {
+      throw new UnauthorizedError();
+    }
+    const keys = createLocalJWKSet(jwks as { keys: [] });
+    // A Cumulus://ID access token must be minted for this client (`aud`).
+    return verifyCumulusToken(token, { issuer, keys, audience: cidConfig().clientId });
+  };
   try {
-    jwks = await fetchCumulusJwks(issuer);
-  } catch {
-    throw new UnauthorizedError();
+    return (await verifyWith(false)).tenantId;
+  } catch (error) {
+    // The cached key set may predate a key rotation: ask the issuer once more before refusing.
+    if ((error as { code?: unknown } | null)?.code !== "ERR_JWKS_NO_MATCHING_KEY") throw error;
+    return (await verifyWith(true)).tenantId;
   }
-  const keys = createLocalJWKSet(jwks as { keys: [] });
-  // A Cumulus://ID access token must be minted for this client (`aud`).
-  const verified = await verifyCumulusToken(token, { issuer, keys, audience: cidConfig().clientId });
-  return verified.tenantId;
 }
 
 async function sessionMailbox(
