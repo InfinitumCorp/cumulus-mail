@@ -28,7 +28,10 @@ export function billingNotice(status: BillingStatus): { text: string; urgent: bo
     return { text: "Payment failed. Update your card in Manage billing to keep your plan.", urgent: true };
   }
   if (!status.renewsAt) return null;
-  const date = new Date(status.renewsAt).toLocaleDateString("en-US", {
+  const renews = new Date(status.renewsAt);
+  // A value that does not parse would read "Renews Invalid Date."; say nothing instead.
+  if (Number.isNaN(renews.getTime())) return null;
+  const date = renews.toLocaleDateString("en-US", {
     month: "short",
     day: "numeric",
     year: "numeric",
