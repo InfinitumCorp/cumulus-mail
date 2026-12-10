@@ -71,7 +71,8 @@ export function parseDsn(raw: string): DsnRecipient[] {
 export function quotedMessageIds(raw: string): string[] {
   const ids = new Set<string>();
   for (const match of raw.matchAll(/^(?:message-id|original-message-id|in-reply-to|references)\s*:\s*(.+)$/gim)) {
-    for (const id of match[1]!.matchAll(/<([^>@\s]+)@[^>\s]+>/g)) ids.add(id[1]!);
+    // No "<" inside an id, so each "<" starts at most one scan up to the next bracket (linear time).
+    for (const id of match[1]!.matchAll(/<([^<>@\s]+)@[^<>\s]+>/g)) ids.add(id[1]!);
   }
   return [...ids].slice(0, 20);
 }
