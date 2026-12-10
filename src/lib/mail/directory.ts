@@ -64,6 +64,39 @@ export async function claimOwnAddress(db: MailQuery, tenantId: string, address: 
   await publishAddress(db, tenantId, email);
 }
 
+/** How long a mailbox's own-address claim stands before an open checks the domain's routes again. */
+export const OWN_ADDRESS_RECHECK_MS = 10 * 60_000;
+const ownClaims = new Map<string, number>();
+
+/**
+ * claimOwnAddress, as every mailbox open runs it, without scanning the domain's routes on every request:
+ * when this process claimed the address in the last OWN_ADDRESS_RECHECK_MS and the mailbox's own route is
+ * still there (one primary-key lookup), nothing needs doing. Saves and alias checks never route a mailbox's
+ * own address to anyone else, so the full check is a periodic repair, not a per-request need.
+ */
+export async function keepOwnAddress(db: MailQuery, tenantId: string, address: string, now = Date.now()): Promise<void> {
+  assertTenantId(tenantId);
+  const email = address.trim().toLowerCase();
+  const domain = addressDomain(email);
+  const key = `${tenantId}\0${email}`;
+  const at = ownClaims.get(key);
+  if (domain && at !== undefined && now - at < OWN_ADDRESS_RECHECK_MS) {
+    const own = await db.query<{ tenant_id: string }>(
+      `select tenant_id from cumulus_mail.address_routes where domain = $1 and tenant_id = $2 and address_bidx = $3`,
+      [domain, tenantId, addressBlind(tenantId, email)],
+    );
+    if (own.length) return;
+  }
+  await claimOwnAddress(db, tenantId, email);
+  if (ownClaims.size >= 10_000) ownClaims.clear();
+  ownClaims.set(key, now);
+}
+
+/** Forget recent own-address claims (tests). */
+export function resetOwnAddressClaims(): void {
+  ownClaims.clear();
+}
+
 /** Replace every routed address for one tenant. The mailbox address is included. */
 export async function replaceRoutedAddresses(db: MailQuery, tenantId: string, addresses: string[]): Promise<void> {
   assertTenantId(tenantId);

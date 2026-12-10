@@ -120,3 +120,33 @@ test("a save asking for thousands of addresses is refused before any directory l
     await harness.close();
   }
 });
+
+test("opening a mailbox scans the domain's routes once per 10 minutes, not on every request; a missing own route is put back at once", async () => {
+  const { createHarness, profile } = await import("./test-support.ts");
+  const { openMailbox } = await import("./mailbox.ts");
+  const { findTenantByAddress, keepOwnAddress, OWN_ADDRESS_RECHECK_MS } = await import("./directory.ts");
+  const harness = await createHarness();
+  try {
+    const { db } = harness;
+    await openMailbox(db, "ko-kim", profile("ko-kim", "kim.ko@cumuluscloud.app", "Kim"));
+    let scans = 0;
+    const counting = {
+      query: (text: string, params?: unknown[]) => {
+        if (/from cumulus_mail\.address_routes where domain = \$1 and tenant_id <> \$2/.test(text)) scans += 1;
+        return db.query(text, params);
+      },
+    };
+    const now = Date.now();
+    for (let i = 0; i < 5; i++) await keepOwnAddress(counting as never, "ko-kim", "kim.ko@cumuluscloud.app", now + i);
+    assert.equal(scans, 0, "claimed moments ago and the own route is there");
+    await keepOwnAddress(counting as never, "ko-kim", "kim.ko@cumuluscloud.app", now + OWN_ADDRESS_RECHECK_MS + 1);
+    assert.equal(scans, 1, "checked again after the interval");
+    // Its own route gone (say a repair): the next open restores it without waiting.
+    await db.query(`delete from cumulus_mail.address_routes where tenant_id = 'ko-kim'`);
+    await keepOwnAddress(counting as never, "ko-kim", "kim.ko@cumuluscloud.app", now + OWN_ADDRESS_RECHECK_MS + 2);
+    assert.equal(scans, 2);
+    assert.equal(await findTenantByAddress(db, "kim.ko@cumuluscloud.app"), "ko-kim");
+  } finally {
+    await harness.close();
+  }
+});
