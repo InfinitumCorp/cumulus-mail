@@ -19,3 +19,11 @@ test("parseDsn falls back to X-Failed-Recipients", () => {
   const got = parseDsn("X-Failed-Recipients: <Gone@Example.test>, other@example.test\n\nbody");
   assert.deepEqual(got.map((r) => r.recipient), ["gone@example.test", "other@example.test"]);
 });
+
+test("parseDsn joins continuation lines and stays linear on a long header", () => {
+  const report = "Final-Recipient: rfc822;\n gone@example.test\nAction: failed\nStatus: 5.1.1\nDiagnostic-Code: smtp; 550\nno such\n user\n";
+  assert.deepEqual(parseDsn(report), [{ recipient: "gone@example.test", action: "failed", status: "5.1.1", diagnostic: "smtp; 550 no such user" }]);
+  const started = performance.now();
+  parseDsn(`Subject: x\n${"=\n".repeat(200_000)}`);
+  assert.ok(performance.now() - started < 1500, `took ${Math.round(performance.now() - started)} ms`);
+});
