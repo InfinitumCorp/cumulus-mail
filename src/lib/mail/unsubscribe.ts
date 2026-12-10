@@ -23,7 +23,7 @@ export async function unsubscribeMessage(
   resolve: Resolver | null = null,
 ): Promise<UnsubscribeResult> {
   assertTenantId(tenantId);
-  const messages = await readMessages(db, tenantId);
+  const messages = await readMessages(db, tenantId, [messageId]);
   const message = messages.find((item) => item.id === messageId);
   if (!message) throw new Error("That message is gone.");
   const option = unsubscribeOptions(message.headers)[0];

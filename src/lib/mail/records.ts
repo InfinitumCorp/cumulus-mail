@@ -423,14 +423,16 @@ export async function insertMessage(
   await indexMessageWords(db, tenantId, message, wordMemo);
 }
 
-export async function readMessages(db: MailQuery, tenantId: string): Promise<MailMessage[]> {
+/** Every message of a mailbox, or only those with the given ids (decrypting just what is asked for). */
+export async function readMessages(db: MailQuery, tenantId: string, ids?: readonly string[]): Promise<MailMessage[]> {
   assertTenantId(tenantId);
+  if (ids && ids.length === 0) return [];
   const messages = await db.query<MessageRow>(
     `select id, thread_id, folder, from_name, from_email, to_json, cc_json, subject, body, sent_at,
             unread, starred, labels_json, snooze_until, delivery_json, raw_key, auth_json,
             snippet_enc, headers_enc, extras_enc, geo_json
-     from cumulus_mail.messages where tenant_id = $1`,
-    [tenantId],
+     from cumulus_mail.messages where tenant_id = $1${ids ? " and id = any($2::text[])" : ""}`,
+    ids ? [tenantId, [...ids]] : [tenantId],
   );
   return messages.map((row) => rowToMessage(row, [], tenantId));
 }

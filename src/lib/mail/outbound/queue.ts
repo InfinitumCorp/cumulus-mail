@@ -220,7 +220,7 @@ async function finish(db: MailQuery, row: Row, status: "sent" | "failed", attemp
 }
 
 async function updateHop(db: MailQuery, tenantId: string, messageId: string, email: string, detail: string): Promise<void> {
-  const message = (await readMessages(db, tenantId)).find((item) => item.id === messageId);
+  const message = (await readMessages(db, tenantId, [messageId])).find((item) => item.id === messageId);
   if (!message) return;
   const hops: DeliveryHop[] = (message.delivery ?? []).map((hop) =>
     hop.email.toLowerCase() === email ? { ...hop, detail } : hop,

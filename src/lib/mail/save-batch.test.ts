@@ -61,3 +61,23 @@ test("a save writes contacts, tasks, rules and briefs in batches: 10,000 contact
     await harness.close();
   }
 });
+
+test("readMessages with ids reads only those messages (the cron paths no longer decrypt a whole mailbox)", async () => {
+  const harness = await createHarness();
+  try {
+    const { db, storageFor } = harness;
+    const { readMessages } = await import("./records.ts");
+    const me = profile("sb-ids", "sb.ids@cumuluscloud.app", "Ids");
+    await openMailbox(db, "sb-ids", me);
+    const message = (id: string) => ({
+      id, threadId: id, folder: "inbox" as const, from: { name: "A", email: "a@example.org" }, to: [], cc: [],
+      subject: `S ${id}`, body: "b", at: "2026-12-01T00:00:00.000Z", unread: true, starred: false, labels: [],
+    });
+    await writeSnapshot(db, storageFor, "sb-ids", { me, messages: ["m-a", "m-b", "m-c"].map(message), aliases: [], signature: "", contacts: [], tasks: [], rules: [], briefs: {} });
+    assert.deepEqual((await readMessages(db, "sb-ids", ["m-b", "m-missing"])).map((m) => m.subject), ["S m-b"]);
+    assert.deepEqual(await readMessages(db, "sb-ids", []), []);
+    assert.equal((await readMessages(db, "sb-ids")).length, 3);
+  } finally {
+    await harness.close();
+  }
+});

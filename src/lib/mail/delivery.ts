@@ -324,7 +324,7 @@ export async function deliverPending(db: MailQuery, storageFor: TenantStorage, s
     [senderTenant],
   );
   if (pending.length === 0) return;
-  const snapshotMessages = await readMessages(db, senderTenant);
+  const snapshotMessages = await readMessages(db, senderTenant, pending.map((row) => row.id));
   const byId = new Map(snapshotMessages.filter((message) => message.folder === "sent").map((message) => [message.id, message]));
   for (const item of pending) {
     const message = byId.get(item.id);
