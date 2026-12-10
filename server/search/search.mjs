@@ -425,22 +425,25 @@ export function parseRobots(txt, agents = ["InfinitumSearch"]) {
 
 /** Google's RobotsMatchStrategy::Matches: "*" is a wildcard, a final "$" anchors the end. Linear in path length. */
 export function robotsPatternMatches(path, pattern) {
-  let pos = [0];
-  for (let i = 0; i < pattern.length; i++) {
-    const ch = pattern[i];
-    if (ch === "$" && i === pattern.length - 1) return pos[pos.length - 1] === path.length;
-    if (ch === "*") {
-      const from = pos[0];
-      pos = [];
-      for (let p = from; p <= path.length; p++) pos.push(p);
-    } else {
-      const next = [];
-      for (const p of pos) if (p < path.length && path[p] === ch) next.push(p + 1);
-      if (!next.length) return false;
-      pos = next;
-    }
+  // The pattern is literal segments between "*"s: the first is a prefix of the path, each later one is
+  // found at its earliest place after the one before (the earliest never rules out a match), and with
+  // a final "$" the last one must end the path. This is O(pattern + path) per rule, where tracking every
+  // reachable position was O(pattern x path): 5,000 wildcard rules against a 2,000-character path took 3 s.
+  const anchored = pattern.endsWith("$");
+  const parts = (anchored ? pattern.slice(0, -1) : pattern).split("*");
+  if (!path.startsWith(parts[0])) return false;
+  if (parts.length === 1) return !anchored || path.length === parts[0].length;
+  let at = parts[0].length;
+  const last = parts.length - 1;
+  for (let i = 1; i < last; i++) {
+    if (!parts[i]) continue;
+    const found = path.indexOf(parts[i], at);
+    if (found < 0) return false;
+    at = found + parts[i].length;
   }
-  return true;
+  const tail = parts[last];
+  if (!anchored) return !tail || path.indexOf(tail, at) >= 0;
+  return path.length - tail.length >= at && path.endsWith(tail);
 }
 
 /** Google's GetPathParamsQuery: the path, params and query of a URL (no fragment), always starting with "/". */

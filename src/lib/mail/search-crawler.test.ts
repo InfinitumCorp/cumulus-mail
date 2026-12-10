@@ -93,3 +93,16 @@ test("page text extraction keeps title, description and readable text, without s
     text: "Fish & Chips First line\nSecond\nThird",
   });
 });
+
+test("robots.txt wildcard rules are matched in linear time and keep Google's semantics", async () => {
+  const { parseRobots, robotsAllows, robotsPatternMatches } = await import("../../../server/search/search.mjs");
+  assert.equal(robotsPatternMatches("/fish/salmon.html", "/fish*.html"), true);
+  assert.equal(robotsPatternMatches("/fish/salmon.html?x", "/*.html$"), false);
+  assert.equal(robotsPatternMatches("/a.php", "/*.php$"), true);
+  assert.equal(robotsPatternMatches("/a$b", "/a$b"), true, "a '$' that is not last is literal");
+  assert.equal(robotsPatternMatches("", "$"), true);
+  const rules = parseRobots(`User-agent: *\n${"Disallow: /*a*a*a*a*a*a*a*a*a*b\n".repeat(5_000)}Allow: /\n`);
+  const started = performance.now();
+  assert.equal(robotsAllows(rules, `/${"a".repeat(2_000)}`), true);
+  assert.ok(performance.now() - started < 500, "5,000 wildcard rules against a long path");
+});
