@@ -8,6 +8,7 @@ The lines never contain addresses, subjects or message ids; anything that looks 
 |---|---|---|
 | `mail.outbound.result` | `outcome`: `sent` / `retry` / `bounced`; `status` (SMTP enhanced, e.g. `5.1.1`); `permanent`; `attempts` | each recipient attempt in the outbound queue |
 | `mail.outbound.held` | `reason`: `too_many_recipients` (`recipients`) / `paused` / `new_accounts_busy` (all mailboxes under a week old, together, hit `MAIL_OUTBOUND_NEW_ACCOUNTS_HOURLY`; only when that is set) | outside mail refused before the queue |
+| `mail.inside.held` | `reason`: `too_many_recipients` | a message to more than 500 Cumulus mailboxes (`MAX_INSIDE_RECIPIENTS`, delivery.ts) copied into none of them |
 | `mail.outbound.paused` | `by`: `auto` (a spam burst, 24 h; `score`) / `admin` (`npm run outbound:pause`); `hours` | a mailbox's outside sending paused |
 | `mail.queue.depth` | `queued`, `sending`, `oldestQueuedSeconds` (none of these count paused mailboxes), `paused` (queued rows of paused mailboxes) | every scheduled run (US: the inbound worker's cron; Russia: the scheduler tick, #88) |
 | `mail.inbound.result` | `outcome`: `stored` (`folder`: `mailbox` / `quarantine`) / `duplicate` / `rejected` (`reason`) / `no_mailbox` / `other_domain` / `failed` | every inbound message |

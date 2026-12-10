@@ -28,6 +28,14 @@ export type TenantStorage = (tenantId: string) => TenantBlobs;
 
 const HELD = "Held in the outbox. This preview does not send outside Cumulus.";
 
+/**
+ * The most Cumulus mailboxes one message is delivered to (the usual per-message limit of large mail
+ * services). Outside recipients have their own cap (outbound/safety.ts). Without one, a single saved
+ * message could be copied into every mailbox on the platform, a directory lookup each.
+ */
+export const MAX_INSIDE_RECIPIENTS = 500;
+const TOO_MANY_INSIDE = "Not delivered. This message goes to more people inside Cumulus than one message may. Split it.";
+
 async function copyId(senderTenant: string, messageId: string, destTenant: string): Promise<string> {
   const hex = await sha256Hex(new TextEncoder().encode(`${senderTenant}\n${messageId}\n${destTenant}`));
   return `d-${hex.slice(0, 32)}`;
@@ -172,7 +180,14 @@ export async function deliverMessage(
   let autocrypt: string[] | undefined;
   let safety: SafetyDecision | undefined;
   const hops: DeliveryHop[] = [];
-  for (const person of uniquePeople([...message.to, ...message.cc])) {
+  const people = uniquePeople([...message.to, ...message.cc]);
+  const tooManyInside = people.filter((person) => isCumulus(person.email)).length > MAX_INSIDE_RECIPIENTS;
+  if (tooManyInside) metric("mail.inside.held", { reason: "too_many_recipients" });
+  for (const person of people) {
+    if (tooManyInside && isCumulus(person.email)) {
+      hops.push({ email: person.email, status: "inside", detail: TOO_MANY_INSIDE });
+      continue;
+    }
     if (await suppressions.has(person.email)) {
       const id = newId("bounce");
       await db.query(
