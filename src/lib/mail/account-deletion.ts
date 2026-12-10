@@ -9,6 +9,9 @@
  * search index, bridge tokens, export history) is covered without editing this file, and a test proves
  * nothing is left.
  *
+ * The person's sign-in rows in this app's own Better Auth tables (user, and by cascade their sessions and
+ * linked accounts with stored OAuth tokens) go in the same transaction. Their Cumulus ID is not touched.
+ *
  * What survives is one `deletion_audit` row: when it was asked for, when it was done, how many rows
  * and blobs went. No content, no address, and the mailbox id only as an HMAC under a server key.
  */
@@ -181,6 +184,18 @@ export async function purgeMailbox(
         [tenantId],
       );
       rows += Number(deleted[0]?.n ?? 0);
+    }
+    // This app's own sign-in rows for the person (Better Auth, schema public, same database): the user
+    // row holds their name and address, and deleting it cascades to their sessions (signed out on every
+    // device) and linked accounts (stored OAuth tokens). Their Cumulus ID itself is not touched. Skipped
+    // when sign-in keeps its tables elsewhere.
+    const authTable = await db.query<{ t: string | null }>(`select to_regclass('public."user"')::text as t`, []);
+    if (authTable[0]?.t) {
+      const gone = await db.query<{ n: number | string }>(
+        `with gone as (delete from public."user" where id = $1 returning 1) select count(*) as n from gone`,
+        [tenantId],
+      );
+      rows += Number(gone[0]?.n ?? 0);
     }
     await db.query(`delete from cumulus_mail.account_deletions where tenant_id = $1`, [tenantId]);
     await db.query(

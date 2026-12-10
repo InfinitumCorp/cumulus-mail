@@ -20,8 +20,10 @@ What the operator does:
    the HMAC of the mailbox id the same way the app does (`subjectHmac` in `account-deletion.ts`, keyed from
    `MAIL_BLOB_KEY`) and look it up in `cumulus_mail.deletion_audit.subject_hmac`.
 
-Sessions this app holds for the person end with the mailbox: their rows are removed, and the next request
-finds no mailbox.
+Sessions this app holds for the person end with the mailbox: the purge also deletes their row in this app's
+own sign-in tables (Better Auth `user`, and by cascade their `session` rows and linked `account` rows with
+stored OAuth tokens), so every device is signed out. Signing in again with the same Cumulus ID starts a new,
+empty mailbox.
 
 ## 2. The Stripe customer — optional, behind a flag
 
