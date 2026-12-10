@@ -90,3 +90,33 @@ test("a real person named alex gets an ordinary mailbox: no demo directory shado
     await harness.close();
   }
 });
+
+test("a save asking for thousands of addresses is refused before any directory lookup; an import stops at the plan limit", async () => {
+  const { createHarness, profile } = await import("./test-support.ts");
+  const { openMailbox, checkedAliases } = await import("./mailbox.ts");
+  const { readSnapshot } = await import("./records.ts");
+  const harness = await createHarness();
+  try {
+    const { db } = harness;
+    await openMailbox(db, "al-many", profile("al-many", "many.al@cumuluscloud.app", "Many"));
+    const current = await readSnapshot(db, "al-many");
+    const allowed = current.me.limits!.aliases;
+    const requested = Array.from({ length: 5000 }, (_, i) => `many.al+t${i}@cumuluscloud.app`);
+    let lookups = 0;
+    const counting = {
+      query: (text: string, params?: unknown[]) => {
+        if (/address_routes/.test(text)) lookups += 1;
+        return db.query(text, params);
+      },
+    };
+    await assert.rejects(checkedAliases(counting as never, "al-many", current, requested), /up to \d+ addresses/);
+    assert.equal(lookups, 0, "refused before looking anything up");
+    const imported = await checkedAliases(counting as never, "al-many", current, requested, "skip");
+    assert.deepEqual(imported, requested.slice(0, allowed));
+    assert.ok(lookups <= allowed * 3, `import looked up ${lookups} times for ${allowed} allowed`);
+    // Within the limit nothing changes.
+    assert.deepEqual(await checkedAliases(db, "al-many", current, requested.slice(0, allowed)), requested.slice(0, allowed));
+  } finally {
+    await harness.close();
+  }
+});

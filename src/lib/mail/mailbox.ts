@@ -128,11 +128,36 @@ export async function checkedAliases(
   ownedByOther: "refuse" | "skip" = "refuse",
 ): Promise<string[]> {
   const limits = current.me.limits ?? limitsFor(DEFAULT_PLAN);
+  const sticky = isFounderTenant(tenantId)
+    ? founderAliases().filter((alias) => alias !== current.me.email.toLowerCase())
+    : [];
+  const stickySet = new Set(sticky);
+  const already = current.aliases.filter((alias) => !stickySet.has(alias.toLowerCase())).length;
+  const allowed = Math.max(limits.aliases, already);
+  const own = current.me.email.toLowerCase();
+  // Each candidate costs directory lookups (every route on its domain), so a save asking for far more
+  // addresses than the plan allows is refused before any lookup. The margin covers held addresses that
+  // are dropped below because another mailbox now has them.
+  if (ownedByOther === "refuse") {
+    const candidates = new Set<string>();
+    for (const alias of requested) {
+      if (typeof alias !== "string") continue;
+      const email = alias.trim().toLowerCase();
+      if (validEmail(email) && email !== own && !stickySet.has(email)) candidates.add(email);
+    }
+    if (candidates.size > allowed + current.aliases.length) {
+      throw new Error(`You can have up to ${limits.aliases} addresses.`);
+    }
+  }
   const aliases: string[] = [];
+  const seen = new Set<string>();
+  let countedSoFar = 0;
   for (const alias of requested) {
+    // An import keeps only the first `allowed` addresses, so it stops looking once it has them.
+    if (ownedByOther === "skip" && countedSoFar >= allowed) break;
     if (typeof alias !== "string") continue;
     const email = alias.trim().toLowerCase();
-    if (!validEmail(email) || email === current.me.email.toLowerCase() || aliases.includes(email)) continue;
+    if (!validEmail(email) || email === own || seen.has(email)) continue;
     const refused = aliasRefusal(email, current);
     if (refused) {
       if (ownedByOther === "skip") continue;
@@ -146,22 +171,20 @@ export async function checkedAliases(
       throw new TenantAccessError("That address belongs to another mailbox");
     }
     aliases.push(email);
+    seen.add(email);
+    if (!stickySet.has(email)) countedSoFar += 1;
   }
-  const sticky = isFounderTenant(tenantId)
-    ? founderAliases().filter((alias) => alias !== current.me.email.toLowerCase())
-    : [];
   for (const alias of sticky) {
-    if (aliases.includes(alias)) continue;
+    if (seen.has(alias)) continue;
     if (await addressOwnedByOther(db, alias, tenantId)) continue;
     aliases.push(alias);
+    seen.add(alias);
   }
-  const counted = aliases.filter((alias) => !sticky.includes(alias));
-  const already = current.aliases.filter((alias) => !sticky.includes(alias.toLowerCase())).length;
-  const allowed = Math.max(limits.aliases, already);
+  const counted = aliases.filter((alias) => !stickySet.has(alias));
   // An import restores what the plan allows and leaves the rest out; a save says no.
   // The admin aliases stay either way: they are how this mailbox receives its other addresses.
   if (counted.length > allowed && ownedByOther === "skip") {
-    return [...counted.slice(0, allowed), ...aliases.filter((alias) => sticky.includes(alias))];
+    return [...counted.slice(0, allowed), ...aliases.filter((alias) => stickySet.has(alias))];
   }
   if (counted.length > allowed) {
     throw new Error(`You can have up to ${limits.aliases} addresses.`);
