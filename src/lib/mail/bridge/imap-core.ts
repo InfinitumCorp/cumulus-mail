@@ -66,18 +66,30 @@ export function imapStep(
   const selected = folders.find((item) => item.name === session.folder);
   if ((command === "FETCH" || command === "UID") && selected) {
     // `UID FETCH 7 (...)` arrives as command UID with rest "FETCH 7 (...)"; `FETCH 7 (...)` as rest "7 (...)".
-    const uid = Number(command === "UID" ? /^FETCH\s+(\d+)/i.exec(rest)?.[1] : /^(\d+)/.exec(rest)?.[1]);
-    // An unknown UID returns nothing, never another message.
-    const mail = selected.messages.find((item) => item.uid === uid);
+    // A plain FETCH names a message sequence number (RFC 3501 §6.4.5), a UID FETCH names a UID.
+    const wanted = Number(command === "UID" ? /^FETCH\s+(\d+)/i.exec(rest)?.[1] : /^(\d+)/.exec(rest)?.[1]);
+    // An unknown UID or sequence number returns nothing, never another message.
+    const index =
+      command === "UID"
+        ? selected.messages.findIndex((item) => item.uid === wanted)
+        : Number.isInteger(wanted) && wanted >= 1 && wanted <= selected.messages.length
+          ? wanted - 1
+          : -1;
+    const mail = index >= 0 ? selected.messages[index] : undefined;
     if (!mail) return [`${tag} OK FETCH`];
-    const header = `From: ${mail.from}\r\nTo: ${mail.to}\r\nSubject: ${mail.subject}\r\n\r\n${mail.body}`;
-    // An IMAP literal {n} counts octets. `header.length` counts UTF-16 units, so any non-ASCII text made
+    // A header field cannot carry a line break: a decoded encoded-word ("=?utf-8?b?...?=") holding CRLF
+    // would otherwise add a forged header (a second From:) to the message the mail client shows.
+    const field = (value: string) => value.replace(/[\r\n]+/g, " ");
+    const body = mail.body.replace(/\r?\n/g, "\r\n");
+    const literal = `From: ${field(mail.from)}\r\nTo: ${field(mail.to)}\r\nSubject: ${field(mail.subject)}\r\n\r\n${body}`;
+    // An IMAP literal {n} counts octets. `literal.length` counts UTF-16 units, so any non-ASCII text made
     // the client read the wrong number of bytes, and the rest of a crafted message as IMAP responses.
-    const octets = new TextEncoder().encode(header).byteLength;
+    const octets = new TextEncoder().encode(literal).byteLength;
     return [
-      `* ${mail.uid} FETCH (UID ${mail.uid} FLAGS (${mail.seen ? "\\Seen" : ""}) RFC822.SIZE ${octets} BODY[] {${octets}}`,
-      header,
-      ")",
+      `* ${index + 1} FETCH (UID ${mail.uid} FLAGS (${mail.seen ? "\\Seen" : ""}) RFC822.SIZE ${octets} BODY[] {${octets}}`,
+      // The response continues right after the literal's last octet: a line break there would end the
+      // FETCH response early and leave a stray ")" line for the client to choke on.
+      `${literal})`,
       `${tag} OK FETCH`,
     ];
   }

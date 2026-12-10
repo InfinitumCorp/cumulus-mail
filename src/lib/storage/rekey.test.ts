@@ -8,6 +8,7 @@ import { createHarness, profile } from "../mail/test-support.ts";
 import { openSeal } from "./crypto.ts";
 import { keyringFromEnv, sealedKeyId } from "./keyring.ts";
 import { notYetCurrent, rekey } from "./rekey.ts";
+import { putDriveFile } from "../suite/drive-store.ts";
 
 // test-support sets MAIL_BLOB_KEY to "ab"*32 when unset: today's single key, which becomes key 0.
 const OLD = process.env.MAIL_BLOB_KEY ?? "ab".repeat(32);
@@ -146,4 +147,24 @@ test("the app reads a re-keyed mailbox when deployed with MAIL_BLOB_KEYS", async
     if (saved === undefined) delete process.env.MAIL_BLOB_KEYS;
     else process.env.MAIL_BLOB_KEYS = saved;
   }
+});
+
+test("Drive files are moved to the current key too, so retiring the old key cannot strand them", async () => {
+  const tenant = "rk-drive";
+  await legacyMailbox(tenant);
+  const file = await putDriveFile(harness.db, harness.storageFor(tenant), tenant, {
+    name: "plan.txt",
+    contentType: "text/plain",
+    dataBase64: Buffer.from("drive bytes").toString("base64"),
+  });
+  const [row] = await harness.db.query<{ object_key: string }>(
+    `select object_key from cumulus_mail.drive_files where tenant_id = $1 and id = $2`,
+    [tenant, file.id],
+  );
+  assert.equal(sealedKeyId(await harness.driver.get(tenant, row!.object_key)), 0);
+  const report = await rekey(harness.db, harness.driver, both(), { apply: true, fromTenant: "rk-dri" });
+  assert.equal(notYetCurrent(report), 0);
+  const sealed = await harness.driver.get(tenant, row!.object_key);
+  assert.equal(sealedKeyId(sealed), 1);
+  assert.equal(new TextDecoder().decode(openSeal(newOnly(), tenant, sealed)), "drive bytes");
 });

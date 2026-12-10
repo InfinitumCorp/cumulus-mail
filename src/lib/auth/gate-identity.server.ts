@@ -52,6 +52,14 @@ async function defaultJwksFetch(url: string): Promise<GateJwks | null> {
 }
 
 const jwksCache = new Map<string, { jwks: GateJwks; fetchedAt: number }>();
+const FORCED_REFRESH_MS = 30_000;
+const forcedRefreshAt = new Map<string, number>();
+
+/** Forget cached gate keys (tests). */
+export function clearGateJwksCache(): void {
+  jwksCache.clear();
+  forcedRefreshAt.clear();
+}
 
 export function gateKeyResolver(
   url: string,
@@ -67,16 +75,22 @@ export function gateKeyResolver(
       );
 
     let entry = jwksCache.get(url);
+    let fetchedNow = false;
     if (!entry || Date.now() - entry.fetchedAt > JWKS_CACHE_TTL_MS) {
       const jwks = await jwksFetch(url);
       if (jwks) {
         entry = { jwks, fetchedAt: Date.now() };
         jwksCache.set(url, entry);
+        fetchedNow = true;
       }
     }
 
     let key = entry ? findKey(entry.jwks) : undefined;
-    if (!key) {
+    // An unknown key id may mean the gate rotated its key: ask once more, but at most once per
+    // FORCED_REFRESH_MS per URL, so tokens naming made-up key ids cannot force a fetch per request.
+    const lastForced = forcedRefreshAt.get(url) ?? -Infinity;
+    if (!key && !fetchedNow && Date.now() - lastForced >= FORCED_REFRESH_MS) {
+      forcedRefreshAt.set(url, Date.now());
       const jwks = await jwksFetch(url);
       if (jwks) {
         entry = { jwks, fetchedAt: Date.now() };

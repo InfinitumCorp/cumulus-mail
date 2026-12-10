@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHarness } from "../mail/test-support.ts";
 import {
   cleanPeer,
+  cleanPeerName,
   cleanRoom,
   cleanSignal,
   leaveRoom,
@@ -39,6 +40,18 @@ test("signals are validated whole and capped", () => {
   assert.equal(cleanSignal({ room: ROOM, from: ONE, to: TWO, kind: "media", payload: {} }), null);
   assert.equal(cleanSignal({ room: ROOM, from: ONE, to: TWO, kind: "ice", payload: "x".repeat(MAX_SIGNAL_BYTES) }), null);
   assert.equal(cleanSignal(null), null);
+  // The cap counts UTF-8 bytes: 40K Cyrillic letters are 80 KB, though only 40K UTF-16 units.
+  assert.equal(cleanSignal({ room: ROOM, from: ONE, to: TWO, kind: "ice", payload: "ж".repeat(40_000) }), null);
+  assert.ok(cleanSignal({ room: ROOM, from: ONE, to: TWO, kind: "ice", payload: "ж".repeat(30_000) }));
+});
+
+test("roster names are one line, cut by code point", () => {
+  assert.equal(cleanPeerName("Dana\nLev\u0007"), "Dana Lev");
+  const name = cleanPeerName("a".repeat(59) + "😀😀");
+  assert.equal([...name].length, 60);
+  assert.ok(name.endsWith("😀"), "the emoji is kept whole");
+  assert.equal(cleanPeerName("x\ud800y"), "xy", "lone surrogates are dropped");
+  assert.equal(cleanPeerName(42), "");
 });
 
 test("two devices see each other in the roster and signals arrive once", async (t) => {

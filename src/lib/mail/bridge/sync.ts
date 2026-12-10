@@ -55,6 +55,7 @@ export async function syncFolder(
  * to stop a loop. A limit that has to hold across instances belongs in the database.
  */
 const windows = new Map<string, { until: number; used: number }>();
+let lastSweep = -Infinity;
 
 export type RateDecision = { allowed: boolean; remaining: number; retryAfterSeconds: number };
 
@@ -64,6 +65,12 @@ export function rateCheck(tokenId: string, options: { limits?: BridgeLimits; env
   const window = windows.get(tokenId);
   if (!window || window.until <= now) {
     windows.set(tokenId, { until: now + 60_000, used: 1 });
+    // Expired windows are dropped once the map grows, so revoked or idle tokens do not accumulate; at
+    // most every 30 s, so more than 10,000 live tokens do not cost a full scan per new window.
+    if (windows.size > 10_000 && now - lastSweep >= 30_000) {
+      lastSweep = now;
+      for (const [id, w] of windows) if (w.until <= now) windows.delete(id);
+    }
     return { allowed: true, remaining: limits.perMinute - 1, retryAfterSeconds: 0 };
   }
   if (window.used >= limits.perMinute) {
@@ -73,7 +80,13 @@ export function rateCheck(tokenId: string, options: { limits?: BridgeLimits; env
   return { allowed: true, remaining: limits.perMinute - window.used, retryAfterSeconds: 0 };
 }
 
+/** Windows held in memory. For tests. */
+export function rateWindowCount(): number {
+  return windows.size;
+}
+
 /** Forget every window. For tests, and for a process that has been idle. */
 export function resetRateLimits(): void {
   windows.clear();
+  lastSweep = -Infinity;
 }

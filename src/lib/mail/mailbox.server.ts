@@ -6,7 +6,7 @@ import { DEV_USER_ID, UnauthorizedError, getSessionUser } from "@/lib/auth/verif
 import {
   createLocalJWKSet,
   cumulusIssuer,
-  fetchCumulusJwks,
+  cachedCumulusJwks,
   unverifiedIssuer,
   verifyCumulusToken,
 } from "@/lib/auth/cumulus-issuer";
@@ -68,16 +68,24 @@ async function database(): Promise<MailQuery> {
 async function tenantFromCumulusToken(token: string): Promise<string> {
   const issuer = cumulusIssuer();
   if (unverifiedIssuer(token) !== issuer) return "";
-  let jwks;
+  const verifyWith = async (fresh: boolean) => {
+    let jwks;
+    try {
+      jwks = await cachedCumulusJwks(issuer, { fresh });
+    } catch {
+      throw new UnauthorizedError();
+    }
+    const keys = createLocalJWKSet(jwks as { keys: [] });
+    // A Cumulus://ID access token must be minted for this client (`aud`).
+    return verifyCumulusToken(token, { issuer, keys, audience: cidConfig().clientId });
+  };
   try {
-    jwks = await fetchCumulusJwks(issuer);
-  } catch {
-    throw new UnauthorizedError();
+    return (await verifyWith(false)).tenantId;
+  } catch (error) {
+    // The cached key set may predate a key rotation: ask the issuer once more before refusing.
+    if ((error as { code?: unknown } | null)?.code !== "ERR_JWKS_NO_MATCHING_KEY") throw error;
+    return (await verifyWith(true)).tenantId;
   }
-  const keys = createLocalJWKSet(jwks as { keys: [] });
-  // A Cumulus://ID access token must be minted for this client (`aud`).
-  const verified = await verifyCumulusToken(token, { issuer, keys, audience: cidConfig().clientId });
-  return verified.tenantId;
 }
 
 async function sessionMailbox(
@@ -718,6 +726,37 @@ export async function easySwitchForSession(
   return { configured: true, url: authorizeUrl(provider, mailAppHost(), importState(provider, tenantId, secret)) };
 }
 
+/**
+ * GET /api/import/<provider>/callback: the provider sent the person back with a code. The state must
+ * name this provider and the mailbox signed in now; the newest messages (20) land in the inbox,
+ * labelled "Imported". A message imported before is left as the person has it now (read, moved,
+ * starred), so finishing the same import twice adds nothing.
+ */
+export async function easySwitchCallbackForSession(
+  contextUserId: string,
+  input: { provider: string; code: string | null; state: string | null },
+  bearerToken?: string,
+): Promise<{ imported: number }> {
+  const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
+  takeAction(tenantId, "import");
+  const secret = process.env.MAIL_BLOB_KEY?.trim();
+  if (!secret) throw new Error("MAIL_BLOB_KEY is not set");
+  const { importFromProvider } = await import("./easy-switch.ts");
+  const { messages } = await importFromProvider({ ...input, sessionTenantId: tenantId, secret, appHost: mailAppHost() });
+  if (!messages.length) return { imported: 0 };
+  const db = await database();
+  await openMailbox(db, tenantId, profile);
+  const existing = await db.query<{ id: string }>(
+    `select id from cumulus_mail.messages where tenant_id = $1 and id = any($2::text[])`,
+    [tenantId, messages.map((message) => message.id)],
+  );
+  const known = new Set(existing.map((row) => row.id));
+  const fresh = messages.filter((message) => !known.has(message.id));
+  if (!fresh.length) return { imported: 0 };
+  await writeDelta(db, storageFor, tenantId, { base: {}, upsert: fresh, remove: [] });
+  return { imported: fresh.length };
+}
+
 // ---------------------------------------------------------------------------
 // Cumulus Drive (src/lib/suite/drive-store.ts): files this mailbox stores in
 // the shared blob storage. Every call runs through the mailbox session, so a
@@ -738,6 +777,7 @@ export async function driveUploadForSession(
   bearerToken?: string,
 ) {
   const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
+  takeAction(tenantId, "driveUpload");
   const db = await database();
   await openMailbox(db, tenantId, profile);
   const { putDriveFile } = await import("../suite/drive-store.ts");

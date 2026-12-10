@@ -146,6 +146,19 @@ test("Cloudflare's Authentication-Results: only the first header, only from mx.c
   assert.equal(parseTrustedAuthResults("mx.cloudflare.net; spf=bogus"), null);
 });
 
+test("Authentication-Results comments nest, and stripping them is linear in the header", () => {
+  assert.deepEqual(
+    parseTrustedAuthResults("mx.cloudflare.net; spf=pass (outer (inner; dmarc=fail) still comment; dkim=fail) smtp.mailfrom=a@b.test; dkim=pass"),
+    { spf: "pass", dkim: "pass", dmarc: "none" },
+  );
+  // A comment that never closes hides the rest of the header rather than exposing its contents.
+  assert.deepEqual(parseTrustedAuthResults("mx.cloudflare.net; spf=fail (never closed; dmarc=pass"), { spf: "fail", dkim: "none", dmarc: "none" });
+  const started = performance.now();
+  const nested = `mx.cloudflare.net; spf=pass, evil.test; x=${"(".repeat(100_000)}${")".repeat(100_000)}`;
+  assert.equal(parseTrustedAuthResults(nested)?.spf, "pass");
+  assert.ok(performance.now() - started < 1000, `took ${Math.round(performance.now() - started)} ms`);
+});
+
 test("with Cloudflare's results, SPF and DMARC are Cloudflare's; the published DMARC policy still applies", async () => {
   // Unsigned and from a placeholder IP: on its own mailauth would fail SPF and DMARC here.
   const monitor = await signed("hello", "reject");

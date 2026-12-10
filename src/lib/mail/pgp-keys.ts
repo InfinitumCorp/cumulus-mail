@@ -228,8 +228,10 @@ export async function fetchWkdKey(
     try {
       const response = await fetcher(url, { redirect: "manual", signal: AbortSignal.timeout(4000) });
       if (!response.ok) continue;
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      if (bytes.byteLength < 40 || bytes.byteLength > 64_000) continue;
+      // The host is the recipient's domain, so the body is untrusted: read at most 64 KB of it.
+      const { readCappedBytes } = await import("../csp-report.ts");
+      const bytes = await readCappedBytes(response, 64_000);
+      if (!bytes || bytes.byteLength < 40) continue;
       const key =
         bytes[0] === 0x2d
           ? await openpgp.readKey({ armoredKey: new TextDecoder().decode(bytes) })

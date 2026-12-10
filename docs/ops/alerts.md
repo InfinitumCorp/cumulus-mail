@@ -14,6 +14,7 @@ The lines never contain addresses, subjects or message ids; anything that looks 
 | `mail.inbound.auth` | `spf`, `dkim`, `dmarc` (`pass` / `fail` / `none` / …), `disposition` | every inbound message that reaches a mailbox |
 | `auth.failure` | `reason`: `no_session` / `cross_site` / `tenant_mismatch` | a refused authenticated call |
 | `csp.violation` | `directive`, `blocked` (an origin or a keyword: `inline`, `eval`, `data`, …), `path` (scrubbed: `/p/:token`), `disposition`: `enforce` / `report`; `droppedBefore` when the per-minute cap dropped some | a browser's Content-Security-Policy report (`/api/csp-report`) |
+| `mail.import.failed` | `provider`: `google` / `microsoft` | an Easy Switch import (`/api/import/<provider>/callback`) that failed after the state check: the provider refused the code or the read, or a failure on our side |
 | request log (`msg: "request"`) | `status`, `ms`, `path` (scrubbed) | every request, when `MAIL_REQUEST_LOG=on` |
 
 ## Alerts and thresholds

@@ -251,3 +251,34 @@ test("a failing scheduled job does not stop the others; the run still fails, wit
   assert.deepEqual(await leftovers("del-after-broken-queue"), {}, "the deletion still ran");
   assert.ok(errors.some((line) => line.includes("mail.schedule.stage_failed") && line.includes("outbound")));
 });
+
+test("the person's sign-in rows (user, sessions, linked accounts with tokens) go with the mailbox", async () => {
+  const { db, storageFor } = harness;
+  const authRows = async (id: string) => {
+    const [row] = await db.query<{ users: number | string; sessions: number | string; accounts: number | string }>(
+      `select (select count(*) from public."user" where id = $1) as users,
+              (select count(*) from public."session" where "userId" = $1) as sessions,
+              (select count(*) from public."account" where "userId" = $1) as accounts`,
+      [id],
+    );
+    return { users: Number(row!.users), sessions: Number(row!.sessions), accounts: Number(row!.accounts) };
+  };
+  for (const id of ["del-auth", "del-auth-neighbour"]) {
+    await populate(id);
+    await db.query(
+      `insert into public."user" (id, name, email, "emailVerified", "updatedAt") values ($1, $1, $2, true, now())`,
+      [id, `${id}@cumuluscloud.app`],
+    );
+    await db.query(
+      `insert into public."session" (id, "expiresAt", token, "updatedAt", "userId") values ($1, now() + interval '1 day', $2, now(), $3)`,
+      [`${id}-s`, `${id}-token`, id],
+    );
+    await db.query(
+      `insert into public."account" (id, "accountId", "providerId", "userId", "refreshToken", "updatedAt") values ($1, $2, 'cumulus-id', $3, 'rt', now())`,
+      [`${id}-a`, `cid-${id}`, id],
+    );
+  }
+  await purgeMailbox(db, storageFor("del-auth"), "del-auth");
+  assert.deepEqual(await authRows("del-auth"), { users: 0, sessions: 0, accounts: 0 });
+  assert.deepEqual(await authRows("del-auth-neighbour"), { users: 1, sessions: 1, accounts: 1 });
+});

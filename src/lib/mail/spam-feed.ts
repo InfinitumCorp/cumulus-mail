@@ -1,3 +1,5 @@
+import { readCappedBytes } from "../csp-report.ts";
+
 /**
  * Free public domain feeds. No paid list, no API key.
  * URLhaus (abuse.ch) publishes a hosts file. The malware-filter mirror is a domain list.
@@ -9,6 +11,8 @@ export const DEFAULT_FEEDS = [
 ];
 
 const HOUR = 60 * 60 * 1000;
+/** A feed larger than this is skipped. It is read only up to the cap, never buffered whole. */
+export const MAX_FEED_BYTES = 5_000_000;
 let cache: { at: number; domains: Set<string> } | null = null;
 
 export function feedsEnabled(env: Record<string, string | undefined> = process.env): boolean {
@@ -47,9 +51,9 @@ export async function loadFeeds(
     try {
       const response = await fetcher(url, { redirect: "manual", signal: AbortSignal.timeout(2500) });
       if (!response.ok) continue;
-      const text = await response.text();
-      if (text.length > 5_000_000) continue;
-      for (const domain of parseFeed(text)) domains.add(domain);
+      const bytes = await readCappedBytes(response, MAX_FEED_BYTES);
+      if (bytes === null) continue;
+      for (const domain of parseFeed(new TextDecoder().decode(bytes))) domains.add(domain);
     } catch {
       // A feed that is down must not quarantine anyone.
     }

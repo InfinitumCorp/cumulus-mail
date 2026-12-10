@@ -137,3 +137,14 @@ test("a stored payload is sanitized: keys normalized, caps kept", () => {
   assert.ok("A1" in clean[0]!.cells);
   assert.deepEqual(Object.keys(clean[1]!.cells), ["C5"]);
 });
+
+test("a formula over a chain of cells that each read the one before twice is evaluated once per cell", () => {
+  const cells: Record<string, string> = { A1: "1" };
+  for (let row = 2; row <= 40; row += 1) cells[`A${row}`] = `=A${row - 1}+A${row - 1}`;
+  const started = Date.now();
+  assert.equal(evaluateFormula("=A40", cells), 2 ** 39);
+  assert.equal(evaluateSheet(cells).A40, String(2 ** 39));
+  // Unmemoized this was 2^39 evaluations; 24 rows already took 16 s.
+  assert.ok(Date.now() - started < 1_000);
+  assert.equal(display(evaluateFormula("=A1", { A1: "=A2", A2: "=A1" })), "#CYCLE!");
+});

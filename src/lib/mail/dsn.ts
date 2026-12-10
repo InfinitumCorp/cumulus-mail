@@ -18,17 +18,20 @@ function unfold(value: string): string {
 }
 
 function headerMap(block: string): Record<string, string> {
-  const map: Record<string, string> = {};
-  let name = "";
+  // Pieces are joined once at the end: re-trimming the whole value per continuation line was quadratic.
+  const pieces = new Map<string, string[]>();
+  let current: string[] | null = null;
   for (const line of unfold(block).split("\n")) {
     const match = /^([A-Za-z-]+):\s*(.*)$/.exec(line);
     if (match?.[1]) {
-      name = match[1].toLowerCase();
-      map[name] = (match[2] ?? "").trim();
-    } else if (name && line.trim()) {
-      map[name] = `${map[name]} ${line.trim()}`.trim();
+      current = [(match[2] ?? "").trim()];
+      pieces.set(match[1].toLowerCase(), current);
+    } else if (current && line.trim()) {
+      current.push(line.trim());
     }
   }
+  const map: Record<string, string> = {};
+  for (const [name, parts] of pieces) map[name] = parts.filter(Boolean).join(" ");
   return map;
 }
 
@@ -71,7 +74,8 @@ export function parseDsn(raw: string): DsnRecipient[] {
 export function quotedMessageIds(raw: string): string[] {
   const ids = new Set<string>();
   for (const match of raw.matchAll(/^(?:message-id|original-message-id|in-reply-to|references)\s*:\s*(.+)$/gim)) {
-    for (const id of match[1]!.matchAll(/<([^>@\s]+)@[^>\s]+>/g)) ids.add(id[1]!);
+    // No "<" inside an id, so each "<" starts at most one scan up to the next bracket (linear time).
+    for (const id of match[1]!.matchAll(/<([^<>@\s]+)@[^<>\s]+>/g)) ids.add(id[1]!);
   }
   return [...ids].slice(0, 20);
 }

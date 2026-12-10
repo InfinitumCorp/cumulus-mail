@@ -10,6 +10,11 @@ const sniOptions = async (host: string): Promise<{ servername?: string }> => {
   return net.isIP(host) ? {} : { servername: host };
 };
 
+/** A reply line longer than this ends the session (RFC 5321 replies are at most 512 octets). */
+const MAX_REPLY_LINE = 8 * 1024;
+/** Received but not yet read: far more than any multi-line EHLO reply. */
+const MAX_UNREAD = 64 * 1024;
+
 /**
  * SmtpDial for Node (and Workers with nodejs_compat) over node:net / node:tls.
  * Imported lazily so nothing opens a socket unless SMTP is configured.
@@ -31,6 +36,12 @@ export const dialNode: SmtpDial = async (host, port, implicitTls) => {
   const waiting: Array<(line: string) => void> = [];
   const failures: Array<(error: Error) => void> = [];
   let failed: Error | null = null;
+  const fail = (error: Error) => {
+    if (failed) return;
+    failed = error;
+    for (const reject of failures.splice(0)) reject(error);
+    waiting.length = 0;
+  };
   const attach = (stream: import("node:net").Socket) => {
     stream.setEncoding("utf8");
     stream.on("data", (chunk: string) => {
@@ -43,27 +54,33 @@ export const dialNode: SmtpDial = async (host, port, implicitTls) => {
         waiting.shift()?.(line);
         at = buffer.indexOf("\r\n");
       }
+      // As in cf-socket.ts: a server that never ends its line (or floods unread replies) ends the
+      // session. Every chunk resets the idle timeout, so without this the buffer would grow forever.
+      const partial = buffer.length - (buffer.lastIndexOf("\r\n") + 2);
+      if (partial > MAX_REPLY_LINE || buffer.length > MAX_UNREAD) {
+        buffer = "";
+        stream.destroy(new Error("SMTP reply line too long"));
+      }
     });
-    stream.on("error", (error: Error) => {
-      failed = error;
-      for (const fail of failures.splice(0)) fail(error);
-      waiting.length = 0;
-    });
+    stream.on("error", fail);
   };
   attach(socket);
+  // A server that hangs up cleanly (no error) must not leave a read waiting forever: the idle timeout
+  // does not fire on a closed socket. Lines already received are still read first.
+  socket.on("close", () => fail(new Error("SMTP connection closed")));
 
   const api: SmtpSocket = {
     write: (data) =>
       new Promise((resolve, reject) => socket.write(data, (error) => (error ? reject(error) : resolve()))),
     readLine: () =>
       new Promise((resolve, reject) => {
-        if (failed) return reject(failed);
         const at = buffer.indexOf("\r\n");
         if (at >= 0) {
           const line = buffer.slice(0, at);
           buffer = buffer.slice(at + 2);
           return resolve(line);
         }
+        if (failed) return reject(failed);
         waiting.push(resolve);
         failures.push(reject);
       }),

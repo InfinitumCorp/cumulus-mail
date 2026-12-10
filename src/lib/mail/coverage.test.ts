@@ -455,3 +455,28 @@ test("listThreads takes the clock: a snooze that has not expired keeps a message
   assert.deepEqual(listThreads(all, "inbox", "", false, after).map((m) => m.id), ["a1", "b1"]);
   assert.deepEqual(listThreads(all, "snoozed", "", false, after), []);
 });
+
+test("extras of the wrong type are dropped or stored empty, never a TypeError", () => {
+  const drive = `https://drive.cumuluscloud.app/s/${"ab12".repeat(8)}`;
+  const clean = sanitizeExtra({
+    scheduleAt: 12345 as never,
+    heldUntil: `2026-11-01T00:00:00.000Z${" ".repeat(100)}`,
+    protection: { salt: 7, iv: null, ciphertext: "c", expiresAt: "2026-12-01T00:00:00.000Z", readsLeft: "lots", iterations: "x" } as never,
+    cloudLinks: [null, 5, { href: 9 }, { name: { x: 1 }, size: "big", href: drive, expiresAt: 3 }] as never,
+  });
+  assert.equal(clean?.scheduleAt, undefined);
+  assert.equal(clean?.heldUntil, undefined);
+  assert.deepEqual(clean?.protection, {
+    salt: "",
+    iv: "",
+    ciphertext: "c",
+    expiresAt: "2026-12-01T00:00:00.000Z",
+    readsLeft: 0,
+    selfDestruct: false,
+    iterations: 20_000,
+  });
+  assert.deepEqual(clean?.cloudLinks, [{ name: "", size: 0, href: drive, expiresAt: "" }]);
+  assert.equal(sanitizeExtra({ cloudLinks: "nope" as never }), undefined);
+  assert.equal(sanitizeExtra("nope" as never), undefined);
+  assert.equal(sanitizeExtra({ protection: { ciphertext: 1, expiresAt: "x" } as never }), undefined);
+});

@@ -34,8 +34,10 @@ export async function lookupDirectoryKey(
   try {
     const response = await fetcher(url, { redirect: "manual", signal: AbortSignal.timeout(4000) });
     if (!response.ok) return null;
-    const text = await response.text();
-    return text.includes("BEGIN PGP PUBLIC KEY BLOCK") ? text.slice(0, 20_000) : null;
+    const { readCappedText } = await import("../csp-report.ts");
+    // Read at most 256 KB; anything larger is not a key this directory serves.
+    const text = await readCappedText(response, 256_000);
+    return text?.includes("BEGIN PGP PUBLIC KEY BLOCK") ? text.slice(0, 20_000) : null;
   } catch {
     return null;
   }

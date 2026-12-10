@@ -62,10 +62,20 @@ const RESULT_WORDS = new Set(["pass", "fail", "softfail", "neutral", "none", "te
 export function parseTrustedAuthResults(value: string | null | undefined, authservId = CLOUDFLARE_AUTHSERV_ID): TrustedAuthResults | null {
   if (!value) return null;
   // Comments (RFC 8601 CFWS) out first, so "( ... ; spf=pass )" inside one is never read as a result.
-  let text = value.replace(/\r?\n[ \t]+/g, " ");
-  for (let previous = ""; previous !== text; ) {
-    previous = text;
-    text = text.replace(/\([^()]*\)/g, " ");
+  // One pass with a depth count (comments nest): a pass per nesting level was quadratic in a header a
+  // sender can append to. Text after a comment that never closes is dropped, so it is never read either.
+  const unfolded = value.replace(/\r?\n[ \t]+/g, " ");
+  let text = "";
+  let depth = 0;
+  for (const char of unfolded) {
+    if (char === "(") {
+      depth += 1;
+    } else if (char === ")" && depth > 0) {
+      depth -= 1;
+      if (depth === 0) text += " ";
+    } else if (depth === 0) {
+      text += char;
+    }
   }
   // A second header joined by Headers.get starts at ", <authserv-id>;" (or ", <authserv-id> <version>;").
   const first = text.split(/,\s*(?=[A-Za-z0-9.-]+(?:\s+\d+)?\s*;)/)[0]!;
