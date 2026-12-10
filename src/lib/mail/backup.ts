@@ -4,6 +4,7 @@ import { bytesToBase64, base64ToBytes } from "./bytes.ts";
 import type { TenantStorage } from "./delivery.ts";
 import { deliverPending } from "./delivery.ts";
 import type { MailboxSnapshot } from "./snapshot.ts";
+import type { MailMessage, Person } from "./model.ts";
 import type { MailQuery } from "./query.ts";
 import { loadAttachmentMap, previousRawKeys, readSnapshot, replaceMailboxContents } from "./records.ts";
 import { createSuppressionList } from "./suppression.ts";
@@ -152,6 +153,40 @@ export async function exportMailbox(
   };
 }
 
+const personOf = (value: unknown): Person | null =>
+  isRecord(value) && typeof value.email === "string"
+    ? { name: typeof value.name === "string" ? value.name.slice(0, 200) : "", email: value.email.slice(0, 320) }
+    : null;
+const peopleOf = (value: unknown): Person[] =>
+  Array.isArray(value) ? value.slice(0, 500).flatMap((entry) => personOf(entry) ?? []) : [];
+
+/**
+ * A backup message with every required field the right type. The file can be hand-edited: a missing
+ * subject or a `to` that is not a list used to throw a TypeError partway through the import, after the
+ * suppressions were already replaced. Fields of the wrong type are stored empty, as a save would show them.
+ */
+function importedMessage(message: MailMessage): MailMessage {
+  const raw = message as unknown as Record<string, unknown>;
+  const at = typeof raw.at === "string" && Number.isFinite(Date.parse(raw.at)) ? raw.at : new Date(0).toISOString();
+  return {
+    ...message,
+    threadId: typeof raw.threadId === "string" && raw.threadId ? raw.threadId : message.id,
+    from: personOf(raw.from) ?? { name: "", email: "" },
+    to: peopleOf(raw.to),
+    cc: peopleOf(raw.cc),
+    subject: typeof raw.subject === "string" ? raw.subject.slice(0, 500) : "",
+    at,
+    unread: raw.unread === true,
+    starred: raw.starred === true,
+    labels: Array.isArray(raw.labels) ? raw.labels.filter((label): label is string => typeof label === "string").slice(0, 50) : [],
+    attachments: Array.isArray(raw.attachments) ? message.attachments : undefined,
+    headers: isRecord(raw.headers) ? message.headers : undefined,
+  };
+}
+
+/** The most suppressed addresses an import restores. */
+export const MAX_IMPORTED_SUPPRESSIONS = 10_000;
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
@@ -212,7 +247,7 @@ export async function importMailbox(
   // Mail in a folder the restored settings do not have goes back to the Inbox, and a body is cut at
   // the save's limit.
   const messages = reconcileFolders(
-    backup.messages.map((message) => ({
+    backup.messages.map(importedMessage).map((message) => ({
       ...(message.folder === "sent" ? { ...message, from: { name: current.me.name, email: current.me.email } } : message),
       body: message.body.slice(0, MAX_BODY),
     })),
@@ -231,13 +266,26 @@ export async function importMailbox(
     idMap.set(blob.objectKey, saved.blobId);
   }
 
+  // Only entries that are addresses (add() would throw on one without "@", halfway through, after the
+  // old list was already cleared), each once, at most MAX_IMPORTED_SUPPRESSIONS.
+  const wantedSuppressions = new Map<string, string>();
+  for (const entry of backup.suppressions ?? []) {
+    const address = entry.address.trim().toLowerCase();
+    if (!address.includes("@") || address.length > 320) continue;
+    wantedSuppressions.set(address, entry.reason);
+    if (wantedSuppressions.size >= MAX_IMPORTED_SUPPRESSIONS) break;
+  }
   await db.query(`delete from cumulus_mail.suppressions where tenant_id = $1`, [tenantId]);
   const suppressions = createSuppressionList(db, tenantId);
-  for (const entry of backup.suppressions ?? []) {
-    await suppressions.add(entry.address, entry.reason);
+  for (const [address, reason] of wantedSuppressions) {
+    await suppressions.add(address, reason);
   }
+  // Delivered marks only for messages this import brings (deliverPending reads them for those alone);
+  // a mark for any other id would do nothing but cost an insert.
+  const importedIds = new Set(messages.map((message) => message.id));
   const importedSent = messages.filter((message) => message.folder === "sent").map((message) => message.id);
-  for (const messageId of new Set([...(backup.deliveredIds ?? []), ...importedSent])) {
+  const deliveredIds = (backup.deliveredIds ?? []).filter((id) => importedIds.has(id));
+  for (const messageId of new Set([...deliveredIds, ...importedSent])) {
     await db.query(
       `insert into cumulus_mail.deliveries (sender_tenant, message_id) values ($1, $2) on conflict do nothing`,
       [tenantId, messageId],

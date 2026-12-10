@@ -16,7 +16,7 @@ import { bytesToBase64 } from "./bytes.ts";
 import { importMailbox, exportMailbox, type MailboxBackup } from "./backup.ts";
 import { createAbuseIntake } from "./abuse.ts";
 import { createBounceHandler } from "./dsn.ts";
-import { openMailbox, readAttachment, writeDelta, writeSnapshot } from "./mailbox.ts";
+import { ensureMailbox, openMailbox, readAttachment, storeDelta, writeSnapshot } from "./mailbox.ts";
 import type { MailboxDelta } from "./delta.ts";
 import { withTransaction, type MailQuery } from "./query.ts";
 import { assertTenantId } from "@/lib/storage/adapter";
@@ -176,7 +176,7 @@ export async function writeMailboxForSession(
 ): Promise<MailboxSnapshot> {
   const { tenantId, profile, verified } = await sessionMailbox(contextUserId, bearerToken);
   const db = await database();
-  await openMailbox(db, tenantId, profile);
+  await ensureMailbox(db, tenantId, profile);
   if (verified) await markSendVerified(db, tenantId);
   return writeSnapshot(db, storageFor, tenantId, snapshot);
 }
@@ -190,9 +190,9 @@ export async function writeMailboxDeltaForSession(
   const { tenantId, profile, verified } = await sessionMailbox(contextUserId, bearerToken);
   takeAction(tenantId, "delta");
   const db = await database();
-  await openMailbox(db, tenantId, profile);
+  await ensureMailbox(db, tenantId, profile);
   if (verified) await markSendVerified(db, tenantId);
-  await writeDelta(db, storageFor, tenantId, delta);
+  await storeDelta(db, storageFor, tenantId, delta);
   // The page is gone: nobody reads a snapshot back.
   return { ok: true };
 }
@@ -205,7 +205,7 @@ export async function readAttachmentForSession(
 ): Promise<{ name: string; contentType: string; dataBase64: string }> {
   const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
   const db = await database();
-  await openMailbox(db, tenantId, profile);
+  await ensureMailbox(db, tenantId, profile);
   const file = await readAttachment(db, storageFor(tenantId), tenantId, messageId, attachmentId);
   if (!file) throw new TenantAccessError("Attachment not found");
   return { name: file.name, contentType: file.contentType, dataBase64: bytesToBase64(file.bytes) };
@@ -222,7 +222,7 @@ export async function reportSpamForSession(
   const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
   takeAction(tenantId, "spamReport");
   const db = await database();
-  await openMailbox(db, tenantId, profile);
+  await ensureMailbox(db, tenantId, profile);
   const message = await reportedMessage(db, tenantId, messageId);
   if (!message) throw new Error("That message is not in this mailbox.");
   if (verdict === "spam") await reportSpam(db, tenantId, message.from, message.auth);
@@ -241,7 +241,7 @@ export async function accountDeletionForSession(
   const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
   if (action !== "status") takeAction(tenantId, "deletion");
   const db = await database();
-  await openMailbox(db, tenantId, profile);
+  await ensureMailbox(db, tenantId, profile);
   if (action === "request") await requestDeletion(db, tenantId);
   if (action === "cancel") await cancelDeletion(db, tenantId);
   const status = await deletionStatus(db, tenantId);
@@ -260,7 +260,7 @@ export async function requestDataExportForSession(
   const { exportToken, nextExportAt } = await import("./data-export.ts");
   const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
   const db = await database();
-  await openMailbox(db, tenantId, profile);
+  await ensureMailbox(db, tenantId, profile);
   const next = await nextExportAt(db, tenantId, part);
   if (next) return { retryAt: next.toISOString() };
   return { url: `/api/account/export/${exportToken(tenantId, part)}` };
@@ -314,7 +314,7 @@ export async function searchMailForSession(
 ): Promise<import("./search.ts").SearchPage> {
   const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
   const db = await database();
-  await openMailbox(db, tenantId, profile);
+  await ensureMailbox(db, tenantId, profile);
   const { searchMessages } = await import("./search.ts");
   return searchMessages(db, tenantId, input.query, { cursor: input.cursor, folders: input.folders, limit: 25 });
 }
@@ -328,7 +328,7 @@ export async function calendarFeedForSession(
   const { disableFeed, feedStatus, rotateFeed } = await import("./calendar-feed.ts");
   const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
   const db = await database();
-  await openMailbox(db, tenantId, profile);
+  await ensureMailbox(db, tenantId, profile);
   if (action === "rotate") {
     const token = await rotateFeed(db, tenantId);
     return { enabled: true, url: `/api/calendar/${token}.ics` };
@@ -360,7 +360,7 @@ export async function exportMailboxForSession(contextUserId: string, bearerToken
   const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
   takeAction(tenantId, "export");
   const db = await database();
-  await openMailbox(db, tenantId, profile);
+  await ensureMailbox(db, tenantId, profile);
   return exportMailbox(db, storageFor(tenantId), tenantId);
 }
 
@@ -372,7 +372,7 @@ export async function importMailboxForSession(
   const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
   takeAction(tenantId, "import");
   const db = await database();
-  await openMailbox(db, tenantId, profile);
+  await ensureMailbox(db, tenantId, profile);
   return importMailbox(db, storageFor, tenantId, backup);
 }
 
@@ -384,7 +384,7 @@ export async function unsubscribeForSession(
   const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
   takeAction(tenantId, "unsubscribe");
   const db = await database();
-  await openMailbox(db, tenantId, profile);
+  await ensureMailbox(db, tenantId, profile);
   const { unsubscribeMessage } = await import("./unsubscribe.ts");
   return unsubscribeMessage(db, tenantId, messageId);
 }
@@ -397,7 +397,7 @@ export async function submitAbuseForSession(
   const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
   takeAction(tenantId, "abuseReport");
   const db = await database();
-  await openMailbox(db, tenantId, profile);
+  await ensureMailbox(db, tenantId, profile);
   return createAbuseIntake(db, tenantId).submit(report);
 }
 
@@ -411,7 +411,7 @@ export async function issueShareForSession(
   const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
   takeAction(tenantId, "share");
   const db = await database();
-  await openMailbox(db, tenantId, profile);
+  await ensureMailbox(db, tenantId, profile);
   const rows = await db.query<{ object_key: string }>(
     `select object_key from cumulus_mail.attachments where tenant_id = $1 and message_id = $2 and id = $3`,
     [tenantId, messageId, attachmentId],
@@ -453,7 +453,7 @@ export async function acceptDsnForSession(
 ): Promise<{ accepted: number }> {
   const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
   const db = await database();
-  await openMailbox(db, tenantId, profile);
+  await ensureMailbox(db, tenantId, profile);
   const receipts = await createBounceHandler(db, tenantId).accept(raw);
   return { accepted: receipts.length };
 }
@@ -466,7 +466,7 @@ export async function checkDomainForSession(
   const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
   takeAction(tenantId, "domainCheck");
   const db = await database();
-  await openMailbox(db, tenantId, profile);
+  await ensureMailbox(db, tenantId, profile);
   const settings = await readSettings(db, tenantId);
   const current = settings.domains.find((item) => item.domain === domain);
   if (!current) throw new Error("Add that domain in the account panel first.");
@@ -629,7 +629,7 @@ async function secondFactorUnlocked(
   const { tenantId, profile, factorSession } = await sessionMailbox(contextUserId, bearerToken);
   if (request.action !== "status") takeAction(tenantId, "factor");
   const db = await database();
-  await openMailbox(db, tenantId, profile);
+  await ensureMailbox(db, tenantId, profile);
   const factors = await import("./factors.ts");
   // A locked session may only check in. Enrolling a factor or removing one needs an unlocked session:
   // otherwise a stolen session could add its own key (which unlocked it) or remove the owner's.
@@ -745,7 +745,7 @@ export async function easySwitchCallbackForSession(
   const { messages } = await importFromProvider({ ...input, sessionTenantId: tenantId, secret, appHost: mailAppHost() });
   if (!messages.length) return { imported: 0 };
   const db = await database();
-  await openMailbox(db, tenantId, profile);
+  await ensureMailbox(db, tenantId, profile);
   const existing = await db.query<{ id: string }>(
     `select id from cumulus_mail.messages where tenant_id = $1 and id = any($2::text[])`,
     [tenantId, messages.map((message) => message.id)],
@@ -753,7 +753,7 @@ export async function easySwitchCallbackForSession(
   const known = new Set(existing.map((row) => row.id));
   const fresh = messages.filter((message) => !known.has(message.id));
   if (!fresh.length) return { imported: 0 };
-  await writeDelta(db, storageFor, tenantId, { base: {}, upsert: fresh, remove: [] });
+  await storeDelta(db, storageFor, tenantId, { base: {}, upsert: fresh, remove: [] });
   return { imported: fresh.length };
 }
 
@@ -766,7 +766,7 @@ export async function easySwitchCallbackForSession(
 export async function driveListForSession(contextUserId: string, bearerToken?: string) {
   const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
   const db = await database();
-  await openMailbox(db, tenantId, profile);
+  await ensureMailbox(db, tenantId, profile);
   const { listDriveFiles } = await import("../suite/drive-store.ts");
   return listDriveFiles(db, tenantId);
 }
@@ -779,7 +779,7 @@ export async function driveUploadForSession(
   const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
   takeAction(tenantId, "driveUpload");
   const db = await database();
-  await openMailbox(db, tenantId, profile);
+  await ensureMailbox(db, tenantId, profile);
   const { putDriveFile } = await import("../suite/drive-store.ts");
   const { storageEnforced } = await import("./inbound.ts");
   return putDriveFile(db, storageFor(tenantId), tenantId, upload ?? {}, {
@@ -794,7 +794,7 @@ export async function driveDownloadForSession(
 ): Promise<{ name: string; contentType: string; dataBase64: string }> {
   const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
   const db = await database();
-  await openMailbox(db, tenantId, profile);
+  await ensureMailbox(db, tenantId, profile);
   const { readDriveFile } = await import("../suite/drive-store.ts");
   const file = await readDriveFile(db, storageFor(tenantId), tenantId, fileId);
   return { name: file.name, contentType: file.contentType, dataBase64: bytesToBase64(file.bytes) };
@@ -808,7 +808,7 @@ export async function driveUpdateForSession(
 ) {
   const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
   const db = await database();
-  await openMailbox(db, tenantId, profile);
+  await ensureMailbox(db, tenantId, profile);
   const { updateDriveFile } = await import("../suite/drive-store.ts");
   return updateDriveFile(db, tenantId, fileId, patch ?? {});
 }
@@ -816,7 +816,7 @@ export async function driveUpdateForSession(
 export async function driveDeleteForSession(contextUserId: string, fileId: string, bearerToken?: string): Promise<{ ok: true }> {
   const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
   const db = await database();
-  await openMailbox(db, tenantId, profile);
+  await ensureMailbox(db, tenantId, profile);
   const { deleteDriveFile } = await import("../suite/drive-store.ts");
   await deleteDriveFile(db, storageFor(tenantId), tenantId, fileId);
   return { ok: true };
@@ -825,7 +825,7 @@ export async function driveDeleteForSession(contextUserId: string, fileId: strin
 export async function driveEmptyTrashForSession(contextUserId: string, bearerToken?: string): Promise<{ deleted: number }> {
   const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
   const db = await database();
-  await openMailbox(db, tenantId, profile);
+  await ensureMailbox(db, tenantId, profile);
   const { emptyDriveTrash } = await import("../suite/drive-store.ts");
   return { deleted: await emptyDriveTrash(db, storageFor(tenantId), tenantId) };
 }
@@ -843,7 +843,7 @@ export async function meetPollForSession(
   const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
   takeAction(tenantId, "meetPoll");
   const db = await database();
-  await openMailbox(db, tenantId, profile);
+  await ensureMailbox(db, tenantId, profile);
   const { cleanPeer, cleanRoom, pollRoom } = await import("../meet/signaling.ts");
   const room = cleanRoom(query?.room);
   const peer = cleanPeer(query?.peer);
@@ -856,7 +856,7 @@ export async function meetSignalForSession(contextUserId: string, body: unknown,
   const { tenantId, profile } = await sessionMailbox(contextUserId, bearerToken);
   takeAction(tenantId, "meetSignal");
   const db = await database();
-  await openMailbox(db, tenantId, profile);
+  await ensureMailbox(db, tenantId, profile);
   const { cleanSignal, postSignal } = await import("../meet/signaling.ts");
   const signal = cleanSignal(body);
   if (!signal) throw new Error("Bad signal");

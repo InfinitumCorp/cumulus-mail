@@ -11,6 +11,7 @@ export type MetricName =
   | "mail.outbound.result"
   /** Outside mail not queued. reason: too_many_recipients | paused | new_accounts_busy. */
   | "mail.outbound.held"
+  | "mail.inside.held"
   /** Outside sending paused for a mailbox. by: auto (spam burst) | admin (kill switch); hours. */
   | "mail.outbound.paused"
   /** Per scheduled run: queued, sending, oldestQueuedSeconds. */

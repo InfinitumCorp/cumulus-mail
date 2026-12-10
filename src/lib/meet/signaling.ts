@@ -185,3 +185,22 @@ export async function leaveRoom(db: MailQuery, tenantId: string, room: string, p
   );
   if (left[0]) await db.query(`delete from cumulus_mail.rtc_signals where room = $1 and recipient = $2`, [room, peer]);
 }
+
+/**
+ * The scheduled sweep: expired roster rows and signals in every room. pollRoom cleans only the room it
+ * polls, so a meeting nobody opens again would otherwise keep its last roster (codes, display names) and
+ * its undelivered signals forever. Signals for a device that is no longer live go too.
+ */
+export async function sweepExpiredMeet(db: MailQuery, now = Date.now()): Promise<{ peers: number; signals: number }> {
+  const peers = await db.query<{ peer: string }>(`delete from cumulus_mail.rtc_peers where last_seen < $1 returning peer`, [
+    now - PEER_TTL_MS,
+  ]);
+  const signals = await db.query<{ id: string | number }>(
+    `delete from cumulus_mail.rtc_signals s
+     where s.created_at < $1::timestamptz
+        or not exists (select 1 from cumulus_mail.rtc_peers p where p.room = s.room and p.peer = s.recipient)
+     returning id`,
+    [new Date(now - SIGNAL_TTL_MS).toISOString()],
+  );
+  return { peers: peers.length, signals: signals.length };
+}

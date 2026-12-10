@@ -103,7 +103,9 @@ export async function queueDepth(
             count(*) filter (where q.status = 'queued' and p.tenant_id is not null) as paused,
             min(q.created_at) filter (where q.status in ('queued', 'sending') and p.tenant_id is null) as oldest
        from cumulus_mail.outbound_queue q
-       left join cumulus_mail.outbound_pauses p on p.tenant_id = q.tenant_id and p.paused_until > $1::timestamptz`,
+       left join cumulus_mail.outbound_pauses p on p.tenant_id = q.tenant_id and p.paused_until > $1::timestamptz
+      -- Sent and failed rows stay (the send limits count them), so without this every tick read them all.
+      where q.status in ('queued', 'sending')`,
     [now.toISOString()],
   );
   const row = rows[0];
@@ -220,7 +222,7 @@ async function finish(db: MailQuery, row: Row, status: "sent" | "failed", attemp
 }
 
 async function updateHop(db: MailQuery, tenantId: string, messageId: string, email: string, detail: string): Promise<void> {
-  const message = (await readMessages(db, tenantId)).find((item) => item.id === messageId);
+  const message = (await readMessages(db, tenantId, [messageId])).find((item) => item.id === messageId);
   if (!message) return;
   const hops: DeliveryHop[] = (message.delivery ?? []).map((hop) =>
     hop.email.toLowerCase() === email ? { ...hop, detail } : hop,

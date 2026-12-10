@@ -196,3 +196,25 @@ test("one mailbox's export never contains another's mail", async () => {
   assert.equal(ann.includes("Ben's note"), false);
   assert.equal(JSON.stringify(dataJson({ me: profile("x", "x@cumuluscloud.app"), messages: [], aliases: [], briefs: {}, tasks: [], contacts: [], signature: "", rules: [] })).includes("Ben"), false);
 });
+
+test("a stored original in an 8-bit charset is exported byte for byte (it was decoded as UTF-8: every byte became U+FFFD)", async () => {
+  const { mboxEntryBytes } = await import("./data-export.ts");
+  // "Привет" in windows-1251, sent as 8bit.
+  const cp1251 = [0xcf, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2];
+  const raw = new Uint8Array([
+    ...Buffer.from("Subject: x\r\nContent-Type: text/plain; charset=windows-1251\r\nContent-Transfer-Encoding: 8bit\r\n\r\n", "latin1"),
+    ...cp1251,
+    ...Buffer.from("\r\nFrom here\r\n", "latin1"),
+  ]);
+  const entry = Buffer.from(mboxEntryBytes(message(), raw));
+  assert.ok(entry.includes(Buffer.from(cp1251)), "the 8-bit body bytes are unchanged");
+  assert.equal(entry.includes(Buffer.from([0xef, 0xbf, 0xbd])), false, "no replacement characters");
+  const text = entry.toString("latin1");
+  assert.ok(text.startsWith("From "), "separator line first");
+  assert.ok(text.includes("\n>From here\n"), "From-escaped, CRLF as LF");
+  assert.equal(text.includes("\r"), false);
+  assert.ok(text.endsWith("\n\n"));
+  // Same text as the string form for ASCII mail.
+  const ascii = "Subject: y\r\n\r\nFrom the start\r\n";
+  assert.equal(Buffer.from(mboxEntryBytes(message(), new TextEncoder().encode(ascii))).toString("utf8"), mboxEntry(message(), ascii));
+});

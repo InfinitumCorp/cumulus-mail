@@ -14,6 +14,7 @@ import {
   pollRoom,
   postSignal,
   RoomFullError,
+  sweepExpiredMeet,
 } from "./signaling.ts";
 
 const ROOM = "abc-defg-hij";
@@ -154,4 +155,28 @@ test("signals queued for an expired device are dropped before its id can be clai
   await pollRoom(db, "meet-b", ROOM, TWO, "Lev", 0, later);
   const claimed = await pollRoom(db, "meet-eve", ROOM, ONE, "Eve", 0, later);
   assert.deepEqual(claimed.signals, []);
+});
+
+test("the scheduled sweep clears expired rosters and signals in rooms nobody polls", async (t) => {
+  const { db, close } = await createHarness();
+  t.after(close);
+  const OTHER = "xyz-wxyz-xyz";
+  await pollRoom(db, "meet-a", ROOM, ONE, "Dana", 0);
+  await pollRoom(db, "meet-b", ROOM, TWO, "Lev", 0);
+  await postSignal(db, "meet-b", cleanSignal({ room: ROOM, from: TWO, to: ONE, kind: "offer", payload: { sdp: "x" } })!);
+  // A room that is still live keeps its roster and queue.
+  await pollRoom(db, "meet-c", OTHER, ONE, "Ana", 0);
+  await pollRoom(db, "meet-d", OTHER, TWO, "Ivo", 0);
+  await postSignal(db, "meet-d", cleanSignal({ room: OTHER, from: TWO, to: ONE, kind: "ice", payload: {} })!);
+
+  assert.deepEqual(await sweepExpiredMeet(db), { peers: 0, signals: 0 }, "nothing expired yet");
+  const later = Date.now() + PEER_TTL_MS + 1000;
+  await pollRoom(db, "meet-c", OTHER, ONE, "Ana", 0, later);
+  await pollRoom(db, "meet-d", OTHER, TWO, "Ivo", 0, later);
+  const swept = await sweepExpiredMeet(db, later);
+  assert.deepEqual(swept, { peers: 2, signals: 1 });
+  assert.equal((await db.query(`select 1 from cumulus_mail.rtc_peers where room = $1`, [ROOM])).length, 0);
+  assert.equal((await db.query(`select 1 from cumulus_mail.rtc_signals where room = $1`, [ROOM])).length, 0);
+  assert.equal((await db.query(`select 1 from cumulus_mail.rtc_peers where room = $1`, [OTHER])).length, 2);
+  assert.equal((await db.query(`select 1 from cumulus_mail.rtc_signals where room = $1`, [OTHER])).length, 1);
 });

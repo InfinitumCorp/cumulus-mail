@@ -4,14 +4,20 @@ import type { OutboundConfig } from "./outbound/config.ts";
 import { processOutboundQueue, type QueueReport } from "./outbound/queue.ts";
 import type { MailQuery } from "./query.ts";
 import { releaseScheduledMail, type ReleaseReport } from "./release.ts";
+import { sweepExpiredMeet } from "../meet/signaling.ts";
 
-export type ScheduledJobsReport = ReleaseReport & { outbound: QueueReport | null; deletions: { purged: number; failed: number } };
+export type ScheduledJobsReport = ReleaseReport & {
+  outbound: QueueReport | null;
+  deletions: { purged: number; failed: number };
+  meet: { peers: number; signals: number };
+};
 
 /**
  * One run of the scheduled jobs, given a database and storage:
  *   1. release due scheduled drafts and expired undo holds;
  *   2. send due outbound queue rows, when SMTP is configured;
- *   3. hard-delete mailboxes whose 7-day deletion grace period has ended.
+ *   3. hard-delete mailboxes whose 7-day deletion grace period has ended;
+ *   4. drop expired Cumulus Meet roster rows and signals in every room.
  * Safe to overlap: the queue claims rows atomically, releases skip drafts edited meanwhile, and a purge
  * that runs twice finds nothing the second time.
  *
@@ -45,7 +51,8 @@ export async function runScheduledJobsOn(
     () => purgeDueDeletions(db, storageFor, new Date(now), { stripe: options.stripe }),
     { purged: 0, failed: 0 },
   );
-  const report = { ...released, outbound: queue, deletions };
+  const meet = await job("meet", () => sweepExpiredMeet(db, now), { peers: 0, signals: 0 });
+  const report = { ...released, outbound: queue, deletions, meet };
   if (failures.length > 0) throw new ScheduledJobsError(failures, report);
   return report;
 }

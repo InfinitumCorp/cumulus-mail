@@ -21,10 +21,16 @@ npx cap sync
 The web view loads `https://mail.cumuluscloud.app`. Set `server.url` in
 `capacitor.config.ts` to a review host if you are not pointing at production.
 
+Sign-in is a full-page redirect to Cumulus ID, so `server.allowNavigation` keeps
+`id.cumuluscloud.app` (and the Russia mirrors `ru.id.` / `ru.mail.cumuluscloud.app`)
+inside the web view; otherwise the person would sign in in the system browser and
+come back to the app signed out. Every other link opens in the system browser.
+
 ## Expo
 
 A second wrapper, same rule: the WebView loads the mail origin and does not
-restyle it.
+restyle it. Mail and Cumulus ID (plus their `ru.` mirrors) stay in the WebView so
+sign-in returns to the app; any other link opens in the system browser.
 
 ```sh
 cd apps/expo
