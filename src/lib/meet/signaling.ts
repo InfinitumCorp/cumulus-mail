@@ -38,13 +38,14 @@ export function cleanPeer(value: unknown): string | null {
 /** A roster display name: one line, 60 characters. Never an address by construction (room.ts). */
 export function cleanPeerName(value: unknown): string {
   if (typeof value !== "string") return "";
-  let out = "";
+  const chars: string[] = [];
   for (const char of value.replace(/[\r\n\t]/g, " ")) {
     const code = char.codePointAt(0)!;
-    if (code < 0x20 || code === 0x7f) continue;
-    out += char;
+    if (code < 0x20 || code === 0x7f || (code >= 0xd800 && code <= 0xdfff)) continue;
+    chars.push(char);
   }
-  return out.trim().slice(0, 60);
+  // Cut by code point, so a name never ends in half of an emoji's surrogate pair.
+  return [...chars.join("").trim()].slice(0, 60).join("").trim();
 }
 
 export type CleanSignal = {
@@ -70,7 +71,8 @@ export function cleanSignal(body: unknown): CleanSignal | null {
   } catch {
     return null;
   }
-  if (payload.length > MAX_SIGNAL_BYTES) return null;
+  // Measured in UTF-8 bytes as stored, not UTF-16 units: 64K non-ASCII characters are up to 192 KB.
+  if (new TextEncoder().encode(payload).byteLength > MAX_SIGNAL_BYTES) return null;
   return { room, from, to, kind, payload };
 }
 
