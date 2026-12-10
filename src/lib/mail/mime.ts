@@ -62,18 +62,21 @@ function unfold(value: string): string {
 }
 
 export function parseHeaders(headerText: string): Record<string, string> {
-  const headers: Record<string, string> = {};
-  let name = "";
+  // Pieces are joined once at the end: re-trimming the whole value per stray line was quadratic.
+  const pieces = new Map<string, string[]>();
+  let current: string[] | null = null;
   for (const line of unfold(headerText).split("\n")) {
     if (!line) continue;
     const match = /^([A-Za-z0-9-]+):\s*(.*)$/.exec(line);
     if (match?.[1]) {
-      name = match[1].toLowerCase();
-      headers[name] = (match[2] ?? "").trim();
-    } else if (name) {
-      headers[name] = `${headers[name]} ${line.trim()}`.trim();
+      current = [(match[2] ?? "").trim()];
+      pieces.set(match[1].toLowerCase(), current);
+    } else if (current) {
+      current.push(line.trim());
     }
   }
+  const headers: Record<string, string> = {};
+  for (const [name, parts] of pieces) headers[name] = parts.filter(Boolean).join(" ");
   return headers;
 }
 

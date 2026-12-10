@@ -271,3 +271,11 @@ test("htmlToText runs in linear time on unclosed tags, comments and elements", (
     assert.ok(performance.now() - started < 1500, `took ${Math.round(performance.now() - started)} ms`);
   }
 });
+
+test("header parsing stays linear on a header with many stray lines", () => {
+  const stray = "=\r\n".repeat(150_000);
+  const started = performance.now();
+  const parsed = parseMime(`Subject: hi\r\n${stray}From: a@b.test\r\n\r\nbody`);
+  assert.ok(performance.now() - started < 1500, `took ${Math.round(performance.now() - started)} ms`);
+  assert.equal(parsed.subject.length > 0, true);
+});
