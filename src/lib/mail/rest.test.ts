@@ -70,11 +70,37 @@ test("the local bridge refuses other interfaces and answers a read-only IMAP ses
   const ru: ImapSession = { authed: true, folder: "INBOX" };
   const fetched = imapStep(ru, "a6 UID FETCH 7 (BODY[])", "secret-pass", cyrillic);
   const size = Number(/\{(\d+)\}/.exec(fetched[0]!)?.[1]);
-  assert.equal(size, new TextEncoder().encode(fetched[1]!).byteLength);
-  assert.notEqual(size, fetched[1]!.length);
+  const literal = fetched[1]!.slice(0, -1);
+  assert.equal(fetched[1]!.at(-1), ")", "the FETCH response closes right after the literal, on the same line");
+  assert.equal(size, new TextEncoder().encode(literal).byteLength);
+  assert.notEqual(size, literal.length);
+  assert.equal(fetched.length, 3);
   // An unknown UID returns nothing, not the first message.
   assert.deepEqual(imapStep(ru, "a7 UID FETCH 99 (BODY[])", "secret-pass", cyrillic), ["a7 OK FETCH"]);
   assert.equal(imapStep({ authed: false, folder: null }, "a8 LOGIN bridge secret-pas", "secret-pass", folders)[0], "a8 NO LOGIN");
+});
+
+test("bridge FETCH: decoded header line breaks cannot forge headers; FETCH n is a sequence number", () => {
+  const inbox = [
+    {
+      name: "INBOX",
+      messages: [
+        { uid: 40, subject: "Hi\r\nFrom: ceo@bank.example", from: "a@example.com\nBcc: x@example.com", to: "b@example.com", body: "one\ntwo", seen: false, bytes: 0 },
+        { uid: 41, subject: "Second", from: "c@example.com", to: "b@example.com", body: "x", seen: true, bytes: 0 },
+      ],
+    },
+  ];
+  const session: ImapSession = { authed: true, folder: "INBOX" };
+  const forged = imapStep(session, "b1 UID FETCH 40 (BODY[])", "secret-pass", inbox);
+  const [head, body] = forged[1]!.slice(0, -1).split("\r\n\r\n");
+  assert.deepEqual(head!.split("\r\n").map((line) => line.split(":")[0]), ["From", "To", "Subject"]);
+  assert.equal(body, "one\r\ntwo", "bare LF in the body becomes CRLF, as RFC 5322 requires");
+  assert.match(forged[0]!, /^\* 1 FETCH \(UID 40 /, "the untagged response carries the sequence number");
+
+  const second = imapStep(session, "b2 FETCH 2 (BODY[])", "secret-pass", inbox);
+  assert.match(second[0]!, /^\* 2 FETCH \(UID 41 /);
+  assert.deepEqual(imapStep(session, "b3 FETCH 41 (BODY[])", "secret-pass", inbox), ["b3 OK FETCH"], "a UID is not a sequence number");
+  assert.deepEqual(imapStep(session, "b4 FETCH 0 (BODY[])", "secret-pass", inbox), ["b4 OK FETCH"]);
 });
 
 test("an offline mailbox round-trips and a wrong passphrase does not open it", async () => {
