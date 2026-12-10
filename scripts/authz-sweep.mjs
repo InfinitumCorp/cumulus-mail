@@ -108,6 +108,12 @@ export const ROUTES = {
     },
   ],
   "calendar/$token": [{ method: "GET", path: "/api/calendar/forged-token.ics", ok: (s) => s === 404 }],
+  "import/$provider/callback": [
+    // Easy Switch's OAuth return: every outcome is a 303 back to the app (?import=signin without a
+    // session, ?import=refused for a state not issued to the signed-in mailbox), never a read of mail.
+    { method: "GET", path: "/api/import/google/callback?code=forged&state=forged", ok: (s) => s === 303 },
+    { method: "GET", path: "/api/import/google/callback?code=forged&state=google.Zm9yZ2Vk.9999999999999.forged", headers: { authorization: "Bearer forged" }, ok: (s) => s === 303 },
+  ],
   "cid-events": [
     // Cumulus://ID server-to-server events: HMAC-signed (x-cid-signature). 404 when no secret is set, 401 otherwise.
     { method: "POST", path: "/api/cid-events", body: "{}", headers: { "content-type": "application/json" }, ok: refused },

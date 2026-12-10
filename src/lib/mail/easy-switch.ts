@@ -13,10 +13,9 @@ const MS_LIST = "https://graph.microsoft.com/v1.0/me/messages";
 const PROVIDER_TIMEOUT_MS = 20_000;
 
 /**
- * Off unless MAIL_PROVIDER_IMPORT=on as well as the provider's client: the provider sends the person
- * back to /api/import/<provider>/callback, and that route does not exist yet (nothing calls
- * readImportState, exchangeCode or listProviderMessages). Until it does, starting an import would only
- * end on a 404 after the person granted access to their mail.
+ * Off unless MAIL_PROVIDER_IMPORT=on as well as the provider's client. The provider sends the person
+ * back to /api/import/<provider>/callback (src/routes/api/import/$provider/callback.ts), which runs
+ * `importFromProvider` for the signed-in mailbox the state was issued to.
  */
 export function importConfigured(provider: ImportProvider, env: Record<string, string | undefined> = process.env): boolean {
   if (env.MAIL_PROVIDER_IMPORT?.trim().toLowerCase() !== "on") return false;
@@ -102,7 +101,9 @@ export async function exchangeCode(
 }
 
 function messageFrom(id: string, from: string, to: string, subject: string, body: string, at: string): MailMessage {
-  const person = (value: string) => {
+  const person = (raw: string) => {
+    // Header values come from whoever sent the mail: bounded before the regexes below.
+    const value = raw.slice(0, 2_000);
     const email = /[\w.+-]+@[\w.-]+/.exec(value)?.[0]?.toLowerCase() ?? "imported@localhost";
     const name = value.replace(/<[^<>]+>/, "").replace(/"/g, "").trim() || email;
     return { name: name.slice(0, 200), email };
@@ -160,4 +161,44 @@ export async function listProviderMessages(provider: ImportProvider, accessToken
   if (!list.ok) throw new Error("Outlook refused the mailbox read");
   const rows = ((await list.json()) as { value?: Parameters<typeof messagesFromGraph>[0] }).value ?? [];
   return messagesFromGraph(rows);
+}
+
+/** Why an import callback was refused (the route answers every one the same way). */
+export class ImportRefusedError extends Error {
+  readonly reason: "state" | "provider" | "code";
+  constructor(reason: "state" | "provider" | "code") {
+    super(`Import refused: ${reason}`);
+    this.reason = reason;
+    this.name = "ImportRefusedError";
+  }
+}
+
+/**
+ * The callback's work, without the database: check the state was issued for this provider AND for the
+ * mailbox that is signed in now (so a link started by someone else cannot pull this person's mail into
+ * their mailbox, nor the other way round), trade the code for a token and read the newest messages.
+ * The token is used for this one read and never stored.
+ */
+export async function importFromProvider(input: {
+  provider: string;
+  code: string | null;
+  state: string | null;
+  sessionTenantId: string;
+  secret: string;
+  appHost: string;
+  env?: Record<string, string | undefined>;
+  fetcher?: typeof fetch;
+  now?: number;
+}): Promise<{ provider: ImportProvider; messages: MailMessage[] }> {
+  const env = input.env ?? process.env;
+  const provider = input.provider;
+  if (provider !== "google" && provider !== "microsoft") throw new ImportRefusedError("provider");
+  if (!importConfigured(provider, env)) throw new ImportRefusedError("provider");
+  const state = input.state && input.state.length <= 1_000 ? readImportState(input.state, input.secret, input.now) : null;
+  if (!state || state.provider !== provider || state.tenantId !== input.sessionTenantId) throw new ImportRefusedError("state");
+  const code = input.code ?? "";
+  if (!code || code.length > 4_096) throw new ImportRefusedError("code");
+  const fetcher = input.fetcher ?? fetch;
+  const token = await exchangeCode(provider, code, input.appHost, env, fetcher);
+  return { provider, messages: await listProviderMessages(provider, token, fetcher) };
 }
