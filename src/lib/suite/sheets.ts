@@ -597,13 +597,24 @@ function parseFormula(source: string): Node | null {
  * formula that cannot be read shows `#NAME?`, as the big spreadsheets do.
  */
 export function evaluateSheet(cells: Record<string, string>): Record<string, string> {
+  const { lookup } = memoizedLookup(cells);
+  const out: Record<string, string> = {};
+  for (const key of Object.keys(cells)) out[key] = display(lookup(key));
+  return out;
+}
+
+/**
+ * The value of each cell, computed once per evaluation. Without the memo a chain of cells that each
+ * read the one before twice (`=A1+A1`, `=A2+A2`, ...) is evaluated 2^n times.
+ */
+function memoizedLookup(cells: Record<string, string>): { lookup: (key: string) => CellValue; visiting: Set<string> } {
   const memo = new Map<string, CellValue>();
   const visiting = new Set<string>();
 
   const lookup = (key: string): CellValue => {
     const cached = memo.get(key);
     if (cached !== undefined) return cached;
-    const raw = cells[key];
+    const raw = Object.hasOwn(cells, key) ? cells[key] : undefined;
     if (raw === undefined) return "";
     if (!raw.startsWith("=")) {
       const literal = raw.trim();
@@ -619,32 +630,12 @@ export function evaluateSheet(cells: Record<string, string>): Record<string, str
     memo.set(key, value);
     return value;
   };
-
-  const out: Record<string, string> = {};
-  for (const key of Object.keys(cells)) out[key] = display(lookup(key));
-  return out;
+  return { lookup, visiting };
 }
 
 /** One formula's value, used by tests and by the editor's live preview. */
 export function evaluateFormula(source: string, cells: Record<string, string> = {}): CellValue {
-  return evaluateWithCells(source, cells, new Set<string>());
-}
-
-function evaluateWithCells(source: string, cells: Record<string, string>, visiting: Set<string>): CellValue {
-  const lookup = (key: string): CellValue => {
-    const raw = cells[key];
-    if (raw === undefined) return "";
-    if (!raw.startsWith("=")) {
-      const literal = raw.trim();
-      const asNumber = Number(literal.replace(/,/g, ""));
-      return literal !== "" && Number.isFinite(asNumber) ? asNumber : raw;
-    }
-    if (visiting.has(key)) return err("#CYCLE!");
-    visiting.add(key);
-    const value = evaluateWithCells(raw, cells, visiting);
-    visiting.delete(key);
-    return value;
-  };
+  const { lookup, visiting } = memoizedLookup(cells);
   return evaluateFormulaWithLookup(source, lookup, visiting);
 }
 
