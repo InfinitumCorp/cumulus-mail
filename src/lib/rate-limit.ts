@@ -46,6 +46,9 @@ export const ACTION_LIMITS = {
 export type LimitedAction = keyof typeof ACTION_LIMITS;
 
 const windows = new Map<string, { until: number; used: number }>();
+// Expired windows are swept when the map is large, at most once a minute: with more than 50,000 live
+// windows a sweep per new window would cost a full scan on every request.
+let lastSweep = -Infinity;
 
 /** Count one request; throws RateLimitedError when the mailbox is over the action's limit. */
 export function takeAction(tenantId: string, action: LimitedAction, now = Date.now()): void {
@@ -54,7 +57,10 @@ export function takeAction(tenantId: string, action: LimitedAction, now = Date.n
   const window = windows.get(key);
   if (!window || window.until <= now) {
     windows.set(key, { until: now + seconds * 1000, used: 1 });
-    if (windows.size > 50_000) for (const [k, w] of windows) if (w.until <= now) windows.delete(k);
+    if (windows.size > 50_000 && now - lastSweep >= 60_000) {
+      lastSweep = now;
+      for (const [k, w] of windows) if (w.until <= now) windows.delete(k);
+    }
     return;
   }
   if (window.used >= limit) throw new RateLimitedError(action, Math.max(1, Math.ceil((window.until - now) / 1000)));
@@ -78,4 +84,5 @@ export function actionRefusal(key: string, action: LimitedAction, now = Date.now
 /** For tests. */
 export function resetActionLimits(): void {
   windows.clear();
+  lastSweep = -Infinity;
 }

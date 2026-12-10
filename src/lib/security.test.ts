@@ -256,3 +256,17 @@ test("logs: no console call is handed a token, cookie, password or secret value"
   for (const dir of ["src", "workers", "server"]) walk(join(root, dir));
   assert.deepEqual(found, []);
 });
+
+test("rate limits stay cheap with more than 50,000 live windows, and expired ones are still swept", () => {
+  resetActionLimits();
+  for (let i = 0; i < 60_000; i += 1) takeAction(`tenant-${i}`, "share", 0);
+  const started = performance.now();
+  for (let i = 0; i < 5_000; i += 1) takeAction(`late-${i}`, "share", 1_000);
+  assert.ok(performance.now() - started < 1_000, "5,000 new windows without a full scan each");
+  // Well after every window has expired: the next new window sweeps them, and the old counts are gone.
+  const later = 2 * 60 * 60 * 1000;
+  takeAction("fresh", "share", later);
+  for (let i = 0; i < ACTION_LIMITS.share[0]; i += 1) takeAction("tenant-1", "share", later);
+  assert.throws(() => takeAction("tenant-1", "share", later), RateLimitedError);
+  resetActionLimits();
+});
