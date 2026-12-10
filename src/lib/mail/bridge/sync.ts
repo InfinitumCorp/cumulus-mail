@@ -64,6 +64,8 @@ export function rateCheck(tokenId: string, options: { limits?: BridgeLimits; env
   const window = windows.get(tokenId);
   if (!window || window.until <= now) {
     windows.set(tokenId, { until: now + 60_000, used: 1 });
+    // Expired windows are dropped once the map grows, so revoked or idle tokens do not accumulate.
+    if (windows.size > 10_000) for (const [id, w] of windows) if (w.until <= now) windows.delete(id);
     return { allowed: true, remaining: limits.perMinute - 1, retryAfterSeconds: 0 };
   }
   if (window.used >= limits.perMinute) {
@@ -71,6 +73,11 @@ export function rateCheck(tokenId: string, options: { limits?: BridgeLimits; env
   }
   window.used += 1;
   return { allowed: true, remaining: limits.perMinute - window.used, retryAfterSeconds: 0 };
+}
+
+/** Windows held in memory. For tests. */
+export function rateWindowCount(): number {
+  return windows.size;
 }
 
 /** Forget every window. For tests, and for a process that has been idle. */
