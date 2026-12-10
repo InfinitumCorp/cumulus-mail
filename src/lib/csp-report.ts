@@ -137,8 +137,8 @@ export async function readCappedText(request: Request, max: number = MAX_REPORT_
   return bytes === null ? null : new TextDecoder().decode(bytes);
 }
 
-/** The request body's bytes, reading at most `max` of them; null when the body is larger. */
-export async function readCappedBytes(request: Request, max: number): Promise<Uint8Array | null> {
+/** The request (or response) body's bytes, reading at most `max` of them; null when the body is larger. */
+export async function readCappedBytes(request: Pick<Request, "body">, max: number): Promise<Uint8Array | null> {
   if (!request.body) return new Uint8Array(0);
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
