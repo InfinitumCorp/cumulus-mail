@@ -233,14 +233,59 @@ function headerText(binary: string | undefined): string {
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", mdash: "—", ndash: "–", hellip: "…", laquo: "«", raquo: "»", copy: "©", reg: "®", euro: "€", rsquo: "’", lsquo: "‘", rdquo: "”", ldquo: "“" };
 
+/**
+ * Drops comments and head/style/script/title/template elements, each with its content, in one forward
+ * pass. A kind whose closer is missing is remembered, so an HTML body full of unclosed `<!--` or `<style`
+ * costs linear time, not one scan to the end per opener (ReDoS).
+ */
+function stripRawBlocks(html: string): string {
+  const open = /<!--|<(head|style|script|title|template)\b/gi;
+  const unclosed = new Set<string>();
+  let out = "";
+  let at = 0;
+  for (let match = open.exec(html); match; match = open.exec(html)) {
+    const kind = match[1]?.toLowerCase() ?? "!--";
+    if (unclosed.has(kind)) continue;
+    const close = kind === "!--" ? /-->/g : new RegExp(`</${kind}\\s*>`, "gi");
+    close.lastIndex = match.index + match[0].length;
+    const end = close.exec(html);
+    if (!end) {
+      unclosed.add(kind);
+      continue;
+    }
+    out += `${html.slice(at, match.index)} `;
+    at = end.index + end[0].length;
+    open.lastIndex = at;
+  }
+  return out + html.slice(at);
+}
+
+/** Every `<...>` (from a `<` to the next `>`) as a space, in linear time; a `<` with no `>` after it stays. */
+function stripTags(html: string): string {
+  let out = "";
+  let at = 0;
+  for (;;) {
+    const start = html.indexOf("<", at);
+    if (start < 0) break;
+    const end = html.indexOf(">", start + 1);
+    if (end < 0) break;
+    if (end === start + 1) {
+      out += html.slice(at, end + 1);
+    } else {
+      out += `${html.slice(at, start)} `;
+    }
+    at = end + 1;
+  }
+  return out + html.slice(at);
+}
+
 /** Readable text from an HTML body: no head, styles or scripts; blocks become lines; entities decoded. */
 export function htmlToText(html: string): string {
-  return html
-    .replace(/<(head|style|script|title|template)\b[\s\S]*?<\/\1\s*>/gi, " ")
-    .replace(/<!--[\s\S]*?-->/g, " ")
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/(p|div|li|tr|h[1-6]|blockquote|table)\s*>/gi, "\n")
-    .replace(/<[^>]+>/g, " ")
+  return stripTags(
+    stripRawBlocks(html)
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<\/(p|div|li|tr|h[1-6]|blockquote|table)\s*>/gi, "\n"),
+  )
     .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (all, entity: string) => {
       if (entity[0] === "#") {
         const code = entity[1]?.toLowerCase() === "x" ? Number.parseInt(entity.slice(2), 16) : Number(entity.slice(1));
