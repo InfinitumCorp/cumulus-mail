@@ -42,3 +42,14 @@ test("rateCheck: expired per-token windows are dropped once many tokens have bee
   assert.equal(rateCheck("fresh", { limits, now: 61_002 }).allowed, false);
   resetRateLimits();
 });
+
+test("rateCheck: more than 10,000 live tokens do not cost a full scan per new window", async () => {
+  const { rateCheck, resetRateLimits } = await import("./sync.ts");
+  const limits: BridgeLimits = { tokens: 5, pageSize: 100, perMinute: 2 };
+  resetRateLimits();
+  for (let i = 0; i < 12_000; i += 1) rateCheck(`live-${i}`, { limits, now: 0 });
+  const started = performance.now();
+  for (let i = 0; i < 5_000; i += 1) rateCheck(`new-${i}`, { limits, now: 1_000 });
+  assert.ok(performance.now() - started < 1_000);
+  resetRateLimits();
+});
