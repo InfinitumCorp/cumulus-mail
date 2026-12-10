@@ -216,3 +216,16 @@ test("queue depth leaves paused mailboxes out, so a pause does not page Outbound
   assert.ok(after.oldestQueuedSeconds >= 7_000, "resumed: its 2-hour-old row counts again");
   await harness.db.query(`delete from cumulus_mail.outbound_queue where tenant_id = $1`, ["depth-a"]);
 });
+
+test("queue depth reads only queued and sending rows (sent ones are kept for the limits, and are not counted)", async () => {
+  const { queueDepth } = await import("./queue.ts");
+  await mailbox("depth-s", { verified: true, ageDays: 30 });
+  const before = await queueDepth(harness.db);
+  await enqueueOutbound(harness.db, "depth-s", { messageId: "d-s", from: "depth-s@cumuluscloud.app", recipient: "d-s@example.org", raw: "x" }, new Date());
+  const queued = await queueDepth(harness.db);
+  assert.equal(queued.queued, before.queued + 1);
+  await harness.db.query(`update cumulus_mail.outbound_queue set status = 'sent', created_at = now() - interval '3 hours' where tenant_id = $1`, ["depth-s"]);
+  const sent = await queueDepth(harness.db);
+  assert.deepEqual({ queued: sent.queued, sending: sent.sending, paused: sent.paused }, { queued: before.queued, sending: before.sending, paused: before.paused });
+  await harness.db.query(`delete from cumulus_mail.outbound_queue where tenant_id = $1`, ["depth-s"]);
+});
