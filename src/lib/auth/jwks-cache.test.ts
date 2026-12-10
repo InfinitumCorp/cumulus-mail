@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { JWKS_CACHE_MS, cachedCumulusJwks, clearJwksCache } from "./cumulus-issuer.ts";
+import { JWKS_CACHE_MS, JWKS_MIN_REFRESH_MS, cachedCumulusJwks, clearJwksCache } from "./cumulus-issuer.ts";
 
 const ISSUER = "https://id.example/realms/cache-test";
 const ENV = { CUMULUS_OIDC_JWKS_URL: "https://id.example/certs" };
@@ -37,6 +37,8 @@ test("fresh skips the cache, concurrent misses share one fetch, and a failure is
   await Promise.all([1, 2, 3].map(() => cachedCumulusJwks(ISSUER, { fetch, env: ENV, now: 5 })));
   assert.equal(calls.length, 1);
   await cachedCumulusJwks(ISSUER, { fetch, env: ENV, now: 6, fresh: true });
+  assert.equal(calls.length, 1, "a forced refresh right after a fetch is served from the cache");
+  await cachedCumulusJwks(ISSUER, { fetch, env: ENV, now: 5 + JWKS_MIN_REFRESH_MS, fresh: true });
   assert.equal(calls.length, 2);
 
   clearJwksCache();
@@ -47,5 +49,16 @@ test("fresh skips the cache, concurrent misses share one fetch, and a failure is
   const recovered = await cachedCumulusJwks(ISSUER, { fetch: flaky.fetch, env: ENV, now: 11 });
   assert.equal((recovered.keys[0] as { kid: string }).kid, "k3");
   assert.equal(flaky.calls.length, 2);
+  clearJwksCache();
+});
+
+test("tokens naming unknown key ids cannot force a key fetch per request", async () => {
+  clearJwksCache();
+  const { calls, fetch } = countingFetch(() => keysResponse("k1"));
+  await cachedCumulusJwks(ISSUER, { fetch, env: ENV, now: 100 });
+  for (let i = 1; i <= 100; i += 1) await cachedCumulusJwks(ISSUER, { fetch, env: ENV, now: 100 + i * 100, fresh: true });
+  assert.equal(calls.length, 1, "100 forced refreshes within 10 s: no extra fetch");
+  await cachedCumulusJwks(ISSUER, { fetch, env: ENV, now: 100 + JWKS_MIN_REFRESH_MS, fresh: true });
+  assert.equal(calls.length, 2, "a rotation is still picked up once the cooldown has passed");
   clearJwksCache();
 });
