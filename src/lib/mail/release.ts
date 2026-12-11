@@ -5,6 +5,7 @@ import type { MailQuery } from "./query.ts";
 import { withTransaction } from "./query.ts";
 import { dueHour, readMessages, readProfile } from "./records.ts";
 import { releaseDue, sanitizeExtra } from "./schedule.ts";
+import { indexMessageWords } from "./search.ts";
 
 export type ReleaseReport = {
   /** Tenants that had a candidate draft or undelivered sent message. */
@@ -72,7 +73,7 @@ async function releaseTenant(db: MailQuery, tenantId: string, now: number): Prom
   );
   if (sealed.length === 0) return 0;
   const before = new Map(sealed.map((row) => [row.id, row.extras_enc]));
-  const drafts = (await readMessages(db, tenantId)).filter((message) => before.has(message.id));
+  const drafts = (await readMessages(db, tenantId, [...before.keys()])).filter((message) => before.has(message.id));
   // One-time backfill for drafts saved before the due column existed (same row-unchanged guard).
   for (const draft of drafts) {
     if (sealed.find((row) => row.id === draft.id)?.due_at !== null) continue;
@@ -93,7 +94,8 @@ async function releaseTenant(db: MailQuery, tenantId: string, now: number): Prom
     const moved = await withTransaction(db, async () => {
       const updated = await db.query<{ id: string }>(
         `update cumulus_mail.messages
-         set folder = 'sent', from_name = $3, from_email = $4, extras_enc = $5, due_at = null
+         set folder = 'sent', from_name = $3, from_email = $4, extras_enc = $5, due_at = null,
+             server_rev = server_rev + 1
          where tenant_id = $1 and id = $2 and folder = 'drafts' and extras_enc = $6
          returning id`,
         [
@@ -115,6 +117,14 @@ async function releaseTenant(db: MailQuery, tenantId: string, now: number): Prom
          values ($1, $2, 'from', $3) on conflict do nothing`,
         [tenantId, message.id, blindIndex(tenantId, "from", me.email.slice(0, 320))],
       );
+      // The sender's search words follow the new sender too. A save keeps a row it writes back unchanged
+      // (records.ts replaceMailboxContents), so it no longer re-indexes a released message by accident.
+      await indexMessageWords(db, tenantId, {
+        ...message,
+        folder: "sent",
+        from: { name: me.name.slice(0, 200), email: me.email.slice(0, 320) },
+        extra: clean,
+      });
       return true;
     });
     if (moved) released += 1;

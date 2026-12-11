@@ -48,7 +48,7 @@ test("every mailbox starts on Plus, and the server enforces the mailbox's own pl
   const base = await readSnapshot(db, "plan-a");
   await writeSnapshot(db, storageFor, "plan-a", {
     ...base,
-    aliases: ["pat.one@cumuluscloud.app", "pat.two@cumuluscloud.app"],
+    aliases: ["plan.a+one@cumuluscloud.app", "plan.a+two@cumuluscloud.app"],
     settings: { ...defaultSettings(), domains: [domain("pat.example")] },
   });
   // Verify the domain the way the DNS check does (only the server can set verified), then save again.
@@ -68,7 +68,7 @@ test("every mailbox starts on Plus, and the server enforces the mailbox's own pl
   const kept = await writeSnapshot(db, storageFor, "plan-a", { ...free, settings: { ...free.settings!, domains: [] } });
   assert.equal(kept.aliases.length, 2);
   await assert.rejects(
-    () => writeSnapshot(db, storageFor, "plan-a", { ...kept, aliases: [...kept.aliases, "pat.three@cumuluscloud.app"] }),
+    () => writeSnapshot(db, storageFor, "plan-a", { ...kept, aliases: [...kept.aliases, "plan.a+three@cumuluscloud.app"] }),
     /up to 1 addresses/,
   );
   assert.equal((await routedDomains("plan-a")).includes("pat.example"), false);
@@ -113,18 +113,18 @@ test("planUsage lists what a mailbox uses against its plan and marks reached lim
   assert.deepEqual(
     rows.map((row) => [row.key, row.text, row.full]),
     [
-      ["storage", "1.00 of 1 GB", true],
-      ["aliases", "1 of 1", true],
-      ["domains", "0 of 0", true],
-      ["folders", "3 of 10", false],
-      ["messages", "4,999 of 5,000", false],
+      ["storage", "1.00 / 1 GB", true],
+      ["aliases", "1 / 1", true],
+      ["domains", "0 / 0", true],
+      ["folders", "3 / 10", false],
+      ["messages", "4,999 / 5,000", false],
     ],
   );
   // No measured storage: the storage row is left out rather than guessed.
   const plus = planUsage(plans.plus, { aliases: 2, domains: 1, folders: 0, messages: 10 });
   assert.equal(plus.some((row) => row.key === "storage"), false);
   assert.equal(plus.every((row) => !row.full), true);
-  assert.equal(planUsage(plans.plus, { aliases: 0, domains: 0, folders: 0, messages: 0, usedBytes: 5_000_000 })[0]!.text, "<0.01 of 15 GB");
+  assert.equal(planUsage(plans.plus, { aliases: 0, domains: 0, folders: 0, messages: 0, usedBytes: 5_000_000 })[0]!.text, "<0.01 / 15 GB");
 });
 
 test("the plan name always matches the limits in force", async () => {

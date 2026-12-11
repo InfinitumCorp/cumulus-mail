@@ -42,10 +42,19 @@ async function command(socket: SmtpSocket, line: string): Promise<Reply> {
   return readReply(socket);
 }
 
+/**
+ * Steps that are about our session with the relay (its greeting, EHLO, STARTTLS, our credentials), not
+ * about this message or its recipients. A 5xx there (a 535 for a rotated relay password, a 554 greeting
+ * from a relay that is down for maintenance) must not bounce every queued message as undeliverable:
+ * the recipients are retried, and bounce only if the queue's retries run out.
+ */
+const SESSION_STEPS = new Set(["greeting", "EHLO", "STARTTLS", "EHLO after STARTTLS", "AUTH"]);
+
 function expect(reply: Reply, ok: (code: number) => boolean, step: string): void {
   if (!ok(reply.code)) {
-    const error = new Error(`SMTP ${step} failed: ${reply.code} ${reply.lines.join(" ")}`.slice(0, 500)) as Error & { code?: number };
+    const error = new Error(`SMTP ${step} failed: ${reply.code} ${reply.lines.join(" ")}`.slice(0, 500)) as Error & { code?: number; session?: boolean };
     error.code = reply.code;
+    error.session = SESSION_STEPS.has(step);
     throw error;
   }
 }
@@ -106,11 +115,16 @@ export function createSmtpTransport(options: SmtpOptions): OutboundTransport {
         const code = (error as { code?: number }).code ?? 451;
         const text = error instanceof Error ? error.message : "SMTP failed";
         const answered = new Set(results.map((result) => result.recipient));
+        const retry = (error as { session?: boolean }).session === true;
         return [
           ...results,
           ...envelope.to
             .filter((recipient) => !answered.has(recipient))
-            .map((recipient) => resultFromReply(recipient, code >= 500 ? code : 451, text)),
+            .map((recipient): RecipientResult =>
+              retry
+                ? { recipient, ok: false, permanent: false, status: "4.0.0", detail: text.slice(0, 500) }
+                : resultFromReply(recipient, code >= 500 ? code : 451, text),
+            ),
         ];
       } finally {
         await socket?.close().catch(() => undefined);

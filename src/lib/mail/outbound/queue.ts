@@ -1,5 +1,6 @@
 import { assertTenantId } from "../../storage/adapter.ts";
 import { newId } from "../bytes.ts";
+import { metric } from "../../observability/metrics.ts";
 import { recordBounce } from "../dsn.ts";
 import { blindIndex, openText, sealText } from "../field-crypto.ts";
 import type { DeliveryHop } from "../model.ts";
@@ -89,6 +90,35 @@ type Row = {
 export type QueueReport = { sent: number; retried: number; bounced: number };
 
 /**
+ * Rows waiting to send, and how long the oldest has waited: the queue-depth metric. Mail of a paused
+ * mailbox is counted apart (`paused`): it waits on purpose, and must not page "Outbound stuck".
+ */
+export async function queueDepth(
+  db: MailQuery,
+  now = new Date(),
+): Promise<{ queued: number; sending: number; oldestQueuedSeconds: number; paused: number }> {
+  const rows = await db.query<{ queued: number | string; sending: number | string; paused: number | string; oldest: string | Date | null }>(
+    `select count(*) filter (where q.status = 'queued' and p.tenant_id is null) as queued,
+            count(*) filter (where q.status = 'sending') as sending,
+            count(*) filter (where q.status = 'queued' and p.tenant_id is not null) as paused,
+            min(q.created_at) filter (where q.status in ('queued', 'sending') and p.tenant_id is null) as oldest
+       from cumulus_mail.outbound_queue q
+       left join cumulus_mail.outbound_pauses p on p.tenant_id = q.tenant_id and p.paused_until > $1::timestamptz
+      -- Sent and failed rows stay (the send limits count them), so without this every tick read them all.
+      where q.status in ('queued', 'sending')`,
+    [now.toISOString()],
+  );
+  const row = rows[0];
+  const oldest = row?.oldest ? new Date(row.oldest).getTime() : now.getTime();
+  return {
+    queued: Number(row?.queued ?? 0),
+    sending: Number(row?.sending ?? 0),
+    oldestQueuedSeconds: Math.max(0, Math.round((now.getTime() - oldest) / 1000)),
+    paused: Number(row?.paused ?? 0),
+  };
+}
+
+/**
  * Send due rows. 2xx marks a row sent. 5xx (or running out of attempts)
  * bounces it through `recordBounce`, which suppresses the address on a
  * permanent (5xx) failure only. 4xx and connection errors retry with exponential backoff.
@@ -113,6 +143,11 @@ export async function processOutboundQueue(
        select tenant_id, id from cumulus_mail.outbound_queue
        where ((status = 'queued' and next_attempt_at <= $1)
               or (status = 'sending' and updated_at <= $1::timestamptz - interval '${STALE_SENDING_MS / 1000} seconds'))
+         -- A paused mailbox (spam burst, or the admin kill switch) sends nothing, queued mail included.
+         and not exists (
+           select 1 from cumulus_mail.outbound_pauses p
+            where p.tenant_id = outbound_queue.tenant_id and p.paused_until > $1::timestamptz
+         )
          ${options.tenantId ? "and tenant_id = $3" : ""}
        order by next_attempt_at
        limit $2
@@ -145,6 +180,7 @@ export async function processOutboundQueue(
     const attempts = row.attempts + 1;
     if (result?.ok) {
       report.sent += 1;
+      metric("mail.outbound.result", { outcome: "sent", attempts });
       await finish(db, row, "sent", attempts, null);
       await updateHop(db, tenantId, row.message_id, recipient, `Sent by SMTP. ${result.detail}`.slice(0, 300));
       continue;
@@ -152,6 +188,7 @@ export async function processOutboundQueue(
     const failure = result && !result.ok ? result : { permanent: false, status: "4.0.0", detail: "No reply for this recipient" };
     if (failure.permanent || attempts >= policy.maxAttempts) {
       report.bounced += 1;
+      metric("mail.outbound.result", { outcome: "bounced", status: failure.status, permanent: failure.permanent, attempts });
       // Out of retries on a 4xx keeps its 4.x.x status: the message bounces, but a
       // server that was down for a while does not get the address suppressed.
       const status = failure.status;
@@ -162,10 +199,12 @@ export async function processOutboundQueue(
     }
     report.retried += 1;
     const next = new Date(now.getTime() + backoffMs(attempts, policy));
+    metric("mail.outbound.result", { outcome: "retry", status: failure.status, attempts });
+    // Only a row still claimed goes back in the queue: one dropped meanwhile (its mailbox closed) stays dropped.
     await db.query(
       `update cumulus_mail.outbound_queue
        set status = 'queued', attempts = $3, next_attempt_at = $4, last_error = $5, updated_at = now()
-       where tenant_id = $1 and id = $2`,
+       where tenant_id = $1 and id = $2 and status = 'sending'`,
       [tenantId, row.id, attempts, next.toISOString(), failure.detail.slice(0, 500)],
     );
     await updateHop(db, tenantId, row.message_id, recipient, `Retrying after ${failure.status}. Next try ${next.toISOString()}.`);
@@ -184,7 +223,7 @@ async function finish(db: MailQuery, row: Row, status: "sent" | "failed", attemp
 }
 
 async function updateHop(db: MailQuery, tenantId: string, messageId: string, email: string, detail: string): Promise<void> {
-  const message = (await readMessages(db, tenantId)).find((item) => item.id === messageId);
+  const message = (await readMessages(db, tenantId, [messageId])).find((item) => item.id === messageId);
   if (!message) return;
   const hops: DeliveryHop[] = (message.delivery ?? []).map((hop) =>
     hop.email.toLowerCase() === email ? { ...hop, detail } : hop,

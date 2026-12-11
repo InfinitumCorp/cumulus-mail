@@ -14,11 +14,21 @@ this repository.
 ## 0. Already done
 
 - [x] Sign-in decision: **keep Cumulus ID** (#70 merged). Google-only sign-in (#63, #67) is not shipped.
-- [x] Production database (Supabase `ivqiskeziohbbtkcvlun`): migrations `0006`–`0010` applied and recorded in
-      `public._migrations` (2026-11-12). The mail tables were empty.
+- [x] US Mail database is the dedicated Supabase project `percackrrhhreusasspr` (us-east-1). The shared
+      project `ivqiskeziohbbtkcvlun` (eu-west-1) stays the backend for Cloud, Fabric, Nexus, and Cumulus://ID.
+      Do not apply Mail migrations there, and do not point Mail workers at it.
+- [x] Dedicated Mail database, checked 2026-11-26: migrations `0001`–`0021` are recorded in `public._migrations`
+      (`0001`–`0011` and `0016` on 2026-11-14; `0012`–`0015` and `0017`–`0021` on 2026-11-19). Mail tables were
+      empty. Storage bucket `cumulus-mail` is private and empty. S3 endpoint
+      `https://percackrrhhreusasspr.storage.supabase.co/storage/v1/s3`. `0001_auth.sql` and
+      `0020_auth_lockdown.sql` are both applied. On Supabase, `0001` alone leaves the sign-in tables readable
+      with the public anon key (session tokens); `0020` closes that.
 - [ ] Vercel auto-deploy off: merge #75 (`git.deploymentEnabled: false`).
-- [ ] Production database: apply migration **`0011_message_words.sql`** (server-side search, #84) before deploying
-      code that includes it, recorded in `public._migrations` like the others.
+- [ ] Dedicated Mail database: apply the migrations on `main` that it does not have yet, **before** deploying
+      code that uses them: `0022_factor_sessions.sql`, `0023_outbound_queue_created.sql`, `0024_save_sequences.sql`, `0025_geo_routing.sql`, `0026_suite.sql` and `0027_outbound_queue_tenant_created.sql`. `npm run db:status`
+      lists what is pending and exits 3 if anything is. Point `DATABASE_URL` at `percackrrhhreusasspr` only
+      (session pooler `aws-1-us-east-1.pooler.supabase.com`, port 5432, `sslmode=require`). Files apply by name,
+      so applying them out of number order is fine; each is recorded in `public._migrations`.
 
 ## 1. Both regions
 
@@ -28,6 +38,18 @@ this repository.
       and `https://ru.mail.cumuluscloud.app`. `CID_ISSUER` / `CID_CLIENT_ID` only to override (RU uses the mirror).
 - [ ] `MAIL_BLOB_KEY` (32 random bytes) per region; never reuse a local key. A region that shares a bucket with
       another must share its key.
+- [ ] `MAIL_BLIND_KEY`: set it to the **same value** as `MAIL_BLOB_KEY` at launch. Search and lookup indexes are
+      keyed by it, so `MAIL_BLOB_KEY` can later be rotated with `MAIL_BLOB_KEYS` (`docs/ops/key-rotation.md`, #114)
+      without rebuilding them.
+- [ ] **Back up every key** (`MAIL_BLOB_KEY`, `MAIL_BLIND_KEY`, every key ever listed in `MAIL_BLOB_KEYS`) outside
+      the platform's secret store. A database dump and a blob copy are useless without them: `npm run
+      drill:restore` (#123, runbook §9) proves that mail sealed under a key does not open without it.
+- [ ] Content-Security-Policy: on by default in production builds (`MAIL_CSP` unset = `enforce`, #118). If a page
+      breaks after a deploy, `MAIL_CSP=report-only` is the switch; `docs/deploy/csp.md`.
+- [ ] Rate limits at the edge (US): add the Cloudflare rate-limiting rules in `docs/deploy/edge-rate-limits.md`.
+      The app's own limits are per Worker instance, so they stop loops and scripts but not a distributed flood.
+- [ ] Monitoring: wire the alerts in `docs/ops/alerts.md` (#125) to Logpush (US) and Cloud Logging / Monitoring
+      (RU, logs kept in `ru-central1`). Optional `MAIL_REQUEST_LOG=on` adds a scrubbed line per request.
 
 ## 2. US: Cloudflare Workers (`docs/deploy/cloudflare-handoff.md`)
 
@@ -37,27 +59,42 @@ Routing catch-all** from `cumulus-mail` until the handoff's section 6 test has p
 `send_email` binding; no MX or DNS change as part of the deploy.
 
 - [ ] Cloudflare API token (Workers Scripts edit, Hyperdrive read) and account id - for whoever runs the deploy.
-- [ ] Hyperdrive config for the production database; paste its id over `REPLACE_WITH_HYPERDRIVE_ID` in
-      `workers/email/wrangler.jsonc` (and `workers/api/wrangler.jsonc` if the API worker is deployed).
+- [x] Hyperdrive `cumulus-mail` (`d07a82ac7fcc42ac84dc6469140ef551`) is the id in
+      `workers/email/wrangler.jsonc` and `workers/api/wrangler.jsonc`. It already targets the dedicated Mail
+      session pooler. Do not create a second config for `ivqiskeziohbbtkcvlun`.
 - [ ] Inbound worker secrets: `MAIL_BLOB_KEY`, `SUPABASE_S3_ACCESS_KEY_ID`, `SUPABASE_S3_SECRET_ACCESS_KEY`;
       API worker also `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL` (its workers.dev origin).
 - [ ] Deploy with **Actions → Deploy US (Cloudflare)** (#80): manual only, `production-us` environment (add
       required reviewers and the secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `HYPERDRIVE_ID`, plus
       `BETTER_AUTH_SECRET` for the API worker). `scripts/deploy-guard.mjs` refuses `cumulus-mail`, routes,
       Email Routing, send_email and R2 before anything is uploaded.
+- [ ] Before the first real deploy: `npm run deploy:dry-run` (#117, `docs/deploy/dry-run.md`) builds both workers
+      with the production config, runs them locally against a throwaway database and checks every module made it
+      in. (#124 fixed the database guard for Hyperdrive's own connection string; it is on `main`.)
 - [ ] Check: `node scripts/smoke.mjs --host https://cumulus-mail-api.<account>.workers.dev` (#82, `/api/health` from #78).
 - [ ] Then follow `docs/deploy/cutover.md` (#83): real-database probe, catch-all, custom domain, each with rollback.
 - [ ] Settings reach the API worker by prefix (`MAIL_`, `STRIPE_`, `BILLING_`, `CID_`, `CUMULUS_`, ...; #72).
+- [ ] After the catch-all cutover and once SPF/DKIM/DMARC are published (§6): set `MAIL_AUTH_DNS=live` on the
+      inbound worker. Until then every sender's SPF/DKIM/DMARC result is `none`, so spoofed mail is not quarantined.
 
 ## 3. RU: Yandex Cloud (`docs/deploy/yandex-ru.md`, PR #76)
 
 - [ ] **Decisions first** (in the runbook): where Russian users' data and blobs live (152-FZ: Managed
-      PostgreSQL + Object Storage in `ru-central1`, or the shared Supabase project in `eu-west-1`); how inbound
+      PostgreSQL + Object Storage in `ru-central1`, or the shared Supabase project `ivqiskeziohbbtkcvlun` in
+      `eu-west-1`, which stays Cloud, Fabric, Nexus, and Cumulus://ID and is not the US Mail database); how inbound
       mail reaches Russian mailboxes; a scheduler for scheduled send / outbound queue; Serverless Container or VM.
 - [ ] Yandex Cloud folder, Container Registry, a service account (image pull, Lockbox read, bucket access).
-- [ ] Lockbox secret with `BETTER_AUTH_SECRET`, `DATABASE_URL`, `MAIL_BLOB_KEY`, `MAIL_S3_ACCESS_KEY_ID`,
-      `MAIL_S3_SECRET_ACCESS_KEY`.
-- [ ] If RU gets its own database: apply `migrations/0001`–`0010` there, recorded in `public._migrations`.
+- [ ] Lockbox secret with `BETTER_AUTH_SECRET`, `DATABASE_URL`, `MAIL_BLOB_KEY`, `MAIL_BLIND_KEY`,
+      `MAIL_S3_ACCESS_KEY_ID`, `MAIL_S3_SECRET_ACCESS_KEY`, `CRON_SECRET`.
+- [ ] If RU gets its own database: apply every file in `migrations/` there (`DATABASE_URL=… node
+      scripts/migrate.mjs`; `npm run db:status` to check), recorded in `public._migrations`.
+- [ ] Scheduler (#88): `CRON_SECRET` (32+ random characters), and a Yandex Cloud trigger (timer, every minute) that
+      calls `POST https://ru.mail.cumuluscloud.app/api/cron/tick` with `Authorization: Bearer <CRON_SECRET>`.
+      Without it, scheduled send, snoozes and the outbound retry queue do not run on the Russia copy
+      (runbook, "`CRON_SECRET` — RU scheduler").
+- [ ] Legal pages (#97): `/legal/privacy` and `/legal/terms` on the Russia copy are shown as drafts until every operator field is
+      filled **and** `MAIL_LEGAL_RU_REVIEWED=yes`. Set that only after a lawyer has checked the wording
+      (`docs/legal-ru.md`).
 - [ ] Deploy with **Actions → Deploy RU (Yandex Cloud)** (#81; `production-ru` environment with the secret
       `YC_SA_KEY_JSON` and vars `YC_CLOUD_ID`, `YC_FOLDER_ID`, `YC_REGISTRY_ID`, `YC_SA_ID`, `YC_LOCKBOX_ID`), or
       by hand: `REGISTRY_ID=… SA_ID=… LOCKBOX_ID=… ./deploy/yandex/deploy.sh` (asks before acting).
@@ -86,7 +123,7 @@ Routing catch-all** from `cumulus-mail` until the handoff's section 6 test has p
 - [ ] **Grandfathering decision** (docs/plans.md §6): keep existing mailboxes on Plus for free, or tell them
       ahead and move them to Free. Existing mailboxes are on Plus today and nothing moves them.
 - [ ] `MAIL_DEFAULT_PLAN=free` when new sign-ups should start on Free. Unset keeps Plus.
-- [ ] `MAIL_ENFORCE_STORAGE=1` on the inbound worker (US) / the RU container when full mailboxes should bounce new mail
+- [ ] `MAIL_ENFORCE_STORAGE=1` on the inbound worker (US) / the RU container when full mailboxes should bounce new mail (and on the app server, so Drive uploads and bridge APPENDs stop at the quota too)
       (`552 5.2.2 Mailbox full`). Unset accepts mail as before. The sidebar already warns at 90% and 100%.
 
 ## 6. Outbound mail to the internet (PR #40, #47, #56, #57, #61, #45, #49)
@@ -97,12 +134,27 @@ Setup details: `docs/deploy/outbound-smtp.md`.
       `MAIL_SMTP_USER`, `MAIL_SMTP_PASSWORD` (secret).
 - [ ] DKIM key pair; publish the public key as `<selector>._domainkey.<MAIL_DOMAIN>` (DNS change, owner only);
       set `MAIL_DKIM_SELECTOR` and `MAIL_DKIM_PRIVATE_KEY` (secret) or `MAIL_DKIM_KEY_PATH`.
-- [ ] SPF and DMARC records that include the relay (templates in `docs/dns/`).
-- [ ] Optional rate limits: `MAIL_OUTBOUND_HOURLY_LIMIT` (default 100), `MAIL_OUTBOUND_DAILY_LIMIT` (default 500).
+- [ ] SPF and DMARC records that include the relay. The exact records, and how to check them once published, are in
+      `docs/deploy/dns-records.md` (#122); `npm run dkim:record` prints the DKIM TXT record from the key.
+- [ ] Optional rate limits: `MAIL_OUTBOUND_HOURLY_LIMIT` (default 100), `MAIL_OUTBOUND_DAILY_LIMIT` (default 500), `MAIL_OUTBOUND_MAX_RECIPIENTS` (default 50 per message). The kill switch for one mailbox: `npm run outbound:pause` (`docs/ops/incident.md`).
+- [ ] Know what the abuse controls do (#126), so support can answer: only mailboxes whose Cumulus ID email is
+      verified send outside Cumulus; a new mailbox starts at 10/hour and 20/day and reaches the limits above after
+      7 days; a burst of spam-shaped mail pauses outside sending for 24 hours, with the reason shown in the
+      Outbox. A pause is a row in `cumulus_mail.outbound_pauses`; deleting it lifts it early.
 
 Without `MAIL_SMTP_HOST`, outside mail stays held in the Outbox as it does today.
 
 ## 7. Before turning things on
 
+- [ ] `npm run preflight -- --region us` (and `--region ru`) with the deploy's environment exported: checks every
+      setting above that has no default, the Hyperdrive id, and the DNS records in `docs/deploy/dns-records.md`
+      (with `--selector <dkim selector>`; it compares the published DKIM key with `MAIL_DKIM_PRIVATE_KEY` when that
+      is set), and prints a numbered list of exactly what is still missing. It never prints a value. Exit 1 means
+      something required is missing; warnings (for example `MAIL_AUTH_DNS` not yet `live`) do not fail it.
+      `--no-dns` skips the DNS part.
+
 - [ ] `npm run test:e2e` on `main` (browser smoke tests, local mode); CI runs it and the Docker image check.
+- [ ] `npm run drill:restore` once against a staging copy (runbook §9), and keep the timings as the measured RTO.
+- [ ] Send one message to an outside address after the first deploy and check it arrives with SPF, DKIM and DMARC
+      passing (look at the received headers, or use a mail-tester service). This was never run against a real relay.
 - [ ] `node scripts/smoke.mjs` against each region's real database and storage.

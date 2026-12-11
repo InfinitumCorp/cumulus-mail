@@ -32,8 +32,30 @@ export type MailboxSnapshot = {
   contacts: Contact[];
   signature: string;
   rules: MailRule[];
+  /** Mailbox preference. Missing means off, which is the default. */
+  geoRouting?: boolean;
   /** Omitted by older clients. The server fills the default. */
   settings?: MailSettings;
+  /**
+   * Save only (client -> server): the ids of the messages the client last received from the server. A
+   * message missing from `messages` is deleted only if its id is here; one the client never saw (mail that
+   * arrived after it loaded) is kept. Omitted by older clients, which then replace the mailbox as before.
+   */
+  knownIds?: string[];
+  /**
+   * Load (server -> client): each message's count of server-side changes, for the messages with any
+   * (migrations/0019_message_rev.sql). The client keeps it and sends it back as `knownRevs`.
+   */
+  revs?: Record<string, number>;
+  /**
+   * Save only (client -> server): the `revs` the client last received. A message the server changed since
+   * (a scheduled send released, a delivery report, an IMAP move) keeps the server's version: an older tab
+   * cannot undo it. Omitted by older clients, which then overwrite as before.
+   */
+  knownRevs?: Record<string, number>;
+  /** Save only: this tab's id and the save's number (save-seq.ts). An older save from the same tab is dropped. */
+  saveTab?: string;
+  saveSeq?: number;
 };
 
 const FOLDERS = new Set<FolderId>(["inbox", "sent", "drafts", "archive", "trash", "quarantine"]);

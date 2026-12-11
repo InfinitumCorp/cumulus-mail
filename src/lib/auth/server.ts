@@ -30,15 +30,25 @@ import { tanstackStartCookies } from "better-auth/tanstack-start";
 import { getCookie } from "@tanstack/react-start/server";
 import { randomBytes } from "node:crypto";
 import { Pool } from "pg";
+import { requestScopedPool, type ClosablePool } from "../sql-surface.ts";
 import { ensureDbReady, getPglite } from "../db";
-import { cidConfig, cidConfigForRegion, cidProfileFromTokens, cidUserInfo, exchangeCidCode, cidAuthorizeUrl } from "./cumulus-id.ts";
+import { cidConfig, cidConfigForRegion, cidProfileFromTokens, cidUserInfo, exchangeCidCode, cidAuthorizeUrl, cidTokenUrl } from "./cumulus-id.ts";
 import { regionFor, type Region } from "../region.ts";
 import { GATE_PROVIDER_ID, gateIdentitySessions } from "./gate-session.server";
 import { SIGN_IN_PROVIDERS } from "./providers";
 import { pgliteDialect } from "./pglite-dialect";
 import { PREVIEW_ALLOWED_HOSTS } from "./preview";
 import { applyWorkerBindings } from "../cloudflare-env.ts";
-import { authIpOptions, authSettingsKey, resolveAuthSecret } from "./auth-settings.ts";
+import {
+  AUTH_COOKIES,
+  AUTH_SESSION,
+  SESSION_TOKEN_COOKIE,
+  authIpOptions,
+  authRateLimit,
+  authSettingsKey,
+  deployedTrustedOrigins,
+  resolveAuthSecret,
+} from "./auth-settings.ts";
 
 // Kick (and share) PGLite bootstrap as soon as the auth server module loads.
 void ensureDbReady();
@@ -64,7 +74,7 @@ const env = (key: string): string | undefined => {
 };
 
 /** Session token cookie name — also read by the live-preview popup completion page. */
-export const SESSION_TOKEN_COOKIE = "__Host-grok-auth.session_token";
+export { SESSION_TOKEN_COOKIE };
 
 /**
  * Build the Better Auth instance from the current settings. Called lazily (see `getAuth`), never at
@@ -116,7 +126,7 @@ function buildAuth(region: Region) {
   // listed. They are identity, Drive, and mailbox hosts, not this app's cookie origin, and
   // a wildcard would collapse cookie separation across those hosts.
   const trustedOrigins: string[] = explicitBaseURL
-    ? [explicitBaseURL, ...LOCAL_DEV_ORIGINS]
+    ? deployedTrustedOrigins(explicitBaseURL, LOCAL_DEV_ORIGINS)
     : [
         // Host wildcards (matched against Origin's host)
         ...previewAllowedHosts,
@@ -133,7 +143,10 @@ function buildAuth(region: Region) {
   // schema from `migrations/auth/0001_auth.sql`, copied into `migrations/` when
   // the app turns sign-in on.
   const database = databaseUrl
-    ? new Pool({ connectionString: databaseUrl })
+    ? process.env.CUMULUS_RUNTIME === "cloudflare"
+      ? // Workers: per-request connections, shared with getSql() (sql-surface.ts withDbScope).
+        requestScopedPool(() => new Pool({ connectionString: databaseUrl, max: 4, connectionTimeoutMillis: 10_000 }) as unknown as ClosablePool)
+      : new Pool({ connectionString: databaseUrl })
     : { dialect: pgliteDialect(() => getPglite()), type: "postgres" as const };
 
   // Built separately so the `betterAuth({...})` call stays easy to edit.
@@ -146,7 +159,12 @@ function buildAuth(region: Region) {
           clientId: cid.clientId,
           authorizationUrl: cidAuthorizeUrl(cid.issuer),
           pkce: true,
-          scopes: ["openid", "profile", "email"],
+          // offline_access: a rotating refresh token, so the session list and key
+          // directory keep working after the one-hour access token expires.
+          scopes: ["openid", "profile", "email", "offline_access"],
+          // Used only for refresh (the code exchange is getToken below). Public
+          // client: Better Auth sends client_id and no secret.
+          tokenUrl: cidTokenUrl(cid.issuer),
           ...(create ? { authorizationUrlParams: { prompt: "create" } } : {}),
           // Cumulus ID's token endpoint takes JSON and returns the profile with
           // the token, so redeem and read the person ourselves.
@@ -172,6 +190,9 @@ function buildAuth(region: Region) {
     // local loopback variants, or clients get "Invalid origin".
     trustedOrigins,
 
+    // Explicit, because Better Auth's own default depends on NODE_ENV (auth-settings.ts).
+    rateLimit: authRateLimit(process.env),
+
     // Encrypt Cumulus ID tokens at rest, and treat Cumulus ID as the trusted
     // first-party identity: "sign in" and "create" are the same CID, so they link
     // to one user instead of failing with `account_not_linked`.
@@ -191,29 +212,16 @@ function buildAuth(region: Region) {
     // (incl. the client's `/get-session`) skip the DB — this shrinks the "loading"
     // window and reduces auth flicker. See the `auth` skill for the full
     // flicker-prevention guidance (gate on `isPending`; SSR the session).
-    session: { cookieCache: { enabled: true, maxAge: 300 } },
+    session: AUTH_SESSION,
 
     // No local email/password: Cumulus ID is the only way people sign in.
     emailAndPassword: { enabled: false },
 
-    // `__Host-` prefixed cookies: the browser REFUSES any same-named cookie that
-    // carries a `Domain` attribute, so a sibling `*.grok.me` app cannot "toss" a
-    // `Domain=.grok.me` session cookie onto this app. `__Host-` requires Secure +
-    // Path=/ + no Domain; Better Auth otherwise uses `__Secure-` (which permits
-    // Domain), so we drop its auto prefix (`useSecureCookies: false`) and set
-    // Secure + the names ourselves. (Browsers allow Secure cookies on
-    // `http://localhost`, so local dev still works.)
+    // Cookie names and attributes: AUTH_COOKIES in auth-settings.ts (`__Host-`, so never a Domain).
     advanced: {
       // Per-client rate limiting: see authIpOptions (cf-connecting-ip on Workers).
       ipAddress: authIpOptions(process.env),
-      useSecureCookies: false,
-      defaultCookieAttributes: { secure: true, sameSite: "lax", path: "/" },
-      cookies: {
-        session_token: { name: SESSION_TOKEN_COOKIE },
-        session_data: { name: "__Host-grok-auth.session_data" },
-        account_data: { name: "__Host-grok-auth.account_data" },
-        dont_remember: { name: "__Host-grok-auth.dont_remember" },
-      },
+      ...AUTH_COOKIES,
     },
 
     plugins: [

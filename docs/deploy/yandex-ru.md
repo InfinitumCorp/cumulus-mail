@@ -12,12 +12,12 @@ The copy is the same code as `main`, built as a plain Node server (`npm run buil
 
 | # | Decision | Options | Notes |
 |---|---|---|---|
-| D1 | **Where Russian users' mail and account data live** | (a) Yandex Managed PostgreSQL in `ru-central1`, separate from the US database; (b) the shared Supabase database (`eu-west-1`) | Russian law (152-FZ) requires personal data of Russian citizens to be first recorded and stored in databases located in Russia. (a) keeps it in Russia; (b) does not. Get legal sign-off. |
-| D2 | **Where blobs (message bodies, attachments) live** | (a) Yandex Object Storage bucket in `ru-central1`; (b) the shared Supabase Storage bucket | Same consideration as D1. Blobs are sealed with `MAIL_BLOB_KEY` before upload either way. |
-| D3 | **Inbound mail for Russian mailboxes** | Inbound for `@cumuluscloud.app` arrives through Cloudflare Email Routing (US worker `cumulus-mail-inbound`), which writes to the database it is bound to | With D1 (a), the US worker cannot deliver into the Russian database. Options: a separate mail domain or subdomain for Russian mailboxes with its own MX in Russia; or have the US worker hand Russian recipients to the RU copy. Needs a design decision before Russian mailboxes receive mail. |
-| D4 | **Scheduled jobs** (scheduled send, outbound queue) | A Yandex Cloud timer trigger, or a cron on a VM, calling `POST /api/cron/tick` every minute with `Authorization: Bearer <CRON_SECRET>` (#88) | In the US these run from the inbound worker's cron. The endpoint is off (404) until `CRON_SECRET` is set; put it in Lockbox. |
+| D1 | **Where Russian users' mail and account data live** | (a) Yandex Managed PostgreSQL in `ru-central1`, separate from the US Mail database; (b) the shared Supabase project `ivqiskeziohbbtkcvlun` (`eu-west-1`) | Russian law (152-FZ) requires personal data of Russian citizens to be first recorded and stored in databases located in Russia. (a) keeps it in Russia; (b) does not. Get legal sign-off. The US Mail database is the dedicated project `percackrrhhreusasspr` (us-east-1). `ivqiskeziohbbtkcvlun` stays the backend for Cloud, Fabric, Nexus, and Cumulus://ID. |
+| D2 | **Where blobs (message bodies, attachments) live** | (a) Yandex Object Storage bucket in `ru-central1`; (b) Storage on the shared project `ivqiskeziohbbtkcvlun` | Same consideration as D1. Blobs are sealed with `MAIL_BLOB_KEY` before upload either way. US Mail blobs use the dedicated bucket at `https://percackrrhhreusasspr.storage.supabase.co/storage/v1/s3`, not the shared project. |
+| D3 | **Inbound mail for Russian mailboxes** | Inbound for `@cumuluscloud.app` arrives through Cloudflare Email Routing (US worker `cumulus-mail-inbound`), which writes to the database it is bound to | With D1 (a), the US worker cannot deliver into the Russian database. Options: a separate mail domain or subdomain for Russian mailboxes with its own MX in Russia; or have the US worker hand Russian recipients to the RU copy. Needs a design decision before Russian mailboxes receive mail. Until then, the US worker refuses mail for an `@cumuluscloud.app` address its database has no mailbox for with `550 5.1.1` (the sender gets a bounce), so mail for a Russian-only mailbox bounces rather than being lost silently. |
+| D4 | **Scheduled jobs** (scheduled send, outbound queue, purging deleted mailboxes after their 7-day grace period, sweeping expired Meet rows, share grants and protected messages) | A Yandex Cloud timer trigger, or a cron on a VM, calling `POST /api/cron/tick` every minute with `Authorization: Bearer <CRON_SECRET>` (#88) | In the US these run from the inbound worker's cron. The endpoint is off (404) until `CRON_SECRET` is set; put it in Lockbox. |
 | D5 | **Serverless Container vs VM** | Serverless Container + API Gateway (default here); or one Compute VM with `deploy/yandex/docker-compose.yml` behind an ALB | Serverless scales to zero; a VM keeps PGLite-free warm state and simpler networking. |
-| D6 | **Cumulus ID mirror** | `CID_ISSUER=https://ru.id.cumuluscloud.app` (assumed) | Confirm the mirror host and that nexus lists `https://ru.mail.cumuluscloud.app` for the `cumulus-mail` client. |
+| D6 | **Cumulus ID mirror** | `CID_ISSUER_RU=https://ru.id.cumuluscloud.app` for sign-in, and `CUMULUS_OIDC_JWKS_URL=https://ru.id.cumuluscloud.app/realms/cumulus/protocol/openid-connect/certs` so token checks fetch the signing keys from the mirror too (the issuer string stays `https://id.cumuluscloud.app/realms/cumulus`) | `https://ru.mail.cumuluscloud.app` is registered for `cumulus-mail` in InfinitumCorp/cumulus-id `src/clients.ts`. The mirror itself: InfinitumCorp/cumulus-id `docs/russia-node.md` (the same issuer as a Node server on Yandex, one set of accounts). |
 
 ## What the owner must supply
 
@@ -35,7 +35,7 @@ The copy is the same code as `main`, built as a plain Node server (`npm run buil
 
 ## Steps
 
-1. **Database (D1).** Create the database (Managed PostgreSQL 16+ in `ru-central1`, or use the shared one).
+1. **Database (D1).** Create the database (Managed PostgreSQL 16+ in `ru-central1`, or use the shared project `ivqiskeziohbbtkcvlun`). Do not use the US Mail database `percackrrhhreusasspr` for the Russia copy.
    Apply the migrations in `migrations/` in file-name order, recording each file name in
    `public._migrations (name text primary key, applied_at timestamptz default now())`, the same table the app
    and the US database use. From a checkout of the commit being deployed:
@@ -51,6 +51,15 @@ The copy is the same code as `main`, built as a plain Node server (`npm run buil
 4. **Settings.** Review `deploy/yandex/ru.env.example`. Its plain `KEY=VALUE` lines are passed to the
    container as environment variables by the deploy script. Optional features (Stripe, outbound SMTP,
    `MAIL_DEFAULT_PLAN`) stay off unless their settings are added.
+   Their secrets go in the same Lockbox secret, and are mounted only when the `production-ru` variable
+   `YC_LOCKBOX_OPTIONAL_KEYS` lists them, space-separated. The allowed names are:
+   - `MAIL_BLIND_KEY` (always at launch, the same value as `MAIL_BLOB_KEY`);
+   - `MAIL_BLOB_KEYS` (key rotation);
+   - `MAIL_SMTP_PASSWORD` and `MAIL_DKIM_PRIVATE_KEY` (outside mail);
+   - `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` (billing).
+
+   Any other name stops the deploy. For outside mail, also add the plain lines to `ru.env.example`:
+   `MAIL_SMTP_HOST`, `MAIL_SMTP_PORT`, `MAIL_SMTP_USER` and `MAIL_DKIM_SELECTOR`.
 5. **Build, push, deploy.** From a checkout of `main`:
 
    ```sh

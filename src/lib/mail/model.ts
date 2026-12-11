@@ -30,6 +30,12 @@ export type MailAuth = {
   disposition: "deliver" | "quarantine";
 };
 
+/** Present only when geo routing is on for this message. Absent means the feature was off. */
+export type GeoAnnotation = {
+  country: string | null;
+  categories: string[];
+};
+
 export type BoxId = FolderId | "starred" | "outbox" | "snoozed";
 
 export type RuleAction = "star" | "archive" | "label";
@@ -76,6 +82,8 @@ export type MailMessage = {
   auth?: MailAuth;
   /** MIME headers. Stored encrypted. Absent on messages composed in the app. */
   headers?: Record<string, string>;
+  /** Country and site category. Omitted when geo routing is off. */
+  geo?: GeoAnnotation;
   /** Password envelope, schedule, and receipt state. Stored encrypted. */
   extra?: MessageExtra;
 };
@@ -98,6 +106,8 @@ export type Contact = {
   phone?: string;
   address?: string;
   publicKey?: string;
+  /** Names of contact groups. Stored with the other sealed fields. */
+  groups?: string[];
 };
 
 export type ProtectedEnvelope = {
@@ -123,6 +133,8 @@ export type MessageExtra = {
   protection?: ProtectedEnvelope;
   readReceipt?: "requested" | "accepted" | "declined";
   pgp?: boolean;
+  /** The body is OpenPGP ciphertext. The server key can open the field, not this layer. */
+  zeroAccess?: boolean;
   autoReply?: boolean;
   cloudLinks?: CloudLinkRef[];
 };
@@ -138,6 +150,8 @@ export type CalEvent = {
   rrule?: string;
   /** Occurrences removed from the series (EXDATE), as ISO instants. */
   exdates?: string[];
+  /** Extra occurrences added to the series (RDATE), as ISO instants. With no rrule they are the series. */
+  rdates?: string[];
   /** The invite's UID, needed to answer it. */
   uid?: string;
   /** Organizer address, needed to answer it. */
@@ -146,7 +160,7 @@ export type CalEvent = {
   rsvp?: "accepted" | "tentative" | "declined";
 };
 
-export type ViewId = "mail" | "calendar" | "contacts" | "tasks";
+export type ViewId = "mail" | "calendar" | "contacts" | "tasks" | "drive" | "docs" | "sheets" | "meet";
 
 const alex: Person = { name: ME.name, email: ME.email };
 

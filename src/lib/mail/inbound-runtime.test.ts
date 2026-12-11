@@ -15,11 +15,15 @@ import { listThreads } from "./logic.ts";
 import { openMailbox, readAttachment } from "./mailbox.ts";
 import type { MailQuery } from "./query.ts";
 import { profile } from "./test-support.ts";
+import { assertIntegrationTarget } from "../storage/supabase-guard.ts";
 import { handleEmail } from "../../../workers/email/src/index.ts";
 
 const databaseUrl = process.env.MAIL_RUNTIME_DATABASE_URL?.trim();
 const s3Endpoint = process.env.MAIL_S3_ENDPOINT?.trim();
 const ready = Boolean(databaseUrl && s3Endpoint);
+// This test re-applies every migration and writes mailboxes. A Supabase project only when the run names
+// it (CUMULUS_INTEGRATION_SUPABASE_REF; ../storage/supabase-guard.ts), never the shared one.
+assertIntegrationTarget("inbound integration test", [databaseUrl, s3Endpoint]);
 
 if (!process.env.MAIL_BLOB_KEY) process.env.MAIL_BLOB_KEY = "ab".repeat(32);
 
@@ -46,7 +50,9 @@ test(
       bucket: process.env.MAIL_S3_BUCKET?.trim() || "cumulus-mail",
       accessKeyId: process.env.MAIL_S3_ACCESS_KEY_ID?.trim() || "cumulus",
       secretAccessKey: process.env.MAIL_S3_SECRET_ACCESS_KEY?.trim() || "cumulussecret",
-      loopbackOnly: true,
+      // MinIO/SeaweedFS in CI stay loopback-only. MAIL_S3_LOOPBACK_ONLY=0 (with
+      // CUMULUS_ALLOW_SUPABASE=1) runs it against Supabase Storage's S3 endpoint.
+      loopbackOnly: process.env.MAIL_S3_LOOPBACK_ONLY !== "0",
     });
     await driver.ensureBucket();
     const storageFor: TenantStorage = (tenantId) => openTenantStorage(tenantId, driver);

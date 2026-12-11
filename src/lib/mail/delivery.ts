@@ -1,25 +1,40 @@
+import { applyGeoHook, domainOf } from "../geo/hook.ts";
 import { sha256Hex, type TenantBlobs } from "../storage/index.ts";
 import { newId } from "./bytes.ts";
 import { findTenantByAddress } from "./directory.ts";
 import { sealText } from "./field-crypto.ts";
 import { applyRules, isCumulus } from "./logic.ts";
 import type { DeliveryHop, MailMessage, MailRule, Person } from "./model.ts";
-import { issueProtectedLink } from "./protect-store.ts";
-import type { MailQuery } from "./query.ts";
-import { insertAttachment, insertMessage, loadAttachmentMap, readMessages, readProfile, readSettings, writeDelivery, writeSettings, type StoredAttachment } from "./records.ts";
+import { issueProtectedLink, PROTECTED_LINK_MAX_MS } from "./protect-store.ts";
+import { withTransaction, type MailQuery } from "./query.ts";
+import { insertAttachment, insertMessage, loadAttachmentMap, readMessages, lockMailbox, readProfile, readSettings, writeDelivery, writeSettings, type StoredAttachment } from "./records.ts";
 import { isHeld } from "./schedule.ts";
 import { applySieve } from "./sieve.ts";
 import { noteAutoReply, shouldAutoReply } from "./settings.ts";
 import { createSuppressionList } from "./suppression.ts";
 import { mailDomain } from "./domain.ts";
 import { currentOutbound } from "./outbound/config.ts";
+import { encryptFor } from "./openpgp.ts";
+import { sealHybridText } from "./pqc.ts";
+import { attachmentForSealed, headersForSealed } from "./zero-access.ts";
+import { metric } from "../observability/metrics.ts";
+import { autocryptHeader } from "./pgp-keys.ts";
 import { buildRawMessage, estimatedRawBytes, MAX_RAW_BYTES, type OutgoingFile } from "./outbound/message.ts";
 import { enqueueOutbound, processOutboundQueue, QUEUED } from "./outbound/queue.ts";
 import { limitsFromEnv, sendDecision } from "./outbound/limits.ts";
+import { outboundSafety, type SafetyDecision } from "./outbound/safety.ts";
 
 export type TenantStorage = (tenantId: string) => TenantBlobs;
 
 const HELD = "Held in the outbox. This preview does not send outside Cumulus.";
+
+/**
+ * The most Cumulus mailboxes one message is delivered to (the usual per-message limit of large mail
+ * services). Outside recipients have their own cap (outbound/safety.ts). Without one, a single saved
+ * message could be copied into every mailbox on the platform, a directory lookup each.
+ */
+export const MAX_INSIDE_RECIPIENTS = 500;
+const TOO_MANY_INSIDE = "Not delivered. This message goes to more people inside Cumulus than one message may. Split it.";
 
 async function copyId(senderTenant: string, messageId: string, destTenant: string): Promise<string> {
   const hex = await sha256Hex(new TextEncoder().encode(`${senderTenant}\n${messageId}\n${destTenant}`));
@@ -61,32 +76,68 @@ async function copyInto(
   if (await alreadyStored(db, destTenant, id)) return;
   const rules = await rulesFor(db, destTenant);
   const settings = await readSettings(db, destTenant);
+  const copied = {
+    ...message,
+    id,
+    folder: "inbox" as const,
+    unread: true,
+    starred: false,
+    delivery: [{ email: message.from.email, status: "inside" as const, detail: "Delivered inside Cumulus." }],
+  };
+  const routed = await applyGeoHook(db, destTenant, copied, { domain: domainOf(message.from.email) });
   const delivered = applySieve(
-    applyRules(
-      {
-        ...message,
-        id,
-        folder: "inbox",
-        unread: true,
-        starred: false,
-        delivery: [{ email: message.from.email, status: "inside", detail: "Delivered inside Cumulus." }],
-      },
-      rules,
-    ),
+    applyRules(routed, rules),
     settings.sieve,
     settings.folders,
   );
-  await insertMessage(db, destTenant, delivered, null);
+  // A protected message keeps its envelope, whose expiry the sender's client chose. Outside mail gets a
+  // link capped at 30 days (protect-store.ts); a copy inside Cumulus gets the same cap here.
+  if (delivered.extra?.protection) {
+    const asked = Date.parse(delivered.extra.protection.expiresAt);
+    const capped = Math.min(Number.isFinite(asked) ? asked : Date.now(), Date.now() + PROTECTED_LINK_MAX_MS);
+    delivered.extra = { ...delivered.extra, protection: { ...delivered.extra.protection, expiresAt: new Date(capped).toISOString() } };
+  }
+  let sealed = delivered;
+  const hybrid = settings.mailboxKey?.hybrid;
+  const recipientKey = settings.mailboxKey?.publicKey;
+  const sealing = Boolean(hybrid || recipientKey) && !delivered.body.includes("-----BEGIN PGP MESSAGE-----") && !delivered.body.startsWith("cmh1.");
+  if (sealing) {
+    try {
+      // The recipient's copy is sealed whole: subject, body, the subject headers, and (with a hybrid
+      // key) every file. Zero-access is claimed only when nothing readable is left.
+      sealed = hybrid
+        ? {
+            ...delivered,
+            subject: await sealHybridText(delivered.subject, hybrid),
+            body: await sealHybridText(delivered.body, hybrid),
+            headers: headersForSealed(delivered.headers),
+            extra: { ...delivered.extra, pgp: true, zeroAccess: true },
+          }
+        : {
+            ...delivered,
+            body: await encryptFor(delivered.body, [recipientKey!]),
+            headers: headersForSealed(delivered.headers),
+            // OpenPGP-only: the subject stays readable, so this copy is not zero-access.
+            extra: { ...delivered.extra, pgp: true },
+          };
+    } catch (error) {
+      metric("mail.inbound.seal_failed", { kind: hybrid ? "hybrid" : "openpgp", error: error instanceof Error ? error.name : "Error" });
+      sealed = delivered;
+    }
+  }
+  await insertMessage(db, destTenant, sealed, null);
+  const sealFiles = sealed !== delivered ? hybrid : undefined;
   for (const [index, file] of files.entries()) {
     const stored = await storageFor(senderTenant).get(file.objectKey);
     if (!stored) continue;
     const attachmentId = `a-${id}-${index}`;
-    const saved = await storageFor(destTenant).put(stored.body);
+    const kept = await attachmentForSealed(stored.body, file.contentType ?? "application/octet-stream", sealFiles);
+    const saved = await storageFor(destTenant).put(kept.bytes);
     await insertAttachment(db, destTenant, id, {
       id: attachmentId,
       name: file.name,
-      size: stored.body.byteLength,
-      contentType: file.contentType ?? "application/octet-stream",
+      size: kept.bytes.byteLength,
+      contentType: kept.contentType,
       sha256: saved.sha256,
       objectKey: saved.blobId,
     });
@@ -126,8 +177,17 @@ export async function deliverMessage(
   const files = (await loadAttachmentMap(db, senderTenant)).get(message.id) ?? [];
   // Attachment bytes for SMTP, loaded once per message and only when outbound is on.
   let outgoing: OutgoingFile[] | null | undefined;
+  let autocrypt: string[] | undefined;
+  let safety: SafetyDecision | undefined;
   const hops: DeliveryHop[] = [];
-  for (const person of uniquePeople([...message.to, ...message.cc])) {
+  const people = uniquePeople([...message.to, ...message.cc]);
+  const tooManyInside = people.filter((person) => isCumulus(person.email)).length > MAX_INSIDE_RECIPIENTS;
+  if (tooManyInside) metric("mail.inside.held", { reason: "too_many_recipients" });
+  for (const person of people) {
+    if (tooManyInside && isCumulus(person.email)) {
+      hops.push({ email: person.email, status: "inside", detail: TOO_MANY_INSIDE });
+      continue;
+    }
     if (await suppressions.has(person.email)) {
       const id = newId("bounce");
       await db.query(
@@ -160,7 +220,16 @@ export async function deliverMessage(
         let raw: string | null = null;
         let unencodable = false;
         try {
-          raw = outgoing ? buildRawMessage({ ...message, from }, from, domain, new Date(), outgoing) : null;
+          if (!autocrypt) {
+            autocrypt = [];
+            try {
+              const senderKey = (await readSettings(db, senderTenant)).mailboxKey?.publicKey;
+              if (senderKey) autocrypt = [await autocryptHeader(from.email, senderKey)];
+            } catch {
+              autocrypt = [];
+            }
+          }
+          raw = outgoing ? buildRawMessage({ ...message, from }, from, domain, new Date(), outgoing, autocrypt) : null;
         } catch {
           unencodable = true;
         }
@@ -176,7 +245,13 @@ export async function deliverMessage(
           });
           continue;
         }
-        const decision = await sendDecision(db, senderTenant, limitsFromEnv());
+        // Verified account, not paused, warm-up caps: once per message (outbound/safety.ts).
+        safety ??= await outboundSafety(db, senderTenant, message, limitsFromEnv());
+        if (!safety.allowed) {
+          hops.push({ email: person.email, status: "outbound", detail: safety.reason });
+          continue;
+        }
+        const decision = await sendDecision(db, senderTenant, safety.limits);
         if (decision.action === "hold") {
           hops.push({ email: person.email, status: "outbound", detail: decision.reason });
           continue;
@@ -200,8 +275,16 @@ export async function deliverMessage(
     await copyInto(db, storageFor, senderTenant, dest, message, files);
     hops.push({ email: person.email, status: "inside", detail: "Delivered inside Cumulus." });
     if (!message.extra?.autoReply && dest !== senderTenant) {
-      const settings = await readSettings(db, dest);
-      if (shouldAutoReply(settings, message.from.email)) {
+      // Claimed under the row lock first, so two deliveries at the same moment send one auto-reply, not two.
+      const { claimed, settings } = await withTransaction(db, async () => {
+        await lockMailbox(db, dest);
+        const current = await readSettings(db, dest);
+        if (!shouldAutoReply(current, message.from.email)) return { claimed: false, settings: current };
+        const next = noteAutoReply(current, message.from.email);
+        await writeSettings(db, dest, next);
+        return { claimed: true, settings: next };
+      });
+      if (claimed) {
         const profile = await readProfile(db, dest);
         if (profile) {
           await insertMessage(
@@ -224,7 +307,6 @@ export async function deliverMessage(
             },
             null,
           );
-          await writeSettings(db, dest, noteAutoReply(settings, message.from.email));
         }
       }
     }
@@ -242,7 +324,7 @@ export async function deliverPending(db: MailQuery, storageFor: TenantStorage, s
     [senderTenant],
   );
   if (pending.length === 0) return;
-  const snapshotMessages = await readMessages(db, senderTenant);
+  const snapshotMessages = await readMessages(db, senderTenant, pending.map((row) => row.id));
   const byId = new Map(snapshotMessages.filter((message) => message.folder === "sent").map((message) => [message.id, message]));
   for (const item of pending) {
     const message = byId.get(item.id);

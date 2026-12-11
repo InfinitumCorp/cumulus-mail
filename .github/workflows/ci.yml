@@ -90,6 +90,8 @@ jobs:
           done
           docker logs "$name"
           exit 1
+      # UI text and translations: en.json / catalogs.js current, and no locale missing a key.
+      - run: npm run i18n -- --check
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run build
@@ -106,6 +108,38 @@ jobs:
         if: always()
         run: docker rm -f "${CUMULUS_S3_CONTAINER:-cumulus-s3-${GITHUB_RUN_ID}}" >/dev/null 2>&1 || true
 
+  # The API worker's own build in workerd (wrangler dev) against Postgres 16: what only Workers refuse,
+  # such as a socket shared between requests or random values made at module load (scripts/worker-smoke.mjs).
+  worker-smoke:
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: worker_smoke
+        # A random host port: the check job holds 5432 on a shared runner.
+        ports:
+          - 5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d worker_smoke"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build:workers
+      - run: npm run smoke:worker
+        env:
+          WORKER_SMOKE_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports[5432] }}/worker_smoke
+
   # Browser smoke tests against the local dev mode (no Cumulus ID, in-memory PGLite). Separate job so
   # a browser problem never hides the result of the main checks.
   e2e:
@@ -120,6 +154,37 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
+
+  # Performance budget: JS per route (gzip, exact) and Lighthouse-style timings against the production
+  # build. perf-budget.json holds the numbers; raise them only in the change that needs it.
+  perf:
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      # Sign-in off, as in e2e, so "/" is the mail app itself rather than the sign-in screen.
+      - run: VITE_AUTH_ENABLED=false npm run build:node
+      - run: npm run perf
+      # A first user's whole session on this production build (CSP enforced): setup, send to self,
+      # receive, reply, search, delete.
+      - run: npm run e2e:prod
+      # No server code (database adapter, migrator, storage, secret names) in the public client assets.
+      - run: npm run bundle:check
+      # The post-deploy smoke (npm run smoke -- --url) passes against this production build.
+      - run: npm run smoke:local
+      # The same build as the Russia copy (MAIL_REGION=ru): ru health, Russian page, the Russia issuer.
+      - run: npm run smoke:local -- --region ru
+      # Every server function and API route of this build refuses a caller without a session or with
+      # forged credentials (sign-in turned on at run time).
+      - run: npm run authz:sweep
+      # The Content-Security-Policy, enforced, on the same production build: no violation on any screen.
+      - run: npm run csp:check
 
   # The Russia copy (Yandex Cloud) runs this image. Build it and check it serves and reports healthy.
   # Nothing is pushed anywhere.

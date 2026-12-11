@@ -27,6 +27,34 @@ function field(lines: string[], name: string): string {
   return "";
 }
 
+/**
+ * The first VEVENT's own property lines. VTIMEZONE comes before it in Outlook and Google invites and
+ * carries its own DTSTART (1601/1970) and a yearly RRULE; a nested VALARM has its own SUMMARY.
+ * Neither may be read as the event's. Calendar-level lines (METHOD) are read from the whole text.
+ */
+function eventLines(lines: string[]): string[] {
+  const out: string[] = [];
+  let inEvent = false;
+  let depth = 0;
+  for (const line of lines) {
+    const upper = line.trim().toUpperCase();
+    if (!inEvent) {
+      inEvent = upper === "BEGIN:VEVENT";
+      continue;
+    }
+    if (depth === 0 && upper === "END:VEVENT") break;
+    if (upper.startsWith("BEGIN:")) depth += 1;
+    else if (upper.startsWith("END:")) depth = Math.max(0, depth - 1);
+    else if (depth === 0) out.push(line);
+  }
+  return out;
+}
+
+/** RFC 5545 TEXT unescaping for a one-line field: `\,` `\;` `\\` become the character, `\n` a space. */
+function textValue(value: string): string {
+  return value.replace(/\\([\\;,nN])/g, (_, char: string) => (char === "n" || char === "N" ? " " : char)).replace(/\s+/g, " ").trim();
+}
+
 /** Offset (ms) of an IANA zone at a UTC instant, from Intl. Null for an unknown zone. */
 function zoneOffset(zone: string, utcMs: number): number | null {
   let parts: Intl.DateTimeFormatPart[];
@@ -58,7 +86,10 @@ function zonedToUtc(wallMs: number, zone: string): number | null {
 }
 
 function whenLabel(line: string): { label: string; sort: string } {
-  const value = line.replace(/^[^:]*(?:"[^"]*"[^:]*)*:/, "").trim();
+  // Everything up to the first colon outside quoted parameters. Each character is either inside a
+  // quoted run or a plain non-colon, so the match is linear: the old `[^:]*(?:"[^"]*"[^:]*)*` let both
+  // parts take a quote and backtracked exponentially (one invite line froze the reader's tab).
+  const value = line.replace(/^(?:"[^"]*"|[^:"])*:/, "").trim();
   const match = value.match(/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})?)?(Z)?$/);
   if (!match) return { label: value || line, sort: value || line };
   const [, y, mo, d, h = "00", mi = "00", sec = "00", z] = match;
@@ -73,10 +104,11 @@ function whenLabel(line: string): { label: string; sort: string } {
 /** Read a single VEVENT from an invite body or a text/calendar part. */
 export function parseInvite(text: string): CalEvent | null {
   if (!/BEGIN:VCALENDAR/i.test(text) || !/BEGIN:VEVENT/i.test(text)) return null;
-  const lines = unfold(text);
+  const all = unfold(text);
   // A REPLY is someone's answer to an invite, not an invite.
-  if (field(lines, "METHOD").toUpperCase() === "REPLY") return null;
-  const title = field(lines, "SUMMARY");
+  if (field(all, "METHOD").toUpperCase() === "REPLY") return null;
+  const lines = eventLines(all);
+  const title = textValue(field(lines, "SUMMARY"));
   if (!title) return null;
   const start = lines.find((line) => line.toUpperCase().startsWith("DTSTART"));
   const when = whenLabel(start ?? "");
@@ -85,25 +117,32 @@ export function parseInvite(text: string): CalEvent | null {
   const organizer = field(lines, "ORGANIZER");
   const rule = field(lines, "RRULE");
   const parsedRule = rule ? parseRRule(rule) : null;
-  // EXDATE lines may repeat and hold comma-separated values; each keeps its line's TZID.
-  const exdates: string[] = [];
-  for (const line of lines.filter((item) => /^EXDATE[;:]/i.test(item))) {
-    const params = line.slice(0, line.indexOf(":", line.search(/[;:]/)) + 1);
-    const values = line.slice(params.length).split(",");
-    for (const value of values) {
-      const iso = whenLabel(`${params.replace(/:$/, "")}:${value.trim()}`).sort;
-      if (/^\d{4}-\d{2}-\d{2}T/.test(iso)) exdates.push(iso);
+  // EXDATE and RDATE lines may repeat and hold comma-separated values; each keeps its line's TZID.
+  // RDATE;VALUE=PERIOD values (start/end) are not supported and are skipped.
+  const dateList = (name: "EXDATE" | "RDATE"): string[] => {
+    const out: string[] = [];
+    for (const line of lines.filter((item) => new RegExp(`^${name}[;:]`, "i").test(item))) {
+      const params = line.slice(0, line.indexOf(":", line.search(/[;:]/)) + 1);
+      if (/VALUE=PERIOD/i.test(params)) continue;
+      for (const value of line.slice(params.length).split(",")) {
+        const iso = whenLabel(`${params.replace(/:$/, "")}:${value.trim()}`).sort;
+        if (/^\d{4}-\d{2}-\d{2}T/.test(iso)) out.push(iso);
+      }
     }
-  }
+    return [...new Set(out)].slice(0, 100);
+  };
+  const exdates = dateList("EXDATE");
+  const rdates = dateList("RDATE");
   return {
     id: `ics-${uid.replace(/[^A-Za-z0-9_.:-]/g, "").slice(0, 60) || "event"}`,
     title: title.slice(0, 200),
     whenLabel: parsedRule ? `${when.label} · ${describeRule(parsedRule)}` : when.label,
-    where: field(lines, "LOCATION").slice(0, 200),
+    where: textValue(field(lines, "LOCATION")).slice(0, 200),
     with: organizer.slice(0, 200) || "Calendar invite",
     sort: when.sort,
     ...(parsedRule ? { rrule: rule.slice(0, 300) } : {}),
-    ...(parsedRule && exdates.length ? { exdates: [...new Set(exdates)].slice(0, 100) } : {}),
+    ...((parsedRule || rdates.length) && exdates.length ? { exdates } : {}),
+    ...(rdates.length ? { rdates } : {}),
     ...(rawUid ? { uid: rawUid.slice(0, 300) } : {}),
     ...(/^[^\s@]+@[^\s@]+$/.test(organizer) ? { organizer: organizer.toLowerCase().slice(0, 320) } : {}),
   };
@@ -111,8 +150,15 @@ export function parseInvite(text: string): CalEvent | null {
 
 export type PartStat = "ACCEPTED" | "TENTATIVE" | "DECLINED";
 
+/** RFC 5545 TEXT escaping; every line break (CRLF, lone CR or LF) becomes `\n`, other controls are dropped. */
 function icsText(value: string): string {
-  return value.replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r?\n/g, "\\n");
+  return value
+    .replace(/\\/g, "\\\\")
+    .replace(/;/g, "\\;")
+    .replace(/,/g, "\\,")
+    .replace(/\r\n|\r|\n/g, "\\n")
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "");
 }
 
 function icsStamp(date: Date): string {
@@ -148,8 +194,9 @@ export function buildReply(
 /** Read an iTIP REPLY: who answered which event, and how. */
 export function parseReply(text: string): { uid: string; attendee: string; partstat: PartStat } | null {
   if (!/BEGIN:VCALENDAR/i.test(text)) return null;
-  const lines = unfold(text);
-  if (field(lines, "METHOD").toUpperCase() !== "REPLY") return null;
+  const all = unfold(text);
+  if (field(all, "METHOD").toUpperCase() !== "REPLY") return null;
+  const lines = eventLines(all);
   const line = lines.find((item) => /^ATTENDEE[;:]/i.test(item)) ?? "";
   const partstat = /;PARTSTAT=([A-Z-]+)/i.exec(line)?.[1]?.toUpperCase();
   if (partstat !== "ACCEPTED" && partstat !== "TENTATIVE" && partstat !== "DECLINED") return null;

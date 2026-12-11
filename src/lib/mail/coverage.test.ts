@@ -287,7 +287,7 @@ test("formatting helpers: sizes, initials, row titles", () => {
   assert.equal(initials("   "), "•");
   assert.equal(rowTitle(message()), "Leah");
   assert.equal(rowTitle(message({ from: { name: "Alex", email: "ALEX@cumuluscloud.app" } }), "alex@cumuluscloud.app"), "To Alex");
-  assert.equal(rowTitle(message({ from: { name: "Alex", email: "alex@cumuluscloud.app" }, to: [] }), "alex@cumuluscloud.app"), "To someone");
+  assert.equal(rowTitle(message({ from: { name: "Alex", email: "alex@cumuluscloud.app" }, to: [] }), "alex@cumuluscloud.app"), "To —");
 });
 
 test("recipient fields parse and print back", () => {
@@ -358,10 +358,10 @@ test("threads, snooze and boxes", () => {
   assert.equal(inBox(b1, "snoozed", now), true);
   assert.equal(inBox(s1, "outbox", now), true);
   assert.equal(inBox(t1, "starred", now), false);
-  const rows = listThreads(all, "inbox", "", false);
+  const rows = listThreads(all, "inbox", "", false, now);
   assert.deepEqual(rows.map((m) => m.id), ["a2"]);
-  assert.deepEqual(listThreads(all, "inbox", "numbers", false).map((m) => m.id), ["a2"]);
-  assert.deepEqual(listThreads(all, "inbox", "nothing-like-this", false), []);
+  assert.deepEqual(listThreads(all, "inbox", "numbers", false, now).map((m) => m.id), ["a2"]);
+  assert.deepEqual(listThreads(all, "inbox", "nothing-like-this", false, now), []);
   const unread = markThreadUnread([a1, a2], "a", "alex@cumuluscloud.app");
   assert.equal(unread.find((m) => m.id === "a2")?.unread, true);
   assert.equal(briefKey([a1, a2]), "a1:a2");
@@ -374,7 +374,7 @@ test("snooze time, quoting, transcripts and quota", () => {
   assert.match(transcript([message(), message({ id: "m-2", body: "Second" })]), /See you Thursday\.\n\n----\n\nFrom: Leah/);
   const full = quota([message({ attachments: [{ name: "big", size: 50e9 }] })], 15);
   assert.equal(full.pct, 100);
-  assert.match(quota([], 15).label, /^2\.41 GB of 15 GB$/);
+  assert.match(quota([], 15).label, /^2\.41 \/ 15 GB$/);
 });
 
 // ---- invites -------------------------------------------------------------
@@ -441,4 +441,42 @@ test("protected envelopes expire, count reads, and self-destruct", () => {
   assert.match(envelopeBlock(twice, now) ?? "", /already been opened/);
   const burned = spendRead({ ...envelope, selfDestruct: true });
   assert.deepEqual([burned.readsLeft, burned.ciphertext], [0, ""]);
+});
+
+test("listThreads takes the clock: a snooze that has not expired keeps a message out of the inbox", () => {
+  const before = Date.parse("2026-11-12T10:00:00.000Z");
+  const after = Date.parse("2026-11-13T09:00:00.000Z");
+  const awake = message({ id: "a1", threadId: "a", at: "2026-11-10T00:00:00.000Z" });
+  const naps = message({ id: "b1", threadId: "b", at: "2026-11-09T00:00:00.000Z", snoozeUntil: "2026-11-13T08:00:00.000Z" });
+  const all = [awake, naps];
+  assert.deepEqual(listThreads(all, "inbox", "", false, before).map((m) => m.id), ["a1"]);
+  assert.deepEqual(listThreads(all, "snoozed", "", false, before).map((m) => m.id), ["b1"]);
+  // Once it expires the same message is in the inbox and no longer snoozed - never in both.
+  assert.deepEqual(listThreads(all, "inbox", "", false, after).map((m) => m.id), ["a1", "b1"]);
+  assert.deepEqual(listThreads(all, "snoozed", "", false, after), []);
+});
+
+test("extras of the wrong type are dropped or stored empty, never a TypeError", () => {
+  const drive = `https://drive.cumuluscloud.app/s/${"ab12".repeat(8)}`;
+  const clean = sanitizeExtra({
+    scheduleAt: 12345 as never,
+    heldUntil: `2026-11-01T00:00:00.000Z${" ".repeat(100)}`,
+    protection: { salt: 7, iv: null, ciphertext: "c", expiresAt: "2026-12-01T00:00:00.000Z", readsLeft: "lots", iterations: "x" } as never,
+    cloudLinks: [null, 5, { href: 9 }, { name: { x: 1 }, size: "big", href: drive, expiresAt: 3 }] as never,
+  });
+  assert.equal(clean?.scheduleAt, undefined);
+  assert.equal(clean?.heldUntil, undefined);
+  assert.deepEqual(clean?.protection, {
+    salt: "",
+    iv: "",
+    ciphertext: "c",
+    expiresAt: "2026-12-01T00:00:00.000Z",
+    readsLeft: 0,
+    selfDestruct: false,
+    iterations: 20_000,
+  });
+  assert.deepEqual(clean?.cloudLinks, [{ name: "", size: 0, href: drive, expiresAt: "" }]);
+  assert.equal(sanitizeExtra({ cloudLinks: "nope" as never }), undefined);
+  assert.equal(sanitizeExtra("nope" as never), undefined);
+  assert.equal(sanitizeExtra({ protection: { ciphertext: 1, expiresAt: "x" } as never }), undefined);
 });

@@ -1,12 +1,16 @@
 import type { MailMessage, Person } from "../model.ts";
 
+/** Room for the longest header name ("Subject: ") within RFC 5322's 998-character line limit. */
+const MAX_PLAIN_HEADER_VALUE = 900;
+
 /**
  * RFC 2047 B-encoding only when needed; keeps plain ASCII readable. Long values are split into several
  * encoded words (at most 45 bytes of UTF-8 each, never inside a character) joined by a folding space, so
- * no encoded word passes 75 characters and no header line passes the 998-character limit.
+ * no encoded word passes 75 characters and no header line passes the 998-character limit. Plain ASCII
+ * that would not fit on one header line (a pasted 2,000-character subject) is encoded the same way.
  */
 export function encodeWord(value: string): string {
-  if (/^[\x20-\x7e]*$/.test(value)) return value;
+  if (/^[\x20-\x7e]*$/.test(value) && value.length <= MAX_PLAIN_HEADER_VALUE) return value;
   const words: string[] = [];
   let chunk = "";
   for (const char of value) {
@@ -87,12 +91,21 @@ function boundaryFor(seed: string): string {
  * multipart/mixed when there are attachments (each base64, with an RFC 2231
  * file name). Header values are stripped of CR/LF so nothing can be injected.
  */
+/** An Autocrypt header this builder is willing to emit. Folds are allowed. Anything else is dropped. */
+export function safeAutocryptHeader(header: string): boolean {
+  if (!header.startsWith("Autocrypt: ")) return false;
+  const unfolded = header.replace(/\r\n[ \t]/g, "").replace(/\n[ \t]/g, "");
+  if (/[\r\n]/.test(unfolded)) return false;
+  return /^Autocrypt: addr=[^;\s]+; prefer-encrypt=(?:mutual|nopreference); keydata=[A-Za-z0-9+/=]+$/.test(unfolded);
+}
+
 export function buildRawMessage(
   message: MailMessage,
   from: Person,
   domain: string,
   now = new Date(),
   files: OutgoingFile[] = [],
+  extraHeaders: string[] = [],
 ): string {
   const headers = [
     `From: ${address(from)}`,
@@ -101,6 +114,7 @@ export function buildRawMessage(
     `Subject: ${encodeWord(message.subject.replace(/[\r\n]+/g, " "))}`,
     `Date: ${now.toUTCString().replace("GMT", "+0000")}`,
     `Message-ID: <${message.id.replace(/[^A-Za-z0-9._-]/g, "")}@${domain}>`,
+    ...extraHeaders.filter(safeAutocryptHeader),
     "MIME-Version: 1.0",
   ];
   const text = base64Body(new TextEncoder().encode(message.body));

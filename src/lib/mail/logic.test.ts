@@ -85,3 +85,35 @@ test("rules archive a match and the signature stays above a quote", () => {
   const signed = withSignature("Hello\n\n—\nOn Monday, Leah wrote:\n> Hi", "Alex Reid");
   assert.equal(signed.startsWith("Hello\n\nAlex Reid\n\n—\n"), true);
 });
+
+test("a sealed subject is recognised, so the interface never saves its display copy back", async () => {
+  const { isSealedMessage } = await import("./logic.ts");
+  assert.equal(isSealedMessage({ subject: "cmh1.AAAA.BBBB" }), true);
+  assert.equal(isSealedMessage({ subject: "-----BEGIN PGP MESSAGE-----\n...\n-----END PGP MESSAGE-----" }), true);
+  assert.equal(isSealedMessage({ subject: "Encrypted message" }), false);
+  assert.equal(isSealedMessage({ subject: "Lunch on Friday?" }), false);
+});
+
+test("a large mailbox lists, searches and filters unread in linear time", () => {
+  const base = SEED_MESSAGES[0]!;
+  const messages: MailMessage[] = [];
+  for (let i = 0; i < 20000; i += 1) {
+    messages.push({
+      ...base,
+      id: `bulk-${i}`,
+      threadId: `bulk-thread-${i % 5000}`,
+      subject: `Bulk ${i}`,
+      body: i === 19999 ? "needle in the last message" : "plain body",
+      unread: i % 7 === 0,
+      at: new Date(Date.UTC(2026, 0, 1) + i * 1000).toISOString(),
+    });
+  }
+  const start = performance.now();
+  const found = listThreads(messages, "inbox", "needle", false);
+  const unread = listThreads(messages, "inbox", "", true);
+  const elapsed = performance.now() - start;
+  assert.deepEqual(found.map((row) => row.threadId), [`bulk-thread-${19999 % 5000}`]);
+  const expectedUnread = new Set(messages.filter((m) => m.unread).map((m) => m.threadId));
+  assert.equal(unread.length, expectedUnread.size);
+  assert.ok(elapsed < 2000, `listThreads took ${elapsed} ms`);
+});

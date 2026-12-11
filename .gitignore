@@ -8,7 +8,9 @@ dist
 *.log
 .env
 .env.*
+!.env.example
 .data
+# Fetched v2fly geoip.dat and geosite.dat live under .data/geo. Do not commit them.
 .output
 .wrangler
 .DS_Store

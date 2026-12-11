@@ -99,3 +99,56 @@ test("schema: omitted when the copy has no schema check", async () => {
   const report = await healthReport("mail.cumuluscloud.app", ok);
   assert.equal("schema" in report, false);
 });
+
+test("?deep=1 adds a per-check latency breakdown; a plain call does not", async () => {
+  const plain = await healthReport("mail.cumuluscloud.app", ok);
+  assert.equal(plain.timings, undefined);
+  const deep = await healthReport("mail.cumuluscloud.app", ok, { deep: true });
+  assert.equal(typeof deep.timings?.db, "number");
+  assert.equal(typeof deep.timings?.storage, "number");
+  assert.ok((deep.timings?.total ?? -1) >= 0);
+  // Still no host, query or message anywhere in the report.
+  assert.doesNotMatch(JSON.stringify(deep), /postgres:\/\/|@|password/);
+});
+
+test("the deep report is measured, not served from the plain cache", async () => {
+  let calls = 0;
+  const counting = { ...ok, db: async () => { calls += 1; return true; } };
+  await cachedHealth("h", counting, 1000);
+  await cachedHealth("h", counting, 1001);
+  assert.equal(calls, 1, "a plain call is cached");
+  await cachedHealth("h", counting, 1002, { deep: true });
+  assert.equal(calls, 2, "a deep call measures again");
+  const again = await cachedHealth("h", counting, 1003, { deep: true });
+  assert.equal(calls, 2, "a second deep call within the window is cached");
+  assert.ok(again.timings);
+  const plain = await cachedHealth("h", counting, 1004);
+  assert.equal(plain.timings, undefined, "a plain call never gets the deep report");
+});
+
+test("?deep=1 times the schema check too, when there is one", async () => {
+  const deep = await healthReport("mail.cumuluscloud.app", { ...ok, pendingMigrations: async () => 0 }, { deep: true });
+  assert.equal(typeof deep.timings?.schema, "number");
+  const withoutSchema = await healthReport("mail.cumuluscloud.app", ok, { deep: true });
+  assert.equal(withoutSchema.timings?.schema, undefined);
+});
+
+test("a caller varying the Host header (or ?deep) on every request gets cached checks, with its own region", async () => {
+  let calls = 0;
+  const counting = { ...ok, db: async () => { calls += 1; return true; } };
+  for (let i = 0; i < 50; i += 1) await cachedHealth(`h${i}.example`, counting, 1000 + i, { deep: i % 2 === 0 });
+  assert.equal(calls, 2, "one plain and one deep measurement in the window, whatever the Host");
+  const ru = await cachedHealth("mail.cumuluscloud.ru", counting, 2000);
+  const us = await cachedHealth("mail.cumuluscloud.app", counting, 2001);
+  assert.equal(calls, 2);
+  assert.equal(ru.region, regionFor("mail.cumuluscloud.ru"));
+  assert.equal(us.region, regionFor("mail.cumuluscloud.app"));
+});
+
+test("concurrent calls during a miss share one measurement", async () => {
+  let calls = 0;
+  const slow = { ...ok, db: async () => { calls += 1; await new Promise((r) => setTimeout(r, 20)); return true; } };
+  const reports = await Promise.all(Array.from({ length: 20 }, (_, i) => cachedHealth(`h${i}`, slow, 1000)));
+  assert.equal(calls, 1);
+  assert.ok(reports.every((r) => r.status === "ok"));
+});

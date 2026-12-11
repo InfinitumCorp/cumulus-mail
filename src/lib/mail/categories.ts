@@ -81,7 +81,7 @@ export function unsubscribeOptions(headers: Record<string, string> | undefined):
   const raw = headers?.["list-unsubscribe"] ?? "";
   const oneClick = /^\s*List-Unsubscribe=One-Click\s*$/i.test(headers?.["list-unsubscribe-post"] ?? "");
   const options: Unsubscribe[] = [];
-  for (const match of raw.matchAll(/<([^>]+)>/g)) {
+  for (const match of raw.matchAll(/<([^<>]+)>/g)) {
     const target = (match[1] ?? "").trim();
     if (/^https:\/\//i.test(target)) {
       let url: URL;
@@ -124,7 +124,7 @@ export type Subscription = {
 
 function listKey(message: MailMessage): string {
   const listId = header(message, "list-id");
-  const inner = /<([^>]+)>/.exec(listId)?.[1] ?? listId;
+  const inner = /<([^<>]+)>/.exec(listId)?.[1] ?? listId;
   return (inner || message.from.email).trim().toLowerCase();
 }
 
@@ -208,26 +208,57 @@ function publicIpv4([a, b, c]: number[]): boolean {
   return true;
 }
 
+/** Eight hextets, with a trailing dotted IPv4 part folded in and a zone id dropped. */
+function ipv6Groups(ip: string): number[] | null {
+  let s = ip.toLowerCase().replace(/%.*$/, "");
+  const v4 = /(\d+\.\d+\.\d+\.\d+)$/.exec(s);
+  if (v4) {
+    const p = ipv4Parts(v4[1]);
+    if (!p) return null;
+    s = `${s.slice(0, -v4[1].length)}${((p[0]! << 8) | p[1]!).toString(16)}:${((p[2]! << 8) | p[3]!).toString(16)}`;
+  }
+  const parts = s.split("::");
+  if (parts.length > 2) return null;
+  const head = parts[0] ? parts[0].split(":") : [];
+  const tail = parts.length === 2 && parts[1] ? parts[1].split(":") : [];
+  const missing = 8 - head.length - tail.length;
+  if (parts.length === 1 ? head.length !== 8 : missing < 1) return null;
+  const raw = [...head, ...(parts.length === 2 ? Array<string>(missing).fill("0") : []), ...tail];
+  if (raw.length !== 8 || raw.some((h) => !/^[0-9a-f]{1,4}$/.test(h))) return null;
+  return raw.map((h) => Number.parseInt(h, 16));
+}
+
 /** True only for globally routable unicast addresses. Anything unparsable counts as not public. */
 export function isPublicAddress(ip: string): boolean {
   const v4 = ipv4Parts(ip);
   if (v4) return publicIpv4(v4);
-  const lower = ip.toLowerCase().replace(/^\[|\]$/g, "");
-  if (!lower.includes(":")) return false;
-  // IPv4-mapped / NAT64 forms carry an IPv4 address at the end: judge that address.
-  const tail = /(?:^::ffff:|^64:ff9b::)(\d+\.\d+\.\d+\.\d+)$/.exec(lower);
-  if (tail) return publicIpv4(ipv4Parts(tail[1]!) ?? [0]);
-  if (lower === "::" || lower === "::1") return false;
-  const first = Number.parseInt(lower.split(":")[0] || "0", 16);
-  if ((first & 0xfe00) === 0xfc00) return false; // unique local fc00::/7
-  if ((first & 0xffc0) === 0xfe80) return false; // link-local fe80::/10
-  if ((first & 0xff00) === 0xff00) return false; // multicast
-  if (lower.startsWith("2001:db8:") || lower.startsWith("2001:0db8:")) return false; // documentation
+  if (!ip.includes(":")) return false;
+  const g = ipv6Groups(ip);
+  if (!g) return false;
+  const zeros = (n: number) => g.slice(0, n).every((x) => x === 0);
+  const v4public = (i: number) => publicIpv4([g[i]! >> 8, g[i]! & 255, g[i + 1]! >> 8, g[i + 1]! & 255]);
+  // Hex and dotted forms of the same address must agree: ::ffff:7f00:1 is 127.0.0.1.
+  if (zeros(5) && g[5] === 0xffff) return v4public(6);
+  if (zeros(6)) return false; // ::, ::1, and deprecated IPv4-compatible
+  if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((x) => x === 0)) return v4public(6); // NAT64
+  if (g[0] === 0x64 && g[1] === 0xff9b) return false; // local-use NAT64
+  if (g[0] === 0x2002) return v4public(1); // 6to4
+  if (g[0] === 0x2001 && (g[1] === 0 || g[1] === 0xdb8)) return false; // Teredo, documentation
+  if (g[0] === 0x100 && zeros(4)) return false; // discard
+  if ((g[0]! & 0xfe00) === 0xfc00) return false; // unique local fc00::/7
+  if ((g[0]! & 0xffc0) === 0xfe80 || (g[0]! & 0xffc0) === 0xfec0) return false; // link-local, site-local
+  if ((g[0]! & 0xff00) === 0xff00) return false; // multicast
   return true;
 }
 
-/** node:dns lookup, or null where the runtime has no DNS module (Workers block private targets themselves). */
-async function systemResolver(host: string): Promise<string[] | null> {
+/**
+ * node:dns lookup, or null on Cloudflare Workers. Workers refuse private and metadata targets
+ * themselves, and under nodejs_compat `node:dns/promises` imports but its lookup cannot be relied on
+ * (it may throw "not implemented"), which would make every one-click unsubscribe fail as "does not
+ * resolve". So on Workers the check is left to the platform and the POST goes through fetch.
+ */
+export async function systemResolver(host: string, env: Record<string, string | undefined> = process.env): Promise<string[] | null> {
+  if (env.CUMULUS_RUNTIME === "cloudflare") return null;
   let dns: typeof import("node:dns/promises");
   try {
     dns = await import("node:dns/promises");
@@ -243,30 +274,100 @@ async function systemResolver(host: string): Promise<string[] | null> {
  * address. The name checks in `safeUnsubscribeUrl` cannot see this: anyone can point a public-looking
  * name at 169.254.169.254 or 10.0.0.1, and the URL comes from an email anyone can send.
  */
-export async function assertPublicHost(host: string, resolve: Resolver | null = null): Promise<void> {
+export async function assertPublicHost(host: string, resolve: Resolver | null = null): Promise<string[] | null> {
   let addresses: string[] | null;
   try {
     addresses = resolve ? await resolve(host) : await systemResolver(host);
   } catch {
     throw new Error("That unsubscribe address does not resolve.");
   }
-  if (addresses === null) return;
+  if (addresses === null) return null;
   if (addresses.length === 0) throw new Error("That unsubscribe address does not resolve.");
   if (!addresses.every(isPublicAddress)) throw new Error("That unsubscribe address points to a private network.");
+  return addresses;
 }
 
+export type PinnedPost = (url: URL, address: string, body: string, signal: AbortSignal) => Promise<number>;
+
+/**
+ * A `lookup` for node:net that answers only with the address already checked, so the connection
+ * cannot be rebound to a private address between the check and the request (DNS rebinding).
+ */
+export function pinnedLookup(address: string) {
+  const family = address.includes(":") ? 6 : 4;
+  return (
+    _host: string,
+    options: { all?: boolean } | number | undefined,
+    callback: (error: Error | null, address: string | Array<{ address: string; family: number }>, family?: number) => void,
+  ) => {
+    if (typeof options === "object" && options?.all) callback(null, [{ address, family }]);
+    else callback(null, address, family);
+  };
+}
+
+/** One-click POST over node:https, connecting to `address` while TLS still checks the URL's host name. */
+export async function nodePinnedPost(): Promise<PinnedPost | null> {
+  let https: typeof import("node:https");
+  try {
+    https = await import("node:https");
+  } catch {
+    return null;
+  }
+  return (url, address, body, signal) =>
+    new Promise<number>((resolve, reject) => {
+      const request = https.request(
+        url,
+        {
+          method: "POST",
+          lookup: pinnedLookup(address) as never,
+          headers: { "content-type": "application/x-www-form-urlencoded", "content-length": String(Buffer.byteLength(body)) },
+          signal,
+        },
+        (response) => {
+          response.resume();
+          resolve(response.statusCode ?? 0);
+        },
+      );
+      request.on("error", reject);
+      request.end(body);
+    });
+}
+
+/**
+ * RFC 8058 one-click POST. With no `fetcher` given, on Node the request is pinned to the address
+ * that passed `assertPublicHost` (closing the DNS-rebinding window); on Workers, which have no DNS
+ * module and refuse private targets themselves, it goes through `fetch`.
+ */
 export async function oneClickUnsubscribe(
   url: string,
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof fetch | null = null,
   timeoutMs = 10_000,
   resolve: Resolver | null = null,
+  pinned: PinnedPost | null = null,
 ): Promise<{ ok: boolean; status: number }> {
   const safe = safeUnsubscribeUrl(url);
   if (!safe) throw new Error("That unsubscribe address is not allowed.");
-  await assertPublicHost(safe.hostname, resolve);
+  const addresses = await assertPublicHost(safe.hostname, resolve);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
+    const post = fetcher ? null : (pinned ?? (addresses ? await nodePinnedPost() : null));
+    if (post && addresses) {
+      // Every address passed the check; try them in turn, as a resolver-driven fetch would (an IPv6
+      // answer first on a host without IPv6 must not fail the unsubscribe).
+      let lastError: unknown;
+      for (const address of addresses) {
+        try {
+          const status = await post(safe, address, "List-Unsubscribe=One-Click", controller.signal);
+          return { ok: status >= 200 && status < 300, status };
+        } catch (error) {
+          lastError = error;
+          if (controller.signal.aborted) break;
+        }
+      }
+      throw lastError;
+    }
+    fetcher ??= fetch;
     const response = await fetcher(safe.href, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },

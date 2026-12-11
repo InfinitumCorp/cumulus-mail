@@ -33,7 +33,7 @@ test("the RU settings file has region ru-central1, Yandex storage, the ru host a
   const env = read("deploy/yandex/ru.env.example");
   const plain = Object.fromEntries(
     env
-      .split("\n")
+      .split(/\r?\n/)
       .filter((line) => /^[A-Z_][A-Z0-9_]*=/.test(line))
       .map((line) => line.split(/=(.*)/s).slice(0, 2)),
   );
@@ -54,10 +54,14 @@ test("the deploy script asks before acting and takes secrets only as Lockbox ref
   assert.match(script, /--environment "MAIL_REGION=ru"/);
   assert.match(script, /--secret "environment-variable=\$\{key\},id=\$\{LOCKBOX_ID\},key=\$\{key\}"/);
   assert.equal(/wrangler|api\.cloudflare\.com/.test(script), false);
+  // Optional Lockbox keys (key rotation) are an allowlist; anything else stops the deploy.
+  assert.match(script, /for key in \$\{LOCKBOX_OPTIONAL_KEYS:-\}; do/);
+  assert.match(script, /MAIL_BLOB_KEYS\|MAIL_BLIND_KEY\|MAIL_SMTP_PASSWORD\|MAIL_DKIM_PRIVATE_KEY\|STRIPE_SECRET_KEY\|STRIPE_WEBHOOK_SECRET\) secret_args\+=/);
+  assert.match(script, /is not an optional key" >&2; exit 1/);
 });
 
 test("the RU deploy workflow is manual, main-only, reviewed, and keeps app secrets in Lockbox", () => {
-  const text = read(".github/workflows/deploy-yandex.yml");
+  const text = read(".github/workflows/deploy-yandex.yml").replace(/\r\n/g, "\n");
   assert.match(text, /\non:\n {2}workflow_dispatch:/);
   assert.equal(/\n {2}(push|pull_request|pull_request_target|schedule|workflow_run):/.test(text), false);
   assert.match(text, /\n {4}environment: production-ru\n/);

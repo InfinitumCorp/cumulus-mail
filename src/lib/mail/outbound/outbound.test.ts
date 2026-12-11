@@ -6,7 +6,7 @@ import type { MailMessage } from "../model.ts";
 import { readSnapshot } from "../records.ts";
 import type { MailboxSnapshot } from "../snapshot.ts";
 import { createSuppressionList } from "../suppression.ts";
-import { createHarness, profile } from "../test-support.ts";
+import { establishedSender, createHarness, profile } from "../test-support.ts";
 import { configureOutbound, outboundEnabled, outboundFromEnv, type OutboundConfig } from "./config.ts";
 import { buildRawMessage } from "./message.ts";
 import { backoffMs, processOutboundQueue } from "./queue.ts";
@@ -200,6 +200,7 @@ test("with the dev transport, external mail is queued, DKIM-signed and sent once
   configureOutbound({ transport, dkim: { selector: "sel1", privateKeyPem: privateKey.export({ type: "pkcs8", format: "pem" }).toString() } });
   const ada = profile("ob-dev", "dev.ob@cumuluscloud.app", "Ada");
   await openMailbox(db, "ob-dev", ada);
+  await establishedSender(db, "ob-dev");
   await writeSnapshot(db, storageFor, "ob-dev", snapshot(ada, [sent("dev-1", "spoof@example.org", "bea@example.org")]));
   assert.equal(transport.sent.length, 1);
   const envelope = transport.sent[0]!;
@@ -229,6 +230,7 @@ test("a transient failure retries with backoff, then bounces; a permanent one bo
   configureOutbound(config);
   const ada = profile("ob-retry", "retry.ob@cumuluscloud.app", "Ada");
   await openMailbox(db, "ob-retry", ada);
+  await establishedSender(db, "ob-retry");
   await writeSnapshot(db, storageFor, "ob-retry", snapshot(ada, [sent("r-1", ada.email, "slow@example.org")]));
   assert.equal(calls.length, 1);
   assert.match((await hopFor("ob-retry", "r-1")) ?? "", /^Retrying after 4\.4\.1\./);
@@ -254,12 +256,35 @@ test("a transient failure retries with backoff, then bounces; a permanent one bo
   assert.deepEqual(bounces.map((row) => [row.message_id, row.status]), [["r-1", "4.4.1"], ["r-2", "5.1.1"]]);
 });
 
+test("a row dropped while it is being sent (its mailbox closed) is not queued again by a 4xx retry", async () => {
+  const { db, storageFor } = harness;
+  configureOutbound(null);
+  const ada = profile("ob-drop", "drop.ob@cumuluscloud.app", "Ada");
+  await openMailbox(db, "ob-drop", ada);
+  await establishedSender(db, "ob-drop");
+  const dropping: OutboundTransport = {
+    name: "dropping",
+    async send(envelope) {
+      // What account.deleted does to the mailbox's queue while this send is in flight.
+      await db.query(`update cumulus_mail.outbound_queue set status = 'failed', raw = '' where tenant_id = $1`, ["ob-drop"]);
+      return envelope.to.map((to) => ({ recipient: to, ok: false, permanent: false, status: "4.4.1", detail: "451 4.4.1 timeout" }));
+    },
+  };
+  const config: OutboundConfig = { transport: dropping, dkim: null };
+  configureOutbound(config);
+  await writeSnapshot(db, storageFor, "ob-drop", snapshot(ada, [sent("drop-1", ada.email, "slow@example.org")]));
+  const rows = await db.query<{ status: string; raw: string }>(`select status, raw from cumulus_mail.outbound_queue where tenant_id = $1`, ["ob-drop"]);
+  assert.deepEqual(rows, [{ status: "failed", raw: "" }]);
+  assert.deepEqual(await processOutboundQueue(db, config, { tenantId: "ob-drop", now: new Date(Date.now() + 24 * 3_600_000) }), { sent: 0, retried: 0, bounced: 0 });
+});
+
 test("attachments go out as multipart/mixed and parse back byte for byte", async () => {
   const { db, storageFor } = harness;
   const transport = createMemoryTransport();
   configureOutbound({ transport, dkim: null });
   const ada = profile("ob-att", "att.ob@cumuluscloud.app", "Ada");
   await openMailbox(db, "ob-att", ada);
+  await establishedSender(db, "ob-att");
   const pdf = new Uint8Array(70_000).map((_, index) => index % 251);
   await writeSnapshot(db, storageFor, "ob-att", snapshot(ada, [
     sent("att-1", ada.email, "bea@example.org", {
@@ -280,7 +305,8 @@ test("attachments go out as multipart/mixed and parse back byte for byte", async
   assert.equal(parsed.text, "Two files ✓");
   assert.deepEqual(parsed.attachments.map((file) => [file.name, file.contentType, file.bytes.byteLength]), [
     ["report.pdf", "application/pdf", 70_000],
-    ["R_sum_ _final_.txt", "application/octet-stream", 3],
+    // The receiver reads the RFC 2231 name (filename*), not the ASCII fallback "R_sum_ _final_.txt".
+    ["Résumé _final_.txt", "application/octet-stream", 3],
   ]);
   assert.deepEqual([...parsed.attachments[0]!.bytes.slice(0, 5)], [0, 1, 2, 3, 4]);
   assert.match(raw, /filename\*=UTF-8''R%C3%A9sum%C3%A9%20_final_.txt/);
@@ -292,6 +318,7 @@ test("two runs at the same time send a queued row once; a row stuck mid-send is 
   const { enqueueOutbound, STALE_SENDING_MS } = await import("./queue.ts");
   const ada = profile("ob-race", "race.ob@cumuluscloud.app", "Ada");
   await openMailbox(db, "ob-race", ada);
+  await establishedSender(db, "ob-race");
   await enqueueOutbound(db, "ob-race", { messageId: "race-1", from: ada.email, recipient: "bea@example.org", raw: "Subject: x\r\n\r\ny\r\n" });
   const sent: string[] = [];
   const slow: OutboundTransport = {
@@ -317,4 +344,13 @@ test("two runs at the same time send a queued row once; a row stuck mid-send is 
   assert.equal((await processOutboundQueue(db, config, { tenantId: "ob-race", now: new Date(claimedAt.getTime() + 60_000) })).sent, 0);
   assert.equal((await processOutboundQueue(db, config, { tenantId: "ob-race", now: new Date(claimedAt.getTime() + STALE_SENDING_MS + 1000) })).sent, 1);
   assert.deepEqual(sent, ["bea@example.org", "cy@example.org"]);
+});
+
+test("Workers dial SMTP with cloudflare:sockets; Node hosts with node:net/node:tls", async () => {
+  const { defaultDial } = await import("./config.ts");
+  const { dialCloudflare } = await import("./cf-socket.ts");
+  const { dialNode } = await import("./node-socket.ts");
+  assert.equal(defaultDial({ CUMULUS_RUNTIME: "cloudflare" }), dialCloudflare);
+  assert.equal(defaultDial({}), dialNode);
+  assert.equal(defaultDial({ CUMULUS_RUNTIME: "node" }), dialNode);
 });

@@ -22,7 +22,7 @@
 import { spawn } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { constants as osConstants } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const APP_ENV_REL_PATH = ".grok/app-env.json";
@@ -104,15 +104,67 @@ export function isMainModule(moduleUrl) {
   }
 }
 
+/**
+ * Quote one argument for a cmd.exe command line (`cmd /d /s /c "…"`). Arguments with no
+ * whitespace or cmd metacharacters pass through unchanged.
+ */
+export function quoteCmdArg(arg) {
+  const value = String(arg);
+  if (value !== "" && !/[\s"&|<>^()%!,;=]/.test(value)) return value;
+  return `"${value.replace(/"/g, '""')}"`;
+}
+
+/**
+ * How to start `command args…` on `platform`.
+ *
+ * On Windows a bare tool name such as `vite` resolves to `node_modules/.bin/vite.cmd`, and
+ * `spawn` cannot run a .cmd/.bat without a shell, so `npm run build`, `dev` and `preview`
+ * died with `spawn vite ENOENT`. There the command goes through cmd.exe, built the way Node's
+ * own `shell: true` builds it (but without the DEP0190 args-with-shell warning). An absolute
+ * path or an explicit .exe/.com still spawns directly, and other platforms are unchanged.
+ */
+export function spawnPlan(command, args, platform = process.platform, env = process.env) {
+  if (platform !== "win32") return { file: command, args, options: {} };
+  const ext = win32.extname(command).toLowerCase();
+  if (ext === ".exe" || ext === ".com" || (win32.isAbsolute(command) && ext !== ".cmd" && ext !== ".bat")) {
+    return { file: command, args, options: {} };
+  }
+  const line = [command, ...args].map(quoteCmdArg).join(" ");
+  return {
+    file: env.ComSpec || env.COMSPEC || "cmd.exe",
+    args: ["/d", "/s", "/c", `"${line}"`],
+    options: { windowsVerbatimArguments: true },
+  };
+}
+
+/**
+ * Split leading `NAME=value` words off the argument list, the way a POSIX shell treats
+ * `NAME=value command …`. package.json scripts put them after the wrapper
+ * (`with-app-env.mjs NITRO_PRESET=node-server vite build`) so the same script runs under
+ * cmd.exe, which has no such syntax. Like the shell form, they override the inherited env.
+ */
+export function splitAssignments(argv) {
+  const assignments = {};
+  let index = 0;
+  for (; index < argv.length; index += 1) {
+    const match = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(argv[index]);
+    if (!match) break;
+    assignments[match[1]] = match[2];
+  }
+  const [command, ...args] = argv.slice(index);
+  return { assignments, command, args };
+}
+
 function main(argv) {
-  const [command, ...args] = argv;
+  const { assignments, command, args } = splitAssignments(argv);
   if (!command) {
-    console.error("usage: node scripts/with-app-env.mjs <command> [args…]");
+    console.error("usage: node scripts/with-app-env.mjs [NAME=value…] <command> [args…]");
     process.exit(2);
   }
   const root = process.env.GROK_APP_ENV_ROOT?.trim() || projectRoot();
-  const env = mergeAppEnv(readAppEnv(root), process.env);
-  const child = spawn(command, args, { stdio: "inherit", env });
+  const env = { ...mergeAppEnv(readAppEnv(root), process.env), ...assignments };
+  const plan = spawnPlan(command, args, process.platform, env);
+  const child = spawn(plan.file, plan.args, { stdio: "inherit", env, ...plan.options });
   // The dev server is long-running and is stopped by signalling this wrapper.
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
     process.on(signal, () => child.kill(signal));

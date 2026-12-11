@@ -19,6 +19,8 @@ export type HealthReport = {
   storage: Check & { kind?: "filesystem" | "s3" };
   /** Migrations in this build not yet recorded in the database's `_migrations` (a count, never names). */
   schema?: Check & { pending?: number };
+  /** Only with `?deep=1`. Milliseconds per check; never a host, a query or an error message. */
+  timings?: Timings;
   time: string;
 };
 
@@ -48,6 +50,9 @@ export async function timed(run: () => Promise<boolean>, timeoutMs = 3000): Prom
   }
 }
 
+/** `?deep=1`: what each check cost, so a slow copy can be told from a broken one. */
+export type Timings = { db: number; storage: number; schema?: number; total: number };
+
 export type HealthDeps = {
   db: () => Promise<boolean>;
   dbSource: () => "postgres" | "pglite";
@@ -58,7 +63,8 @@ export type HealthDeps = {
   now?: () => Date;
 };
 
-export async function healthReport(host: string | null, deps: HealthDeps): Promise<HealthReport> {
+export async function healthReport(host: string | null, deps: HealthDeps, options: { deep?: boolean } = {}): Promise<HealthReport> {
+  const started = Date.now();
   let pending: number | undefined;
   const schemaCheck = deps.pendingMigrations
     ? async () => {
@@ -92,22 +98,45 @@ export async function healthReport(host: string | null, deps: HealthDeps): Promi
     storage: { ...storage, ...(kind ? { kind } : {}) },
     // A reachable database with migrations pending is not "unreachable": report the count, no error.
     ...(schema ? { schema: pending === undefined ? schema : { ok: schema.ok, ms: schema.ms, pending } } : {}),
+    ...(options.deep
+      ? { timings: { db: db.ms, storage: storage.ms, ...(schema ? { schema: schema.ms } : {}), total: Date.now() - started } }
+      : {}),
     time: (deps.now?.() ?? new Date()).toISOString(),
   };
 }
 
 const CACHE_MS = 30_000;
-let cached: { at: number; host: string; report: HealthReport } | undefined;
+type CacheSlot = { at: number; report: Promise<HealthReport> };
+// One slot per kind of call (plain, deep), not per Host header: the checks do not depend on the host, so
+// a caller varying Host (or flipping ?deep) on every request must not get a fresh database and storage
+// probe each time. Only `region` is per host, and it is filled in per request from the shared result.
+let cached: { plain?: CacheSlot; deep?: CacheSlot } = {};
 
-/** The report for a request, reusing one from the last 30 seconds for the same host. */
-export async function cachedHealth(host: string | null, deps: HealthDeps, now = Date.now()): Promise<HealthReport> {
-  const key = host ?? "";
-  if (cached && cached.host === key && now - cached.at < CACHE_MS) return cached.report;
-  const report = await healthReport(host, deps);
-  cached = { at: now, host: key, report };
-  return report;
+/**
+ * The report for a request, reusing one measured in the last 30 seconds. A `?deep=1` call is cached
+ * separately: its whole point is a fresh measurement, so it must not be served a plain one, nor hand
+ * its timings to a plain call. Concurrent calls during a miss share one measurement.
+ */
+export async function cachedHealth(
+  host: string | null,
+  deps: HealthDeps,
+  now = Date.now(),
+  options: { deep?: boolean } = {},
+): Promise<HealthReport> {
+  const kind = options.deep === true ? "deep" : "plain";
+  let slot = cached[kind];
+  if (!slot || now - slot.at >= CACHE_MS) {
+    const report = healthReport(null, deps, { deep: kind === "deep" });
+    slot = { at: now, report };
+    cached[kind] = slot;
+    // A failed measurement is not kept: the next call measures again.
+    report.catch(() => {
+      if (cached[kind] === slot) delete cached[kind];
+    });
+  }
+  return { ...(await slot.report), region: regionFor(host) };
 }
 
 export function resetHealthCache(): void {
-  cached = undefined;
+  cached = {};
 }
