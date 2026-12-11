@@ -27,10 +27,13 @@ export function aliasProblem(alias: string, ownAddress: string, verifiedDomains:
   const local = email.slice(0, at), domain = email.slice(at + 1);
   if (at < 1 || local.length > 64 || !LOCAL_PART.test(local)) return "That address isn't valid.";
   if (domain === platformDomain.toLowerCase()) {
-    const own = ownAddress.toLowerCase().split("@")[0] ?? "";
+    // The name+tag form is yours only when your own address is on this domain: alex@elsewhere.example must not
+    // claim alex+shop@ here, which is the plus address of whoever holds alex@ on the platform.
+    const [ownLocal = "", ownDomain = ""] = ownAddress.toLowerCase().split("@");
+    const own = ownDomain === domain ? ownLocal : "";
     if (RANDOM_LOCAL.test(local)) return null;
     if (own && local.length > own.length + 1 && local.startsWith(`${own}+`)) return null;
-    return `An extra @${domain} address has to be your name, a plus and a word, like ${own}+shop.`;
+    return `An extra @${domain} address has to be your name, a plus and a word, like ${ownLocal}+shop.`;
   }
   if (verifiedDomains.map((d) => d.toLowerCase()).includes(domain)) return null;
   return `Add and verify ${domain} under Domains before using it for an address.`;
