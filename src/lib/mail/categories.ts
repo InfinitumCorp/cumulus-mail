@@ -93,7 +93,14 @@ export function unsubscribeOptions(headers: Record<string, string> | undefined):
       options.push(oneClick ? { kind: "one-click", url: url.href } : { kind: "link", url: url.href });
     } else if (/^mailto:/i.test(target)) {
       const [addressPart, query = ""] = target.slice("mailto:".length).split("?");
-      const address = decodeURIComponent(addressPart ?? "").trim();
+      // The header is the sender's: a malformed escape (`%E0%A4%A`) is skipped, not thrown out of the
+      // subscriptions list or the unsubscribe action.
+      let address: string;
+      try {
+        address = decodeURIComponent(addressPart ?? "").trim();
+      } catch {
+        continue;
+      }
       if (!/^[^\s@<>]+@[^\s@<>]+$/.test(address)) continue;
       const params = new URLSearchParams(query);
       options.push({
