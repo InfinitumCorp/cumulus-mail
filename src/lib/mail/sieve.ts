@@ -88,7 +88,9 @@ export function parseSieve(source: string, folders: CustomFolder[] = []): SieveR
         actions.push({ type: "folder", folder: custom.id });
         continue;
       }
-      if (/^addflag\s+"\\Starred";$/i.test(raw)) {
+      // In a Sieve string a backslash is written doubled (RFC 5228 2.4.2: `addflag "\\Flagged";`, as
+      // exported by other providers); the single-backslash form stays accepted. \Flagged is IMAP's star.
+      if (/^addflag\s+"\\{1,2}(?:Starred|Flagged)";$/i.test(raw)) {
         actions.push({ type: "star" });
         continue;
       }
