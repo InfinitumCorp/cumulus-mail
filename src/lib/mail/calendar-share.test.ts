@@ -44,6 +44,7 @@ test("a shared recurring event keeps its rule and exceptions, and carries DTSTAM
 test("a shared event's start and text carry no control characters, even from a received invite's lone CR", () => {
   const event = { id: "e4", title: "Tea\u0007\u001b", whenLabel: "", where: "", with: "", sort: "2026-11-19T15:00:00.000Z\rATTENDEE:mailto:eve@example.com" };
   const message = shareRequest(event, { name: "Ada", email: "ada@cumuluscloud.app" }, "bea@cumuluscloud.app", "m4");
+  // eslint-disable-next-line no-control-regex
   assert.equal(/[\u0000-\u0008\u000b-\u001f\u007f]/.test(message.body.replace(/\r\n/g, "")), false);
   const lines = message.body.split("\r\n");
   assert.equal(lines.filter((line) => line.startsWith("ATTENDEE")).length, 1);
