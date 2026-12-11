@@ -20,6 +20,7 @@ import { parseSieve } from "@/lib/mail/sieve";
 import { planUsage } from "@/lib/mail/plans";
 import type { MailProfile } from "@/lib/mail/snapshot";
 import { IdSessions } from "./id-sessions";
+import { billingHubUrl, STORAGE_PLANS } from "@/lib/billing/hub";
 
 function sieveProblem(source: string, folders: CustomFolder[]): string {
   if (!source.trim()) return "";
@@ -289,6 +290,14 @@ export function AccountPanel({
               <dt className="text-muted">Plan</dt>
               <dd>
                 {me.plan} · {quotaLabel}
+                <span className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs">
+                  {STORAGE_PLANS.map((plan) => (
+                    <a key={plan.id} className="underline hover:text-ink" href={billingHubUrl("subscribe", { plan: plan.id })}>
+                      {plan.name} · {plan.price}
+                    </a>
+                  ))}
+                  <a className="underline hover:text-ink" href={billingHubUrl("manage")}>Manage subscription</a>
+                </span>
                 {me.limits && usage ? (
                   <ul aria-label="Plan usage" className="mt-3 flex flex-col gap-1 text-xs">
                     {planUsage(me.limits, {
