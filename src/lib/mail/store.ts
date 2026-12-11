@@ -246,11 +246,13 @@ export const useMail = create<MailStore>((set, get) => ({
     // New mail shows up without a click: a quiet refresh every minute and when the tab comes back, skipped
     // while a save is in flight or the tab is hidden, and dropped if the person changed something meanwhile.
     const refresh = async () => {
-      if (pushing > 0 || document.visibilityState !== "visible") return;
+      // A change waiting for a retry is not on the wire (pushing is 0) but is not saved either: taking the
+      // server's copy now would wipe it from the page, and the retry would then save the server's copy.
+      if (pushing > 0 || retryTimer || document.visibilityState !== "visible") return;
       const before = revision;
       try {
         const saved = await getMailbox();
-        if (pushing > 0 || revision !== before) return;
+        if (pushing > 0 || retryTimer || revision !== before) return;
         remember(saved);
         set({ ...saved, syncError: "" });
       } catch (error) {
@@ -291,8 +293,11 @@ export const useMail = create<MailStore>((set, get) => ({
     if (typeof window === "undefined") return;
     try {
       const saved = await getMailbox();
+      // Kept only when it is taken: remembering the server's message ids while an older change is still to be
+      // saved would make that save delete mail that arrived since (the ids would count as known to this tab).
+      if (dirty && (pushing > 0 || retryTimer)) return;
       remember(saved);
-      if (!dirty || pushing === 0) set({ ...saved, syncError: "" });
+      set({ ...saved, syncError: "" });
     } catch (error) {
       set({ syncError: error instanceof Error ? error.message : "Mailbox sync failed" });
     }

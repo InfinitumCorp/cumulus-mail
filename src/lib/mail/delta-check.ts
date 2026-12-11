@@ -34,6 +34,14 @@ export function asDelta(input: unknown): MailboxDelta {
     if (!row.fields || typeof row.fields !== "object" || Array.isArray(row.fields)) throw new Error("Invalid change");
     for (const [key, value] of Object.entries(row.fields)) {
       if (!(DELTA_FIELDS as readonly string[]).includes(key)) throw new Error("Invalid change");
+      if (key === "me") {
+        // Only the display name changes this way; the address, plan and quota stay the server's.
+        const name = value && typeof value === "object" ? (value as { name?: unknown }).name : undefined;
+        if (typeof name !== "string") throw new Error("Invalid change");
+        fields.me = { name: name.slice(0, 200) };
+        continue;
+      }
+      if (key === "geoRouting" && typeof value !== "boolean") throw new Error("Invalid change");
       fields[key] = value;
     }
   }
