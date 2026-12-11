@@ -174,16 +174,20 @@ test("after account.deleted, opening, saving or a domain check never routes the 
   assert.equal((await readSnapshot(harness.db, tenant)).settings?.closedAt, new Date(at).toISOString(), "a client can't clear it");
 });
 
-test("account.deleted revokes the mailbox's IMAP bridge app passwords, as it ends Mail's sessions", async () => {
+test("account.deleted revokes the mailbox's IMAP bridge app passwords and calendar link, as it ends Mail's sessions", async () => {
   const { checkToken, createToken } = await import("./bridge/tokens.ts");
+  const { feedTenant, rotateFeed } = await import("./calendar-feed.ts");
   const env = { MAIL_BRIDGE: "on" };
   const cid = "cid_66666666-6666-4666-8666-666666666666";
   assert.equal(await handleCidEvent(harness.db, { cid, type: "account.created", detail: { username: "imapgone", displayName: "Gone", mailAddress: "imapgone@cumuluscloud.app" }, at }, "cumuluscloud.app"), "provisioned");
   const tenant = (await tenantForCid(harness.db, cid))!;
   const { token } = await createToken(harness.db, tenant, "Thunderbird", { env });
+  const feed = await rotateFeed(harness.db, tenant);
+  assert.equal(await feedTenant(harness.db, feed), tenant);
   assert.equal((await checkToken(harness.db, `Bearer ${token}`, { env })).ok, true);
   assert.equal(await handleCidEvent(harness.db, { cid, type: "account.deleted", detail: {}, at }, "cumuluscloud.app"), "unrouted");
   assert.deepEqual(await checkToken(harness.db, `Bearer ${token}`, { env }), { ok: false, reason: "revoked" });
+  assert.equal(await feedTenant(harness.db, feed), null, "the calendar link no longer opens");
 });
 
 test("a bearer token's tenant is the person's linked Mail user, the same one account events use", async () => {

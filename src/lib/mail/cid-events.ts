@@ -22,6 +22,7 @@ import type { MailQuery } from "./query.ts";
 import { insertMessage, lockMailbox, readSettings, writeSettings } from "./records.ts";
 import { withTransaction } from "./query.ts";
 import { replaceRoutedAddresses } from "./directory.ts";
+import { disableFeed } from "./calendar-feed.ts";
 import { provisionMailbox } from "./seed.ts";
 import { cleanDisplayName } from "./mailbox.ts";
 import { openText, sealText } from "./field-crypto.ts";
@@ -240,8 +241,8 @@ export async function handleCidEvent(db: MailQuery, e: CidEvent, mailDomain: str
   if (e.type === "account.deleted") {
     if (!(await mailboxExists(db, tenantId))) return "no-mailbox";
     // Closed for good: saves, opens and domain checks never route its addresses again (publishRoutes,
-    // provisionMailbox), and Mail's own sign-in sessions for it end, as do its IMAP bridge app passwords
-    // (which read the mailbox without a session). Stored mail is kept.
+    // provisionMailbox), and Mail's own sign-in sessions for it end, as do the credentials that read it
+    // without a session: IMAP bridge app passwords and the calendar subscription link. Stored mail is kept.
     await withTransaction(db, async () => {
       await lockMailbox(db, tenantId);
       const settings = await readSettings(db, tenantId);
@@ -251,6 +252,7 @@ export async function handleCidEvent(db: MailQuery, e: CidEvent, mailDomain: str
         tenantId,
         new Date().toISOString(),
       ]);
+      await disableFeed(db, tenantId);
     });
     try {
       await db.query(`delete from "session" where "userId" = $1`, [tenantId]);
