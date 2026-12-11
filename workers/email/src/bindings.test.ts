@@ -19,7 +19,7 @@ function workerEnv(
     HYPERDRIVE: {
       connectionString: "postgres://db.example:5432/postgres?sslmode=require",
     },
-    SUPABASE_S3_ENDPOINT: "https://ivqiskeziohbbtkcvlun.supabase.co/storage/v1/s3",
+    SUPABASE_S3_ENDPOINT: "https://percackrrhhreusasspr.storage.supabase.co/storage/v1/s3",
     SUPABASE_S3_REGION: "us-east-1",
     SUPABASE_S3_ACCESS_KEY_ID: "key",
     SUPABASE_S3_SECRET_ACCESS_KEY: "secret",
@@ -40,7 +40,7 @@ function workerEnv(
       },
       createDriver(options: { bucket: string; endpoint?: string; forcePathStyle?: boolean }) {
         assert.equal(options.bucket, bucket || "cumulus-mail");
-        assert.equal(options.endpoint, "https://ivqiskeziohbbtkcvlun.supabase.co/storage/v1/s3");
+        assert.equal(options.endpoint, "https://percackrrhhreusasspr.storage.supabase.co/storage/v1/s3");
         assert.equal(options.forcePathStyle, undefined);
         return harness.driver;
       },
@@ -115,7 +115,7 @@ test("sslmode=disable is refused before a connection is opened", async () => {
     () =>
       openWorkerIngest({
         HYPERDRIVE: { connectionString: "postgres://db.example:5432/postgres?sslmode=disable" },
-        SUPABASE_S3_ENDPOINT: "https://ivqiskeziohbbtkcvlun.supabase.co/storage/v1/s3",
+        SUPABASE_S3_ENDPOINT: "https://percackrrhhreusasspr.storage.supabase.co/storage/v1/s3",
         SUPABASE_S3_ACCESS_KEY_ID: "key",
         SUPABASE_S3_SECRET_ACCESS_KEY: "secret",
         MAIL_BLOB_KEY: KEY,
@@ -130,4 +130,52 @@ test("sslmode=disable is refused before a connection is opened", async () => {
     /sslmode=disable/,
   );
   assert.equal(connected, false);
+});
+
+test("the inbound worker accepts the string Hyperdrive actually gives it (<id>.hyperdrive.local, sslmode=disable)", async () => {
+  let connected = "";
+  const opened = await openWorkerIngest({
+    HYPERDRIVE: { connectionString: "postgres://postgres:pw@547414fe3a8b737a87dd17ca93df4b52.hyperdrive.local:5432/postgres?sslmode=disable" },
+    SUPABASE_S3_ENDPOINT: "https://percackrrhhreusasspr.storage.supabase.co/storage/v1/s3",
+    SUPABASE_S3_ACCESS_KEY_ID: "key",
+    SUPABASE_S3_SECRET_ACCESS_KEY: "secret",
+    MAIL_BLOB_KEY: KEY,
+    CUMULUS_ALLOW_SUPABASE: "1",
+    ingestHooks: {
+      connect: async (connectionString: string) => {
+        connected = connectionString;
+        return { query: async () => [], end: async () => undefined };
+      },
+      createDriver: () => ({ kind: "s3", put: async () => undefined, get: async () => new Uint8Array(), delete: async () => undefined, probe: async () => true }),
+    },
+  });
+  assert.match(connected, /hyperdrive\.local/);
+  await opened.close?.();
+});
+
+test("a rotated key ring reaches the worker: new mail is sealed under the current key", async () => {
+  const saved = Object.fromEntries(["MAIL_BLOB_KEY", "MAIL_BLOB_KEYS", "CUMULUS_ALLOW_SUPABASE"].map((k) => [k, process.env[k]]));
+  const harness = await createHarness();
+  const env = { ...workerEnv(harness, { closed: false }), MAIL_BLOB_KEYS: `1:${"cd".repeat(32)},0:${KEY}` };
+  try {
+    await openMailbox(harness.db, "wire-ring", profile("wire-ring", "wire.ring@cumuluscloud.app", "Ring"));
+    const raw = new TextEncoder().encode(
+      ["From: Leah <leah@cumuluscloud.app>", "To: Ring <wire.ring@cumuluscloud.app>", "Subject: Ring", "Content-Type: text/plain", "", PLAIN].join("\r\n"),
+    );
+    const stored = await handleEmail({ from: "leah@cumuluscloud.app", to: "wire.ring@cumuluscloud.app", raw }, env);
+    const rows = await harness.db.query<{ subject: string; raw_key: string }>(
+      `select subject, raw_key from cumulus_mail.messages where tenant_id = $1 and id = $2`,
+      ["wire-ring", stored.stored[0]],
+    );
+    const field = Buffer.from(rows[0]!.subject.slice(4), "base64url");
+    assert.deepEqual([field[0], field[1]], [2, 1], "field: v2 layout, key 1");
+    const blob = await readFile(blobFile(harness.root, "wire-ring", rows[0]!.raw_key));
+    assert.deepEqual([blob[0], blob[1]], [2, 1], "blob: v2 layout, key 1");
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await harness.close();
+  }
 });

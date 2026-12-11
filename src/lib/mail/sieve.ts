@@ -20,9 +20,15 @@ export type SieveRule = {
 
 const FOLDERS = new Set(["inbox", "archive", "trash", "quarantine"]);
 
+/** Drops a `#` comment. A `#` inside a quoted string is text (`"Order #123"`), not a comment. */
 function stripComment(line: string): string {
-  const mark = line.indexOf("#");
-  return mark >= 0 ? line.slice(0, mark) : line;
+  let quoted = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === '"') quoted = !quoted;
+    else if (ch === "#" && !quoted) return line.slice(0, i);
+  }
+  return line;
 }
 
 function fieldOf(header: string): SieveCondition["field"] | null {
@@ -71,8 +77,10 @@ export function parseSieve(source: string, folders: CustomFolder[] = []): SieveR
           actions.push({ type: "label", label: label.slice(0, 80) });
           continue;
         }
-        if (FOLDERS.has(target)) {
-          actions.push({ type: "folder", folder: target as "inbox" | "archive" | "trash" | "quarantine" });
+        // RFC 5228: "INBOX" is case-insensitive; system folder names can't be custom folder names.
+        const system = target.toLowerCase();
+        if (FOLDERS.has(system)) {
+          actions.push({ type: "folder", folder: system as "inbox" | "archive" | "trash" | "quarantine" });
           continue;
         }
         const custom = folderByName(folders, target.startsWith("folder:") ? target.slice("folder:".length) : target);
@@ -105,11 +113,24 @@ function hay(message: MailMessage, field: SieveCondition["field"]): string {
   return [...message.to, ...message.cc].map((person) => `${person.name} ${person.email}`).join(" ").toLowerCase();
 }
 
+/**
+ * `:is` is an exact match (RFC 5228 2.7.1), case-insensitive: the whole subject, or one person's
+ * address, display name or "Name address". It does not match a single word of a longer subject or name.
+ */
+function isExactly(message: MailMessage, field: SieveCondition["field"], value: string): boolean {
+  if (field === "subject") return message.subject.trim().toLowerCase() === value;
+  const people = field === "from" ? [message.from] : [...message.to, ...message.cc];
+  return people.some((person) => {
+    const name = person.name.trim().toLowerCase();
+    const email = person.email.trim().toLowerCase();
+    return email === value || (name !== "" && (name === value || `${name} ${email}` === value));
+  });
+}
+
 function matches(message: MailMessage, condition: SieveCondition): boolean {
-  const value = condition.value.toLowerCase();
-  const text = hay(message, condition.field);
-  if (condition.op === "is") return text.split(/\s+/).includes(value) || text === value;
-  return text.includes(value);
+  const value = condition.value.trim().toLowerCase();
+  if (condition.op === "is") return isExactly(message, condition.field, value);
+  return hay(message, condition.field).includes(condition.value.toLowerCase());
 }
 
 export function applySieve(message: MailMessage, source: string, folders: CustomFolder[] = []): MailMessage {

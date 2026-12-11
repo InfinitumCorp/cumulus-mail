@@ -26,8 +26,13 @@ function hostOf(href: string): string {
   }
 }
 
+/** cumuluscloud.app or one of its subdomains; not a name that merely ends in it (evilcumuluscloud.app). */
+function isCumulusHost(host: string): boolean {
+  return host === "cumuluscloud.app" || host.endsWith(".cumuluscloud.app");
+}
+
 function lookalike(host: string): boolean {
-  if (!host || host === "cumuluscloud.app" || host.endsWith(".cumuluscloud.app")) return false;
+  if (!host || isCumulusHost(host)) return false;
   const squashed = host.replace(/[^a-z0-9]/g, "");
   return squashed.includes("cumuluscloud") || squashed.includes("cumulusmail");
 }
@@ -35,7 +40,8 @@ function lookalike(host: string): boolean {
 export function classifyLink(href: string): LinkCheck {
   const host = hostOf(href);
   if (!host) return { href, suspicious: true, reason: "This link is not a valid web address." };
-  if (host.startsWith("xn--")) return { href, suspicious: true, reason: "This link uses punycode. Check the real name before opening it." };
+  // Any label, not just the first: login.xn--pple-43d.com hides a Cyrillic "apple" in its second one.
+  if (host.split(".").some((label) => label.startsWith("xn--"))) return { href, suspicious: true, reason: "This link uses punycode. Check the real name before opening it." };
   if (lookalike(host)) return { href, suspicious: true, reason: "This domain imitates Cumulus. It is not cumuluscloud.app." };
   if (href.includes("@") && href.includes("://")) {
     const user = href.split("://")[1]?.split("@")[0] ?? "";
@@ -48,7 +54,8 @@ export function classifyLink(href: string): LinkCheck {
 export function stripRemoteImages(html: string): { html: string; blocked: number } {
   let blocked = 0;
   const htmlOut = html.replace(/<img\b[^>]*>/gi, (tag) => {
-    if (!/\ssrc\s*=\s*["']?https?:/i.test(tag) && !/\ssrc\s*=\s*https?:/i.test(tag)) return tag;
+    // http(s) and protocol-relative (//host/x.png) sources are remote; data: and cid: are not.
+    if (!/\ssrc\s*=\s*(?:["']\s*)?(?:https?:|\/\/)/i.test(tag)) return tag;
     blocked += 1;
     return "";
   });
@@ -72,7 +79,7 @@ export function assessPhishing(message: MailMessage): { verdict: "ok" | "review"
     if (check.suspicious && check.reason) reasons.push(check.reason);
   }
   const urgent = /password|verify your|urgent|suspended|wire transfer/i.test(`${message.subject}\n${message.body}`);
-  if (urgent && links.some((link) => !hostOf(link).endsWith("cumuluscloud.app"))) {
+  if (urgent && links.some((link) => !isCumulusHost(hostOf(link)))) {
     reasons.push("The message asks for urgent action and links off Cumulus.");
   }
   const images = stripRemoteImages(message.body);

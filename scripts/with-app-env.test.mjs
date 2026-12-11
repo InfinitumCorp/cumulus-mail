@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -10,7 +10,10 @@ import {
   mergeAppEnv,
   parseAppEnv,
   projectRoot,
+  quoteCmdArg,
   readAppEnv,
+  spawnPlan,
+  splitAssignments,
 } from "./with-app-env.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -119,11 +122,22 @@ test("a signal-killed command is never reported as success", async () => {
   );
 });
 
-test("the CLI still runs when invoked through a symlinked path", async () => {
+test("the CLI still runs when invoked through a symlinked path", async (t) => {
   // node realpaths import.meta.url but not process.argv[1], so a raw comparison
   // turns the wrapper into a no-op that exits 0 without starting anything.
   const link = join(mkdtempSync(join(tmpdir(), "app-env-link-")), "scripts");
-  symlinkSync(join(projectRoot(), "scripts"), link);
+  try {
+    symlinkSync(join(projectRoot(), "scripts"), link);
+  } catch (err) {
+    // Directory symlinks need the SeCreateSymbolicLinkPrivilege; without it
+    // (Windows, no Developer Mode / admin) the mechanism itself is unavailable,
+    // so the test cannot run — skip it honestly instead of failing.
+    if (err.code === "EPERM" || err.code === "EACCES" || err.code === "ENOTSUP") {
+      t.skip(`directory symlinks not permitted (${err.code})`);
+      return;
+    }
+    throw err;
+  }
   const root = makeWorkspace('{"VITE_AUTH_ENABLED":"false"}');
   const env = { ...process.env, GROK_APP_ENV_ROOT: root };
   delete env.VITE_AUTH_ENABLED;
@@ -133,4 +147,66 @@ test("the CLI still runs when invoked through a symlinked path", async () => {
     { env },
   );
   assert.equal(stdout, "false");
+});
+
+test("off Windows the command spawns as given", () => {
+  assert.deepEqual(spawnPlan("vite", ["build"], "linux"), { file: "vite", args: ["build"], options: {} });
+  assert.deepEqual(spawnPlan("vite", ["dev"], "darwin"), { file: "vite", args: ["dev"], options: {} });
+});
+
+test("on Windows a bare tool name goes through cmd.exe so vite.cmd resolves", () => {
+  const plan = spawnPlan("vite", ["dev", "--host", "0.0.0.0", "--port", "8080"], "win32", {
+    ComSpec: String.raw`C:\Windows\system32\cmd.exe`,
+  });
+  assert.equal(plan.file, String.raw`C:\Windows\system32\cmd.exe`);
+  assert.deepEqual(plan.args, ["/d", "/s", "/c", '"vite dev --host 0.0.0.0 --port 8080"']);
+  assert.deepEqual(plan.options, { windowsVerbatimArguments: true });
+  assert.equal(spawnPlan("vite", [], "win32", {}).file, "cmd.exe");
+});
+
+test("on Windows an absolute program or an .exe spawns directly", () => {
+  const node = String.raw`C:\Program Files\nodejs\node.exe`;
+  assert.deepEqual(spawnPlan(node, ["-v"], "win32", {}), { file: node, args: ["-v"], options: {} });
+  assert.deepEqual(spawnPlan("git.exe", ["status"], "win32", {}).file, "git.exe");
+  assert.equal(spawnPlan(String.raw`C:\tools\run.cmd`, [], "win32", {}).file, "cmd.exe");
+  assert.equal(spawnPlan(String.raw`C:\tools\node`, [], "win32", {}).file, String.raw`C:\tools\node`);
+});
+
+test("cmd.exe arguments are quoted only when needed", () => {
+  assert.equal(quoteCmdArg("build"), "build");
+  assert.equal(quoteCmdArg("--port"), "--port");
+  assert.equal(quoteCmdArg(""), '""');
+  assert.equal(quoteCmdArg(String.raw`C:\Program Files\x`), String.raw`"C:\Program Files\x"`);
+  assert.equal(quoteCmdArg('say "hi"'), '"say ""hi"""');
+  assert.equal(quoteCmdArg("a&b"), '"a&b"');
+});
+
+test("leading NAME=value words become env assignments, the rest is the command", () => {
+  assert.deepEqual(splitAssignments(["NITRO_PRESET=node-server", "vite", "build"]), {
+    assignments: { NITRO_PRESET: "node-server" },
+    command: "vite",
+    args: ["build"],
+  });
+  assert.deepEqual(splitAssignments(["A=1", "B=", "node", "x=y"]), {
+    assignments: { A: "1", B: "" },
+    command: "node",
+    args: ["x=y"],
+  });
+  assert.deepEqual(splitAssignments(["vite", "build"]), { assignments: {}, command: "vite", args: ["build"] });
+  assert.equal(splitAssignments(["A=1"]).command, undefined);
+});
+
+test("an assignment reaches the command and beats the inherited value", async () => {
+  const { stdout } = await execFileAsync(
+    process.execPath,
+    [WRAPPER, "NITRO_PRESET=node-server", process.execPath, "-e", "process.stdout.write(process.env.NITRO_PRESET)"],
+    { env: { ...process.env, NITRO_PRESET: "vercel" } },
+  );
+  assert.equal(stdout, "node-server");
+});
+
+test("build:node and build:workers set their preset through the wrapper (no POSIX-only prefix)", () => {
+  const { scripts } = JSON.parse(readFileSync(join(projectRoot(), "package.json"), "utf8"));
+  assert.equal(scripts["build:node"], "node scripts/with-app-env.mjs NITRO_PRESET=node-server vite build");
+  assert.equal(scripts["build:workers"], "node scripts/with-app-env.mjs NITRO_PRESET=cloudflare-module vite build");
 });

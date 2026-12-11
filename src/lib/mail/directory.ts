@@ -35,6 +35,73 @@ export async function publishAddress(db: MailQuery, tenantId: string, address: s
   );
 }
 
+/**
+ * A mailbox's own address is its own: any other mailbox's route for it (an alias someone took before this person's
+ * Cumulus://ID existed) is removed, and this mailbox's route published. Run when a mailbox is provisioned or opened.
+ */
+export async function claimOwnAddress(db: MailQuery, tenantId: string, address: string): Promise<void> {
+  assertTenantId(tenantId);
+  const email = address.trim().toLowerCase();
+  const domain = addressDomain(email);
+  if (!domain) return;
+  const rows = await db.query<{ tenant_id: string; address_bidx: string }>(
+    `select tenant_id, address_bidx from cumulus_mail.address_routes where domain = $1 and tenant_id <> $2`,
+    [domain, tenantId],
+  );
+  for (const row of rows) {
+    try {
+      assertTenantId(row.tenant_id);
+    } catch {
+      continue;
+    }
+    if (addressBlind(row.tenant_id, email) === row.address_bidx) {
+      await db.query(`delete from cumulus_mail.address_routes where domain = $1 and tenant_id = $2 and address_bidx = $3`, [domain, row.tenant_id, row.address_bidx]);
+      // And the alias itself, so a later save of that mailbox can't publish it again (say after this owner's
+      // account is deleted and its own route cleared).
+      await db.query(`delete from cumulus_mail.aliases where tenant_id = $1 and address_bidx = $2`, [row.tenant_id, row.address_bidx]);
+    }
+  }
+  await publishAddress(db, tenantId, email);
+}
+
+/** How long a mailbox's own-address claim stands before an open checks the domain's routes again. */
+export const OWN_ADDRESS_RECHECK_MS = 10 * 60_000;
+const ownClaims = new Map<string, number>();
+
+/**
+ * claimOwnAddress, as every mailbox open runs it, without scanning the domain's routes on every request:
+ * when this process claimed the address in the last OWN_ADDRESS_RECHECK_MS and the mailbox's own route is
+ * still there (one primary-key lookup), nothing needs doing. Saves and alias checks never route a mailbox's
+ * own address to anyone else, so the full check is a periodic repair, not a per-request need.
+ */
+export async function keepOwnAddress(db: MailQuery, tenantId: string, address: string, now = Date.now()): Promise<void> {
+  assertTenantId(tenantId);
+  const email = address.trim().toLowerCase();
+  const key = `${tenantId}\0${email}`;
+  const at = ownClaims.get(key);
+  if (at !== undefined && now - at < OWN_ADDRESS_RECHECK_MS && (await hasOwnRoute(db, tenantId, email))) return;
+  await claimOwnAddress(db, tenantId, email);
+  if (ownClaims.size >= 10_000) ownClaims.clear();
+  ownClaims.set(key, now);
+}
+
+/** Whether this mailbox's own route row for the address exists: one primary-key lookup, no domain scan. */
+export async function hasOwnRoute(db: MailQuery, tenantId: string, address: string): Promise<boolean> {
+  const email = address.trim().toLowerCase();
+  const domain = addressDomain(email);
+  if (!domain) return false;
+  const own = await db.query<{ tenant_id: string }>(
+    `select tenant_id from cumulus_mail.address_routes where domain = $1 and tenant_id = $2 and address_bidx = $3`,
+    [domain, tenantId, addressBlind(tenantId, email)],
+  );
+  return own.length > 0;
+}
+
+/** Forget recent own-address claims (tests). */
+export function resetOwnAddressClaims(): void {
+  ownClaims.clear();
+}
+
 /** Replace every routed address for one tenant. The mailbox address is included. */
 export async function replaceRoutedAddresses(db: MailQuery, tenantId: string, addresses: string[]): Promise<void> {
   assertTenantId(tenantId);
@@ -73,6 +140,13 @@ export async function findTenantByAddress(db: MailQuery, address: string): Promi
   const domain = addressDomain(email);
   if (!domain) return null;
   return matchRoute(db, catchAllAddress(domain));
+}
+
+/** The mailbox that owns this exact address (or its +tag base), never a domain's catch-all. */
+export async function findOwnerOfAddress(db: MailQuery, address: string): Promise<string | null> {
+  const email = address.trim().toLowerCase();
+  if (!email) return null;
+  return (await matchRoute(db, email)) ?? (stripPlus(email) !== email ? matchRoute(db, stripPlus(email)) : null);
 }
 
 export async function addressOwnedByOther(db: MailQuery, address: string, tenantId: string): Promise<boolean> {

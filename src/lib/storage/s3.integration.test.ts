@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createS3Driver, newBlobId } from "./driver.ts";
+import { assertIntegrationTarget } from "./supabase-guard.ts";
 
 const endpoint = process.env.MAIL_S3_ENDPOINT?.trim();
 const ready = Boolean(endpoint);
+// Never against a project people use: a Supabase project only when the run names it (supabase-guard.ts).
+assertIntegrationTarget("S3 integration test", [endpoint]);
 
 test("the S3 driver stores and reads bytes on a local S3 endpoint", { skip: ready || process.env.CI ? false : "MinIO is not configured" }, async () => {
   if (!endpoint) throw new Error("MAIL_S3_ENDPOINT is required when CI runs the S3 service");

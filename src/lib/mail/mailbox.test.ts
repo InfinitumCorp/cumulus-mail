@@ -4,7 +4,7 @@ import { TenantAccessError } from "../storage/adapter.ts";
 import { findTenantByAddress } from "./directory.ts";
 import { openMailbox, readAttachment, writeSnapshot } from "./mailbox.ts";
 import { rejectCallerTenant } from "./snapshot.ts";
-import { readSnapshot, replaceMailboxContents } from "./records.ts";
+import { insertAttachment, insertMessage, readSnapshot, replaceMailboxContents } from "./records.ts";
 import { createHarness, profile } from "./test-support.ts";
 import type { MailMessage } from "./model.ts";
 import { bytesToBase64 } from "./bytes.ts";
@@ -114,7 +114,7 @@ test("the server enforces the address limit, but keeps mailboxes that already we
     const me = profile("alias-cap", "cap@cumuluscloud.app", "Cap");
     await openMailbox(harness.db, "alias-cap", me);
     const base = await readSnapshot(harness.db, "alias-cap");
-    const many = (n: number) => Array.from({ length: n }, (_, index) => `cap.alias${index}@cumuluscloud.app`);
+    const many = (n: number) => Array.from({ length: n }, (_, index) => `cap+alias${index}@cumuluscloud.app`);
     const saved = await writeSnapshot(harness.db, harness.storageFor, "alias-cap", { ...base, aliases: many(MAX_ALIASES) });
     assert.equal(saved.aliases.length, MAX_ALIASES);
     await assert.rejects(
@@ -123,7 +123,7 @@ test("the server enforces the address limit, but keeps mailboxes that already we
     );
     assert.equal((await readSnapshot(harness.db, "alias-cap")).aliases.length, MAX_ALIASES);
     // Duplicates and the mailbox's own address do not count toward the limit.
-    const dupes = [...many(MAX_ALIASES), "CAP.ALIAS0@cumuluscloud.app", me.email];
+    const dupes = [...many(MAX_ALIASES), "CAP+ALIAS0@cumuluscloud.app", me.email];
     assert.equal((await writeSnapshot(harness.db, harness.storageFor, "alias-cap", { ...saved, aliases: dupes })).aliases.length, MAX_ALIASES);
 
     // A mailbox stored with more than the limit before this check existed can still save, but not grow.
@@ -164,6 +164,267 @@ test("the server refuses a fourth custom domain instead of silently dropping it"
     // Removing one makes room again.
     const fewer = await writeSnapshot(harness.db, harness.storageFor, "dom-cap", { ...saved, settings: { ...saved.settings!, domains: three.slice(1) } });
     assert.deepEqual(fewer.settings?.domains.map((item) => item.domain), ["b.example", "c.example"]);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("a save never deletes mail the client did not know about (it arrived after the tab loaded)", async () => {
+  const { db, storageFor } = harness;
+  const tenant = "save-keeps-new";
+  await openMailbox(db, tenant, profile(tenant, `${tenant}@cumuluscloud.app`, "Ada"));
+  await writeSnapshot(db, storageFor, tenant, { ...(await readSnapshot(db, tenant)), messages: [letter({ id: "old-1", folder: "inbox" }), letter({ id: "old-2", folder: "inbox" })] });
+
+  // The tab loads the mailbox...
+  const loaded = await readSnapshot(db, tenant);
+  const knownIds = loaded.messages.map((m) => m.id);
+
+  // ...then new mail arrives on the server, with its raw message and an attachment.
+  const storage = storageFor(tenant);
+  const raw = await storage.put(new TextEncoder().encode("From: x@example.com\r\n\r\nnew mail"));
+  const file = await storage.put(new TextEncoder().encode("attached"));
+  await insertMessage(db, tenant, letter({ id: "arrived", folder: "inbox", subject: "Arrived meanwhile", unread: true }), raw.blobId);
+  await insertAttachment(db, tenant, "arrived", { id: "att-arrived", name: "a.txt", size: 8, contentType: "text/plain", sha256: file.sha256, objectKey: file.blobId });
+
+  // The person stars a message in the stale tab: the save keeps the new mail, its raw message and file.
+  const starred = loaded.messages.map((m) => (m.id === "old-1" ? { ...m, starred: true } : m));
+  const saved = await writeSnapshot(db, storageFor, tenant, { ...loaded, messages: starred, knownIds });
+  const ids = saved.messages.map((m) => m.id).sort();
+  assert.deepEqual(ids, ["arrived", "old-1", "old-2"]);
+  assert.equal(saved.messages.find((m) => m.id === "old-1")?.starred, true);
+  const arrived = saved.messages.find((m) => m.id === "arrived");
+  assert.equal(arrived?.subject, "Arrived meanwhile");
+  assert.equal(arrived?.attachments?.[0]?.name, "a.txt");
+  assert.ok(await storage.get(raw.blobId), "the raw message is still stored");
+  assert.ok(await readAttachment(db, storage, tenant, "arrived", "att-arrived"), "the attachment still opens");
+
+  // Deleting a message the client knew about still deletes it.
+  const after = saved.messages.filter((m) => m.id !== "old-2");
+  const again = await writeSnapshot(db, storageFor, tenant, { ...saved, messages: after, knownIds: saved.messages.map((m) => m.id) });
+  assert.deepEqual(again.messages.map((m) => m.id).sort(), ["arrived", "old-1"]);
+
+  // A client that has not loaded yet (knownIds empty) cannot delete anything.
+  const blindSave = await writeSnapshot(db, storageFor, tenant, { ...again, messages: [], knownIds: [] });
+  assert.deepEqual(blindSave.messages.map((m) => m.id).sort(), ["arrived", "old-1"]);
+});
+
+test("an older client without knownIds still replaces the mailbox (unchanged behaviour)", async () => {
+  const { db, storageFor } = harness;
+  const tenant = "save-legacy";
+  await openMailbox(db, tenant, profile(tenant, `${tenant}@cumuluscloud.app`, "Ada"));
+  await writeSnapshot(db, storageFor, tenant, { ...(await readSnapshot(db, tenant)), messages: [letter({ id: "keep", folder: "inbox" }), letter({ id: "drop", folder: "inbox" })] });
+  const loaded = await readSnapshot(db, tenant);
+  const saved = await writeSnapshot(db, storageFor, tenant, { ...loaded, messages: loaded.messages.filter((m) => m.id !== "drop") });
+  assert.deepEqual(saved.messages.map((m) => m.id), ["keep"]);
+});
+
+test("a stale tab's save keeps the auto-reply history and unsubscribes the server recorded meanwhile", async () => {
+  const { db, storageFor } = harness;
+  const { readSettings, writeSettings } = await import("./records.ts");
+  const { keepServerNotes, noteAutoReply, noteUnsubscribed } = await import("./settings.ts");
+  const tenant = "save-keeps-notes";
+  await openMailbox(db, tenant, profile(tenant, `${tenant}@cumuluscloud.app`, "Ada"));
+  const loaded = await readSnapshot(db, tenant);
+
+  // While the tab is open, the server sends an auto-reply and records a one-click unsubscribe.
+  const now = new Date("2026-11-17T09:00:00Z");
+  await writeSettings(db, tenant, noteUnsubscribed(noteAutoReply(await readSettings(db, tenant), "bob@example.com", now), "news@shop.example", "one-click", now));
+
+  // The tab saves its older settings (with its own new unsubscribe).
+  const tabSettings = noteUnsubscribed(loaded.settings!, "promo@other.example", "mailto", new Date("2026-11-17T09:05:00Z"));
+  const saved = await writeSnapshot(db, storageFor, tenant, { ...loaded, settings: tabSettings, knownIds: loaded.messages.map((m) => m.id) });
+  assert.ok(saved.settings?.autoReply.sent.some((key) => key.startsWith("bob@example.com|")), "the auto-reply is still recorded");
+  assert.deepEqual(saved.settings?.unsubscribed.map((u) => u.key).sort(), ["news@shop.example", "promo@other.example"]);
+
+  // The merge itself: union, newest entry per key, never more than 200.
+  const merged = keepServerNotes(
+    { ...tabSettings, unsubscribed: [{ key: "a", at: "2026-01-01T00:00:00Z", method: "one-click" }] },
+    { ...tabSettings, unsubscribed: [{ key: "a", at: "2026-02-01T00:00:00Z", method: "mailto" }] },
+  );
+  assert.deepEqual(merged.unsubscribed, [{ key: "a", at: "2026-02-01T00:00:00Z", method: "mailto" }]);
+});
+
+test("a stale tab's save cannot undo a server-side change: released sends and delivery reports keep the server's version", async () => {
+  const { db, storageFor } = harness;
+  const { releaseScheduledMail } = await import("./release.ts");
+  const { writeDelivery } = await import("./records.ts");
+  const tenant = "save-server-wins";
+  await openMailbox(db, tenant, profile(tenant, `${tenant}@cumuluscloud.app`, "Ada"));
+  const scheduleAt = "2099-01-01T09:00:00.000Z";
+  await writeSnapshot(db, storageFor, tenant, {
+    ...(await readSnapshot(db, tenant)),
+    messages: [
+      letter({ id: "plan", folder: "drafts", subject: "Scheduled", extra: { scheduleAt } }),
+      letter({ id: "sent-1", folder: "sent", subject: "Out" }),
+      letter({ id: "note", folder: "inbox" }),
+    ],
+  });
+
+  // The tab loads...
+  const loaded = await readSnapshot(db, tenant);
+  const knownIds = loaded.messages.map((m) => m.id);
+  const knownRevs = loaded.revs ?? {};
+
+  // ...then the server releases the scheduled send and records a delivery report for the other one.
+  await releaseScheduledMail(db, storageFor, Date.parse(scheduleAt) + 60_000);
+  await writeDelivery(db, tenant, "sent-1", [{ email: "x@example.com", status: "outbound", detail: "Bounced: 550 no such user" }]);
+  const server = await readSnapshot(db, tenant);
+  assert.equal(server.messages.find((m) => m.id === "plan")?.folder, "sent");
+  assert.ok((server.revs?.plan ?? 0) > (knownRevs.plan ?? 0), "the release bumped the rev");
+
+  // The stale tab stars an unrelated message and saves its old copies of the other two.
+  const stale = loaded.messages.map((m) => (m.id === "note" ? { ...m, starred: true } : m));
+  const saved = await writeSnapshot(db, storageFor, tenant, { ...loaded, messages: stale, knownIds, knownRevs });
+  const byId = new Map(saved.messages.map((m) => [m.id, m]));
+  assert.equal(byId.get("plan")?.folder, "sent", "the released send stays sent");
+  assert.equal(byId.get("sent-1")?.delivery?.[0]?.detail, "Bounced: 550 no such user", "the delivery report stays");
+  assert.equal(byId.get("note")?.starred, true, "the tab's own change is saved");
+  assert.equal(saved.revs?.plan, server.revs?.plan, "revs survive the save");
+
+  // Leaving out a message the server changed meanwhile does not delete it either.
+  const dropped = await writeSnapshot(db, storageFor, tenant, {
+    ...loaded,
+    messages: stale.filter((m) => m.id !== "sent-1"),
+    knownIds,
+    knownRevs,
+  });
+  assert.ok(dropped.messages.some((m) => m.id === "sent-1"));
+
+  // With the current revs (the tab reloaded), the person's edits to those messages apply again.
+  const fresh = await readSnapshot(db, tenant);
+  const edited = await writeSnapshot(db, storageFor, tenant, {
+    ...fresh,
+    messages: fresh.messages.map((m) => (m.id === "plan" ? { ...m, starred: true } : m)),
+    knownIds: fresh.messages.map((m) => m.id),
+    knownRevs: fresh.revs ?? {},
+  });
+  assert.equal(edited.messages.find((m) => m.id === "plan")?.starred, true);
+  assert.equal(edited.messages.find((m) => m.id === "plan")?.folder, "sent");
+});
+
+test("an older client without knownRevs still overwrites (unchanged behaviour); knownRevs must be a map of counts", async () => {
+  const { db, storageFor } = harness;
+  const { writeDelivery } = await import("./records.ts");
+  const { isRevMap } = await import("./mailbox.ts");
+  const tenant = "save-legacy-revs";
+  await openMailbox(db, tenant, profile(tenant, `${tenant}@cumuluscloud.app`, "Ada"));
+  await writeSnapshot(db, storageFor, tenant, { ...(await readSnapshot(db, tenant)), messages: [letter({ id: "out", folder: "sent" })] });
+  const loaded = await readSnapshot(db, tenant);
+  await writeDelivery(db, tenant, "out", [{ email: "x@example.com", status: "outbound", detail: "Bounced: 550" }]);
+  const saved = await writeSnapshot(db, storageFor, tenant, { ...loaded, knownIds: loaded.messages.map((m) => m.id) });
+  assert.deepEqual(saved.messages[0]?.delivery, loaded.messages[0]?.delivery, "the stale copy is written, as before");
+  assert.notEqual(saved.messages[0]?.delivery?.[0]?.detail, "Bounced: 550");
+
+  assert.equal(isRevMap({ a: 1, b: 0 }), true);
+  for (const bad of [null, [], { a: -1 }, { a: 1.5 }, { a: "2" }]) assert.equal(isRevMap(bad), false, JSON.stringify(bad));
+});
+
+test("an alias must be the owner's name plus a word (or Mail's random form) on the platform domain, or on a verified domain", async () => {
+  const { readSettings, writeSettings } = await import("./records.ts");
+  const { db, storageFor } = harness;
+  const base = await openMailbox(db, "alias-own", profile("alias-own", "alias.own@cumuluscloud.app", "Own"));
+  const saved = await writeSnapshot(db, storageFor, "alias-own", { ...base, aliases: ["alias.own+two@cumuluscloud.app"] });
+  assert.deepEqual(saved.aliases, ["alias.own+two@cumuluscloud.app"]);
+  for (const claim of ["postmaster@cumuluscloud.app", "abuse+x@cumuluscloud.app", "ceo@acme.example", "x@gmail.com"]) {
+    await assert.rejects(
+      () => writeSnapshot(db, storageFor, "alias-own", { ...saved, aliases: [...saved.aliases, claim] }),
+      /plus and a word|verify/,
+      claim,
+    );
+  }
+  // Their own domain once verified (the server's flag, not the client's): allowed.
+  const settings = await readSettings(db, "alias-own");
+  await writeSettings(db, "alias-own", {
+    ...settings,
+    domains: [{ domain: "own.example", catchAll: false, verified: false, txtName: "_cumulus.own.example", txtValue: "x" }],
+  });
+  const unverified = await readSnapshot(db, "alias-own");
+  await assert.rejects(() => writeSnapshot(db, storageFor, "alias-own", { ...unverified, aliases: ["me@own.example"] }), /plus and a word|verify/);
+  await writeSettings(db, "alias-own", {
+    ...settings,
+    domains: [{ domain: "own.example", catchAll: false, verified: true, txtName: "_cumulus.own.example", txtValue: "x" }],
+  });
+  const verified = await readSnapshot(db, "alias-own");
+  assert.deepEqual((await writeSnapshot(db, storageFor, "alias-own", { ...verified, aliases: ["me@own.example"] })).aliases, ["me@own.example"]);
+});
+
+test("a save over the contact, task, rule or brief limits is refused; an import keeps the first ones", async () => {
+  const { MAX_CONTACTS, MAX_RULES, MAX_TASKS, MAX_BRIEFS } = await import("./mailbox.ts");
+  const { exportMailbox, importMailbox } = await import("./backup.ts");
+  const harness = await createHarness();
+  try {
+    await openMailbox(harness.db, "row-cap", profile("row-cap", "rowcap@cumuluscloud.app", "Row"));
+    const base = await readSnapshot(harness.db, "row-cap");
+    const contact = (index: number) => ({ id: `c${index}`, name: `C ${index}`, email: `c${index}@example.org`, org: "", note: "" });
+    const task = (index: number) => ({ id: `t${index}`, title: "T", detail: "", done: false });
+    const rule = (index: number) => ({ id: `r${index}`, from: "x@example.org", action: "star" as const });
+    function tooMany<T>(count: number, make: (index: number) => T): T[] {
+      return Array.from({ length: count + 1 }, (_, index) => make(index));
+    }
+    await assert.rejects(() => writeSnapshot(harness.db, harness.storageFor, "row-cap", { ...base, contacts: tooMany(MAX_CONTACTS, contact) }), /up to 10000 contacts/);
+    await assert.rejects(() => writeSnapshot(harness.db, harness.storageFor, "row-cap", { ...base, tasks: tooMany(MAX_TASKS, task) }), /up to 5000 tasks/);
+    await assert.rejects(() => writeSnapshot(harness.db, harness.storageFor, "row-cap", { ...base, rules: tooMany(MAX_RULES, rule) }), /up to 500 rules/);
+    const briefs = Object.fromEntries(Array.from({ length: MAX_BRIEFS + 1 }, (_, index) => [`b${index}`, "x"]));
+    await assert.rejects(() => writeSnapshot(harness.db, harness.storageFor, "row-cap", { ...base, briefs }), /up to 1000 briefs/);
+
+    const backup = await exportMailbox(harness.db, harness.storageFor("row-cap"), "row-cap");
+    const restored = await importMailbox(harness.db, harness.storageFor, "row-cap", {
+      ...backup,
+      rules: [...tooMany(MAX_RULES, rule), { id: "bad", from: "y@example.org", action: "delete" as never }],
+      signature: "s".repeat(5000),
+    });
+    assert.equal(restored.rules.length, MAX_RULES);
+    assert.equal(restored.rules.some((item) => item.id === "bad"), false);
+    assert.equal(restored.signature.length, 4000);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("an id sent twice in contacts, tasks or rules is saved once (the last copy), not a failed save", async () => {
+  const harness = await createHarness();
+  try {
+    await openMailbox(harness.db, "dup-ids", profile("dup-ids", "dupids@cumuluscloud.app", "Dup"));
+    const base = await readSnapshot(harness.db, "dup-ids");
+    const saved = await writeSnapshot(harness.db, harness.storageFor, "dup-ids", {
+      ...base,
+      contacts: [
+        { id: "c1", name: "First", email: "a@example.org", org: "", note: "" },
+        { id: "c1", name: "Second", email: "a@example.org", org: "", note: "" },
+      ],
+      tasks: [
+        { id: "t1", title: "Old", detail: "", done: false },
+        { id: "t1", title: "New", detail: "", done: true },
+      ],
+      rules: [
+        { id: "r1", from: "x@example.org", action: "star" },
+        { id: "r1", from: "y@example.org", action: "archive" },
+      ],
+    });
+    assert.deepEqual(saved.contacts.map((item) => item.name), ["Second"]);
+    assert.deepEqual(saved.tasks.map((item) => item.title), ["New"]);
+    assert.deepEqual(saved.rules.map((item) => item.from), ["y@example.org"]);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("contact, task and rule fields that aren't text are stored empty instead of failing the save", async () => {
+  const harness = await createHarness();
+  try {
+    await openMailbox(harness.db, "odd-fields", profile("odd-fields", "oddfields@cumuluscloud.app", "Odd"));
+    const base = await readSnapshot(harness.db, "odd-fields");
+    const saved = await writeSnapshot(harness.db, harness.storageFor, "odd-fields", {
+      ...base,
+      contacts: [{ id: "c1", name: "Ada", email: "ada@example.org", org: null, phone: 42 } as never],
+      tasks: [{ id: "t1", title: "Call", done: "yes", messageId: { x: 1 } } as never],
+      rules: [{ id: "r1", from: "x@example.org", action: "label", label: 7 } as never],
+    });
+    assert.equal(saved.contacts[0]?.name, "Ada");
+    assert.equal(saved.contacts[0]?.note, "");
+    assert.equal(saved.tasks[0]?.done, false);
+    assert.equal(saved.tasks[0]?.detail, "");
+    assert.equal(saved.rules[0]?.from, "x@example.org");
   } finally {
     await harness.close();
   }

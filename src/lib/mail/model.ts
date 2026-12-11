@@ -1,3 +1,5 @@
+import { DEFAULT_PLAN, PLANS } from "./plans.ts";
+
 export const ME = {
   name: "Alex Reid",
   email: "alex@cumuluscloud.app",
@@ -8,8 +10,8 @@ export const ME = {
 
 export type Person = { name: string; email: string };
 
-/** Addresses (aliases) per mailbox. The client checks this for a quick message; the server enforces it. */
-export const MAX_ALIASES = 15;
+/** Addresses (aliases) on the default plan. The server checks the mailbox's own plan (plans.ts). */
+export const MAX_ALIASES = PLANS[DEFAULT_PLAN].aliases;
 
 export type SystemFolderId = "inbox" | "sent" | "drafts" | "archive" | "trash" | "quarantine";
 
@@ -26,6 +28,12 @@ export type MailAuth = {
   dmarc: string;
   policy: string;
   disposition: "deliver" | "quarantine";
+};
+
+/** Present only when geo routing is on for this message. Absent means the feature was off. */
+export type GeoAnnotation = {
+  country: string | null;
+  categories: string[];
 };
 
 export type BoxId = FolderId | "starred" | "outbox" | "snoozed";
@@ -74,6 +82,8 @@ export type MailMessage = {
   auth?: MailAuth;
   /** MIME headers. Stored encrypted. Absent on messages composed in the app. */
   headers?: Record<string, string>;
+  /** Country and site category. Omitted when geo routing is off. */
+  geo?: GeoAnnotation;
   /** Password envelope, schedule, and receipt state. Stored encrypted. */
   extra?: MessageExtra;
 };
@@ -96,6 +106,8 @@ export type Contact = {
   phone?: string;
   address?: string;
   publicKey?: string;
+  /** Names of contact groups. Stored with the other sealed fields. */
+  groups?: string[];
 };
 
 export type ProtectedEnvelope = {
@@ -121,6 +133,8 @@ export type MessageExtra = {
   protection?: ProtectedEnvelope;
   readReceipt?: "requested" | "accepted" | "declined";
   pgp?: boolean;
+  /** The body is OpenPGP ciphertext. The server key can open the field, not this layer. */
+  zeroAccess?: boolean;
   autoReply?: boolean;
   cloudLinks?: CloudLinkRef[];
 };
@@ -132,9 +146,21 @@ export type CalEvent = {
   where: string;
   with: string;
   sort: string;
+  /** RFC 5545 RRULE value, when the event repeats. */
+  rrule?: string;
+  /** Occurrences removed from the series (EXDATE), as ISO instants. */
+  exdates?: string[];
+  /** Extra occurrences added to the series (RDATE), as ISO instants. With no rrule they are the series. */
+  rdates?: string[];
+  /** The invite's UID, needed to answer it. */
+  uid?: string;
+  /** Organizer address, needed to answer it. */
+  organizer?: string;
+  /** This mailbox's answer. */
+  rsvp?: "accepted" | "tentative" | "declined";
 };
 
-export type ViewId = "mail" | "calendar" | "contacts" | "tasks";
+export type ViewId = "mail" | "calendar" | "contacts" | "tasks" | "drive" | "docs" | "sheets" | "meet";
 
 const alex: Person = { name: ME.name, email: ME.email };
 

@@ -31,7 +31,7 @@ test("internal delivery copies the message and attachment, and external mail is 
   await openMailbox(db, "del-bea", bea);
   await writeSnapshot(db, storageFor, "del-bea", {
     ...snapshot(bea, []),
-    aliases: ["bea.alias@cumuluscloud.app"],
+    aliases: ["bea.del+alias@cumuluscloud.app"],
     rules: [{ id: "rule-1", from: "ada.del", action: "star" }],
   });
   const payload = new TextEncoder().encode("attachment-bytes");
@@ -48,7 +48,7 @@ test("internal delivery copies the message and attachment, and external mail is 
         threadId: "m-out-1",
         folder: "sent",
         from: { name: "Imposter", email: "imposter@example.test" },
-        to: [{ name: "Bea", email: "bea.alias@cumuluscloud.app" }],
+        to: [{ name: "Bea", email: "bea.del+alias@cumuluscloud.app" }],
         cc: [{ name: "Priya", email: "priya@vyral.example" }],
         subject: "Inside",
         body: "hand to Bea",
@@ -59,7 +59,7 @@ test("internal delivery copies the message and attachment, and external mail is 
         attachments: [{ name: "a.txt", size: payload.byteLength, contentType: "text/plain", dataBase64: bytesToBase64(payload) }],
       },
     ]));
-    const hopToBea = sent.messages.find((message) => message.id === "m-out-1")?.delivery?.find((hop) => hop.email === "bea.alias@cumuluscloud.app");
+    const hopToBea = sent.messages.find((message) => message.id === "m-out-1")?.delivery?.find((hop) => hop.email === "bea.del+alias@cumuluscloud.app");
     const hopOut = sent.messages.find((message) => message.id === "m-out-1")?.delivery?.find((hop) => hop.email === "priya@vyral.example");
     assert.equal(hopToBea?.status, "inside");
     assert.equal(hopOut?.status, "outbound");
@@ -116,4 +116,29 @@ test("a suppressed recipient is not delivered", async () => {
   );
   assert.equal(bounces.some((row) => openText("sup-ada", row.recipient) === "sup.bea@cumuluscloud.app"), true);
   assert.equal(bounces.some((row) => row.recipient.includes("sup.bea@cumuluscloud.app")), false);
+});
+
+test("a message to more Cumulus mailboxes than one message may is not copied into any of them", async () => {
+  const { db, storageFor } = harness;
+  const { deliverMessage, MAX_INSIDE_RECIPIENTS } = await import("./delivery.ts");
+  const ann = profile("del-many", "ann.many@cumuluscloud.app", "Ann");
+  const kim = profile("del-kim", "kim.many@cumuluscloud.app", "Kim");
+  await openMailbox(db, "del-many", ann);
+  await openMailbox(db, "del-kim", kim);
+  const crowd = Array.from({ length: MAX_INSIDE_RECIPIENTS }, (_, i) => ({ name: "", email: `nobody${i}@cumuluscloud.app` }));
+  const base: MailMessage = {
+    id: "m-many-1", threadId: "m-many-1", folder: "sent", from: { name: "Ann", email: ann.email },
+    to: [{ name: "Kim", email: kim.email }, ...crowd], cc: [], subject: "To everyone", body: "hi",
+    at: new Date().toISOString(), unread: false, starred: false, labels: [],
+  };
+  let lookups = 0;
+  const counting = { query: (text: string, params?: unknown[]) => { if (/address_routes/.test(text)) lookups += 1; return db.query(text, params); } };
+  const hops = await deliverMessage(counting as never, storageFor, "del-many", base);
+  assert.equal(hops.length, MAX_INSIDE_RECIPIENTS + 1);
+  assert.ok(hops.every((hop) => hop.status === "inside" && /more people inside Cumulus/.test(hop.detail)));
+  assert.equal(lookups, 0, "no directory lookups");
+  assert.equal((await readSnapshot(db, "del-kim")).messages.some((m) => m.subject === "To everyone"), false);
+  // At the limit it is delivered as usual.
+  const ok = await deliverMessage(db, storageFor, "del-many", { ...base, id: "m-many-2", threadId: "m-many-2", to: [{ name: "Kim", email: kim.email }, ...crowd.slice(1)] });
+  assert.equal(ok.find((hop) => hop.email === kim.email)?.detail, "Delivered inside Cumulus.");
 });

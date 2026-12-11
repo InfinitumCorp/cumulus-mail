@@ -1,0 +1,650 @@
+import { newId } from "../mail/bytes.ts";
+
+/**
+ * Cumulus Sheets: small spreadsheets kept with the mailbox settings, encrypted
+ * at rest like the calendar. Cells hold text or a formula (`=SUM(A1:A5)+2`).
+ * The evaluator below is pure and runs on the client; the server stores the
+ * cell text as given and never evaluates it.
+ */
+export type SuiteSheet = {
+  id: string;
+  title: string;
+  /** Cell key (`A1` … `Z200`, uppercase) -> raw text or formula. */
+  cells: Record<string, string>;
+  at: string;
+};
+
+// Sheets live inside the sealed mailbox settings row (like the calendar), so
+// the caps keep that row's size in check.
+export const MAX_SHEETS = 10;
+export const MAX_SHEET_TITLE = 200;
+export const MAX_CELLS = 400;
+export const MAX_CELL_TEXT = 200;
+export const SHEET_COLS = 26;
+export const SHEET_ROWS = 200;
+/** A range expands to at most this many cells, so one formula cannot stall a page. */
+export const MAX_RANGE_CELLS = 5_000;
+
+const CELL_KEY = /^([A-Z])([0-9]{1,3})$/;
+
+export function newSheet(title: string, now = new Date()): SuiteSheet {
+  return {
+    id: newId("sheet"),
+    title: cleanSheetTitle(title) || "Untitled sheet",
+    cells: {},
+    at: now.toISOString(),
+  };
+}
+
+export function cleanSheetTitle(value: unknown): string {
+  return typeof value === "string" ? value.replace(/[\r\n\t]/g, " ").trim().slice(0, MAX_SHEET_TITLE) : "";
+}
+
+/** Normalize a typed reference (`a12`, ` A12 `) to the stored key, or null. */
+export function cellKey(value: string): string | null {
+  const key = value.trim().toUpperCase();
+  const match = CELL_KEY.exec(key);
+  if (!match) return null;
+  const row = Number(match[2]);
+  return row >= 1 && row <= SHEET_ROWS ? key : null;
+}
+
+export function columnLabel(col: number): string {
+  return col >= 0 && col < SHEET_COLS ? String.fromCharCode(65 + col) : "";
+}
+
+export function refLabel(col: number, row: number): string {
+  return `${columnLabel(col)}${row + 1}`;
+}
+
+/** Save one edit. An empty value removes the cell, so sheets stay small. */
+export function withCell(sheet: SuiteSheet, key: string, value: string, now = new Date()): SuiteSheet {
+  const cells = { ...sheet.cells };
+  const clean = value.slice(0, MAX_CELL_TEXT);
+  if (clean.trim()) cells[key] = clean;
+  else delete cells[key];
+  return { ...sheet, cells, at: now.toISOString() };
+}
+
+export function withSheetTitle(sheets: SuiteSheet[], id: string, title: string, now = new Date()): SuiteSheet[] {
+  const clean = cleanSheetTitle(title);
+  if (!clean) return sheets;
+  return sheets.map((sheet) => (sheet.id === id ? { ...sheet, title: clean, at: now.toISOString() } : sheet));
+}
+
+export function sortSheets(sheets: SuiteSheet[]): SuiteSheet[] {
+  return [...sheets].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+}
+
+/** A settings payload as stored: drops anything the client is not allowed to invent. */
+export function sanitizeSheets(value: unknown): SuiteSheet[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const sheets: SuiteSheet[] = [];
+  for (const item of value) {
+    const sheet = asSheet(item);
+    if (!sheet || seen.has(sheet.id)) continue;
+    seen.add(sheet.id);
+    sheets.push(sheet);
+  }
+  return sheets.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0)).slice(0, MAX_SHEETS);
+}
+
+function asSheet(value: unknown): SuiteSheet | null {
+  if (!value || typeof value !== "object") return null;
+  const row = value as Partial<SuiteSheet>;
+  if (typeof row.id !== "string" || !/^sheet-[0-9a-f]{24}$/.test(row.id)) return null;
+  const at = typeof row.at === "string" && Number.isFinite(Date.parse(row.at)) ? new Date(row.at).toISOString() : new Date(0).toISOString();
+  const cells: Record<string, string> = {};
+  if (row.cells && typeof row.cells === "object") {
+    for (const [key, text] of Object.entries(row.cells)) {
+      const normalized = cellKey(key);
+      if (!normalized || typeof text !== "string") continue;
+      const clean = text.slice(0, MAX_CELL_TEXT);
+      if (clean.trim()) cells[normalized] = clean;
+      if (Object.keys(cells).length >= MAX_CELLS) break;
+    }
+  }
+  return {
+    id: row.id,
+    title: cleanSheetTitle(row.title) || "Untitled sheet",
+    cells,
+    at,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Formula evaluation
+// ---------------------------------------------------------------------------
+
+export type CellValue = number | string | boolean | CellError;
+
+export type CellError = { error: "#DIV/0!" | "#VALUE!" | "#NAME?" | "#CYCLE!" | "#NUM!" };
+
+const isError = (value: unknown): value is CellError => typeof value === "object" && value !== null && "error" in value;
+
+const err = (error: CellError["error"]): CellError => ({ error });
+
+type Token =
+  | { kind: "number"; value: number }
+  | { kind: "string"; value: string }
+  | { kind: "ref"; value: string }
+  | { kind: "op"; value: string }
+  | { kind: "name"; value: string }
+  | { kind: "lparen" }
+  | { kind: "rparen" }
+  | { kind: "comma" }
+  | { kind: "colon" };
+
+const COMPARE_OPS = ["<=", ">=", "<>", "=", "<", ">"];
+
+function tokenize(source: string): Token[] | null {
+  const tokens: Token[] = [];
+  let i = 0;
+  while (i < source.length) {
+    const char = source[i]!;
+    if (char === " " || char === "\t") {
+      i += 1;
+      continue;
+    }
+    if (/[0-9.]/.test(char)) {
+      const match = /^(\d+(\.\d+)?|\.\d+)([eE][+-]?\d+)?/.exec(source.slice(i));
+      if (!match) return null;
+      tokens.push({ kind: "number", value: Number(match[0]) });
+      i += match[0].length;
+      continue;
+    }
+    if (char === '"') {
+      let text = "";
+      i += 1;
+      for (;;) {
+        if (i >= source.length) return null;
+        if (source[i] === '"') {
+          if (source[i + 1] === '"') {
+            text += '"';
+            i += 2;
+            continue;
+          }
+          i += 1;
+          break;
+        }
+        text += source[i];
+        i += 1;
+      }
+      tokens.push({ kind: "string", value: text.slice(0, MAX_CELL_TEXT) });
+      continue;
+    }
+    if (/[A-Za-z]/.test(char)) {
+      const match = /^[A-Za-z]+[0-9]*/.exec(source.slice(i))!;
+      const word = match[0];
+      const upper = word.toUpperCase();
+      if (CELL_KEY.test(upper)) tokens.push({ kind: "ref", value: upper });
+      else tokens.push({ kind: "name", value: upper });
+      i += word.length;
+      continue;
+    }
+    const op = COMPARE_OPS.find((candidate) => source.startsWith(candidate, i));
+    if (op) {
+      tokens.push({ kind: "op", value: op });
+      i += op.length;
+      continue;
+    }
+    if ("+-*/&".includes(char)) {
+      tokens.push({ kind: "op", value: char });
+      i += 1;
+      continue;
+    }
+    if (char === "(") tokens.push({ kind: "lparen" });
+    else if (char === ")") tokens.push({ kind: "rparen" });
+    else if (char === ",") tokens.push({ kind: "comma" });
+    else if (char === ":") tokens.push({ kind: "colon" });
+    else return null;
+    i += 1;
+  }
+  return tokens;
+}
+
+type Arg = { expr: Node } | { range: [string, string] };
+type Node =
+  | { kind: "literal"; value: number | string | boolean }
+  | { kind: "ref"; value: string }
+  | { kind: "unary"; op: string; operand: Node }
+  | { kind: "binary"; op: string; left: Node; right: Node }
+  | { kind: "call"; name: string; args: Arg[] };
+
+class Parser {
+  private pos = 0;
+  private readonly tokens: Token[];
+
+  constructor(tokens: Token[]) {
+    this.tokens = tokens;
+  }
+
+  parse(): Node | null {
+    const node = this.parseCompare();
+    return node && this.pos === this.tokens.length ? node : null;
+  }
+
+  private peek(): Token | undefined {
+    return this.tokens[this.pos];
+  }
+
+  private parseCompare(): Node | null {
+    let left = this.parseConcat();
+    if (!left) return null;
+    while (this.peek()?.kind === "op" && COMPARE_OPS.includes((this.peek() as { value: string }).value)) {
+      const op = (this.tokens[this.pos] as { value: string }).value;
+      this.pos += 1;
+      const right = this.parseConcat();
+      if (!right) return null;
+      left = { kind: "binary", op, left, right };
+    }
+    return left;
+  }
+
+  private parseConcat(): Node | null {
+    let left = this.parseTerm();
+    if (!left) return null;
+    while (this.peek()?.kind === "op" && (this.peek() as { value: string }).value === "&") {
+      this.pos += 1;
+      const right = this.parseTerm();
+      if (!right) return null;
+      left = { kind: "binary", op: "&", left, right };
+    }
+    return left;
+  }
+
+  private parseTerm(): Node | null {
+    let left = this.parseFactor();
+    if (!left) return null;
+    for (;;) {
+      const token = this.peek();
+      if (token?.kind === "op" && (token.value === "+" || token.value === "-")) {
+        this.pos += 1;
+        const right = this.parseFactor();
+        if (!right) return null;
+        left = { kind: "binary", op: token.value, left, right };
+        continue;
+      }
+      return left;
+    }
+  }
+
+  private parseFactor(): Node | null {
+    let left = this.parseUnary();
+    if (!left) return null;
+    for (;;) {
+      const token = this.peek();
+      if (token?.kind === "op" && (token.value === "*" || token.value === "/")) {
+        this.pos += 1;
+        const right = this.parseUnary();
+        if (!right) return null;
+        left = { kind: "binary", op: token.value, left, right };
+        continue;
+      }
+      return left;
+    }
+  }
+
+  private parseUnary(): Node | null {
+    const token = this.peek();
+    if (token?.kind === "op" && token.value === "-") {
+      this.pos += 1;
+      const operand = this.parseUnary();
+      return operand ? { kind: "unary", op: "-", operand } : null;
+    }
+    return this.parsePrimary();
+  }
+
+  private parsePrimary(): Node | null {
+    const token = this.tokens[this.pos];
+    if (!token) return null;
+    if (token.kind === "number" || token.kind === "string") {
+      this.pos += 1;
+      return { kind: "literal", value: token.value };
+    }
+    if (token.kind === "ref") {
+      this.pos += 1;
+      return { kind: "ref", value: token.value };
+    }
+    if (token.kind === "lparen") {
+      this.pos += 1;
+      const inner = this.parseCompare();
+      if (!inner || this.peek()?.kind !== "rparen") return null;
+      this.pos += 1;
+      return inner;
+    }
+    if (token.kind === "name") {
+      if ((token.value === "TRUE" || token.value === "FALSE") && this.tokens[this.pos + 1]?.kind !== "lparen") {
+        this.pos += 1;
+        return { kind: "literal", value: token.value === "TRUE" };
+      }
+      this.pos += 1;
+      if (this.peek()?.kind !== "lparen") return null;
+      this.pos += 1;
+      const args: Arg[] = [];
+      if (this.peek()?.kind !== "rparen") {
+        for (;;) {
+          const arg = this.parseArg();
+          if (!arg) return null;
+          args.push(arg);
+          if (this.peek()?.kind === "comma") {
+            this.pos += 1;
+            continue;
+          }
+          break;
+        }
+      }
+      if (this.peek()?.kind !== "rparen") return null;
+      this.pos += 1;
+      return { kind: "call", name: token.value, args };
+    }
+    return null;
+  }
+
+  private parseArg(): Arg | null {
+    const token = this.tokens[this.pos];
+    if (token?.kind === "ref") {
+      const after = this.tokens[this.pos + 1];
+      const to = this.tokens[this.pos + 2];
+      if (after?.kind === "colon" && to?.kind === "ref") {
+        this.pos += 3;
+        return { range: [token.value, to.value] };
+      }
+    }
+    const expr = this.parseCompare();
+    return expr ? { expr } : null;
+  }
+}
+
+function toNumber(value: CellValue): number | CellError {
+  if (isError(value)) return value;
+  if (typeof value === "number") return value;
+  if (typeof value === "boolean") return value ? 1 : 0;
+  const text = value.trim();
+  if (!text) return 0;
+  const number = Number(text.replace(/,/g, ""));
+  return Number.isFinite(number) ? number : err("#VALUE!");
+}
+
+function numbersOf(values: CellValue[]): number[] | CellError {
+  const out: number[] = [];
+  for (const value of values) {
+    if (isError(value)) return value;
+    if (typeof value === "number") out.push(value);
+    else if (typeof value === "boolean") out.push(value ? 1 : 0);
+    else if (value.trim() && Number.isFinite(Number(value))) out.push(Number(value));
+  }
+  return out;
+}
+
+function compareValues(left: CellValue, right: CellValue): number | CellError {
+  if (isError(left)) return left;
+  if (isError(right)) return right;
+  if (typeof left === "string" || typeof right === "string") {
+    return String(left).localeCompare(String(right)) < 0 ? -1 : String(left).localeCompare(String(right)) > 0 ? 1 : 0;
+  }
+  const a = toNumber(left);
+  const b = toNumber(right);
+  if (isError(a)) return a;
+  if (isError(b)) return b;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function callFunction(name: string, args: Arg[], lookup: (key: string) => CellValue, visiting: Set<string>): CellValue {
+  const evaluateArg = (arg: Arg): CellValue[] | CellError => {
+    if ("range" in arg) return expandRange(arg.range, lookup);
+    const value = evaluateNode(arg.expr, lookup, visiting);
+    return isError(value) ? value : [value];
+  };
+  const collect = (): CellValue[] | CellError => {
+    const out: CellValue[] = [];
+    for (const arg of args) {
+      const values = evaluateArg(arg);
+      if (isError(values)) return values;
+      out.push(...values);
+    }
+    return out;
+  };
+  switch (name) {
+    case "SUM": {
+      const values = collect();
+      if (isError(values)) return values;
+      const numbers = numbersOf(values);
+      if (isError(numbers)) return numbers;
+      return finish(numbers.reduce((total, value) => total + value, 0));
+    }
+    case "AVERAGE": {
+      const values = collect();
+      if (isError(values)) return values;
+      const numbers = numbersOf(values);
+      if (isError(numbers)) return numbers;
+      if (!numbers.length) return err("#DIV/0!");
+      return finish(numbers.reduce((total, value) => total + value, 0) / numbers.length);
+    }
+    case "MIN":
+    case "MAX": {
+      const values = collect();
+      if (isError(values)) return values;
+      const numbers = numbersOf(values);
+      if (isError(numbers)) return numbers;
+      if (!numbers.length) return 0;
+      return name === "MIN" ? Math.min(...numbers) : Math.max(...numbers);
+    }
+    case "COUNT": {
+      const values = collect();
+      if (isError(values)) return values;
+      const numbers = numbersOf(values);
+      if (isError(numbers)) return numbers;
+      return numbers.length;
+    }
+    case "ABS": {
+      if (args.length !== 1) return err("#VALUE!");
+      const values = evaluateArg(args[0]!);
+      if (isError(values)) return values;
+      const number = toNumber(values[0] ?? 0);
+      return isError(number) ? number : Math.abs(number);
+    }
+    case "ROUND": {
+      if (args.length < 1 || args.length > 2) return err("#VALUE!");
+      const values = evaluateArg(args[0]!);
+      if (isError(values)) return values;
+      const number = toNumber(values[0] ?? 0);
+      if (isError(number)) return number;
+      let digits = 0;
+      if (args[1]) {
+        const places = evaluateArg(args[1]);
+        if (isError(places)) return places;
+        const value = toNumber(places[0] ?? 0);
+        if (isError(value)) return value;
+        digits = Math.trunc(value);
+      }
+      const factor = 10 ** Math.min(Math.max(digits, -15), 15);
+      return finish(Math.round(number * factor) / factor);
+    }
+    // IF is handled by the walker (evaluateNode): the branch it does not take stays unevaluated.
+    default:
+      return err("#NAME?");
+  }
+}
+
+function truthy(value: CellValue): boolean {
+  if (isError(value)) return false;
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") return value !== 0;
+  const text = value.trim().toLowerCase();
+  return text === "true" || (text !== "false" && text !== "" && toNumber(value) !== 0 && !Number.isNaN(Number(text)));
+}
+
+/** IF keeps the branch it does not take unevaluated, so it is handled in the walker. */
+function evaluateNode(node: Node, lookup: (key: string) => CellValue, visiting: Set<string>): CellValue {
+  switch (node.kind) {
+    case "literal":
+      return node.value;
+    case "ref":
+      return lookup(node.value);
+    case "unary": {
+      const value = toNumber(evaluateNode(node.operand, lookup, visiting));
+      return isError(value) ? value : finish(-value);
+    }
+    case "call": {
+      if (node.name === "IF") return evaluateIf(node.args, lookup, visiting);
+      return callFunction(node.name, node.args, lookup, visiting);
+    }
+    case "binary": {
+      if (node.op === "&") {
+        const left = evaluateNode(node.left, lookup, visiting);
+        if (isError(left)) return left;
+        const right = evaluateNode(node.right, lookup, visiting);
+        if (isError(right)) return right;
+        return `${display(left)}${display(right)}`;
+      }
+      if (COMPARE_OPS.includes(node.op)) {
+        const left = evaluateNode(node.left, lookup, visiting);
+        if (isError(left)) return left;
+        const right = evaluateNode(node.right, lookup, visiting);
+        if (isError(right)) return right;
+        const compared = compareValues(left, right);
+        if (isError(compared)) return compared;
+        switch (node.op) {
+          case "=": return compared === 0;
+          case "<>": return compared !== 0;
+          case "<": return compared < 0;
+          case "<=": return compared <= 0;
+          case ">": return compared > 0;
+          default: return compared >= 0;
+        }
+      }
+      const left = toNumber(evaluateNode(node.left, lookup, visiting));
+      if (isError(left)) return left;
+      const right = toNumber(evaluateNode(node.right, lookup, visiting));
+      if (isError(right)) return right;
+      switch (node.op) {
+        case "+": return finish(left + right);
+        case "-": return finish(left - right);
+        case "*": return finish(left * right);
+        default:
+          if (right === 0) return err("#DIV/0!");
+          return finish(left / right);
+      }
+    }
+  }
+}
+
+function evaluateIf(args: Arg[], lookup: (key: string) => CellValue, visiting: Set<string>): CellValue {
+  if (args.length < 2 || args.length > 3) return err("#VALUE!");
+  const condition = "range" in args[0]! ? err("#VALUE!") : evaluateNode(args[0]!.expr, lookup, visiting);
+  if (isError(condition)) return condition;
+  if (!truthy(condition)) {
+    if (!args[2]) return false;
+    return "range" in args[2] ? err("#VALUE!") : evaluateNode(args[2].expr, lookup, visiting);
+  }
+  return "range" in args[1]! ? err("#VALUE!") : evaluateNode(args[1]!.expr, lookup, visiting);
+}
+
+function expandRange(range: [string, string], lookup: (key: string) => CellValue): CellValue[] | CellError {
+  const from = parseCell(range[0]);
+  const to = parseCell(range[1]);
+  if (!from || !to) return err("#VALUE!");
+  const colFrom = Math.min(from.col, to.col);
+  const colTo = Math.max(from.col, to.col);
+  const rowFrom = Math.min(from.row, to.row);
+  const rowTo = Math.max(from.row, to.row);
+  if ((colTo - colFrom + 1) * (rowTo - rowFrom + 1) > MAX_RANGE_CELLS) return err("#NUM!");
+  const values: CellValue[] = [];
+  for (let row = rowFrom; row <= rowTo; row += 1) {
+    for (let col = colFrom; col <= colTo; col += 1) {
+      // parseCell's row is the 1-based sheet row, not refLabel's 0-based index.
+      values.push(lookup(`${columnLabel(col)}${row}`));
+    }
+  }
+  return values;
+}
+
+function parseCell(key: string): { col: number; row: number } | null {
+  const match = CELL_KEY.exec(key);
+  if (!match) return null;
+  return { col: match[1]!.charCodeAt(0) - 65, row: Number(match[2]) };
+}
+
+/** Trim float noise the way a spreadsheet shows it: 0.1+0.2 is 0.3. */
+function finish(value: number): number | CellError {
+  if (!Number.isFinite(value)) return err("#NUM!");
+  const rounded = Number(value.toPrecision(12));
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+export function display(value: CellValue): string {
+  if (isError(value)) return value.error;
+  if (typeof value === "boolean") return value ? "TRUE" : "FALSE";
+  if (typeof value === "number") return Number.isInteger(value) ? String(value) : String(Number(value.toPrecision(12)));
+  return value;
+}
+
+const parseCache = new Map<string, Node | null>();
+
+function parseFormula(source: string): Node | null {
+  if (parseCache.has(source)) return parseCache.get(source)!;
+  const tokens = tokenize(source);
+  const tree = tokens ? new Parser(tokens).parse() : null;
+  if (parseCache.size < 2_000) parseCache.set(source, tree);
+  return tree;
+}
+
+/**
+ * Every cell's displayed value. Formulas evaluate against other cells'
+ * values; a formula that (indirectly) reads itself shows `#CYCLE!`, and a
+ * formula that cannot be read shows `#NAME?`, as the big spreadsheets do.
+ */
+export function evaluateSheet(cells: Record<string, string>): Record<string, string> {
+  const { lookup } = memoizedLookup(cells);
+  const out: Record<string, string> = {};
+  for (const key of Object.keys(cells)) out[key] = display(lookup(key));
+  return out;
+}
+
+/**
+ * The value of each cell, computed once per evaluation. Without the memo a chain of cells that each
+ * read the one before twice (`=A1+A1`, `=A2+A2`, ...) is evaluated 2^n times.
+ */
+function memoizedLookup(cells: Record<string, string>): { lookup: (key: string) => CellValue; visiting: Set<string> } {
+  const memo = new Map<string, CellValue>();
+  const visiting = new Set<string>();
+
+  const lookup = (key: string): CellValue => {
+    const cached = memo.get(key);
+    if (cached !== undefined) return cached;
+    const raw = Object.hasOwn(cells, key) ? cells[key] : undefined;
+    if (raw === undefined) return "";
+    if (!raw.startsWith("=")) {
+      const literal = raw.trim();
+      const asNumber = literal === "" ? "" : Number(literal.replace(/,/g, ""));
+      const value: CellValue = literal !== "" && Number.isFinite(asNumber) ? asNumber : raw;
+      memo.set(key, value);
+      return value;
+    }
+    if (visiting.has(key)) return err("#CYCLE!");
+    visiting.add(key);
+    const value = runFormula(raw, lookup, visiting);
+    visiting.delete(key);
+    memo.set(key, value);
+    return value;
+  };
+  return { lookup, visiting };
+}
+
+/** One formula's value, used by tests and by the editor's live preview. */
+export function evaluateFormula(source: string, cells: Record<string, string> = {}): CellValue {
+  const { lookup, visiting } = memoizedLookup(cells);
+  return evaluateFormulaWithLookup(source, lookup, visiting);
+}
+
+function runFormula(source: string, lookup: (key: string) => CellValue, visiting: Set<string>): CellValue {
+  return evaluateFormulaWithLookup(source, lookup, visiting);
+}
+
+function evaluateFormulaWithLookup(source: string, lookup: (key: string) => CellValue, visiting: Set<string>): CellValue {
+  const tree = parseFormula(source.slice(1).trim());
+  if (!tree) return err("#NAME?");
+  return evaluateNode(tree, lookup, visiting);
+}
