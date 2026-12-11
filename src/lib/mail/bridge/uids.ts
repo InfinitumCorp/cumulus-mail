@@ -31,6 +31,17 @@ export async function folderState(db: MailQuery, tenantId: string, folder: strin
   return { folder, uidvalidity: n(row?.uidvalidity), uidNext: n(row?.uid_next), modseq: n(row?.modseq) };
 }
 
+/** The folder's numbering if it has been started, else null. Never writes. */
+export async function existingFolderState(db: MailQuery, tenantId: string, folder: string): Promise<FolderState | null> {
+  assertTenantId(tenantId);
+  const rows = await db.query<{ uidvalidity: number | string; uid_next: number | string; modseq: number | string }>(
+    `select uidvalidity, uid_next, modseq from cumulus_mail.bridge_folders where tenant_id = $1 and folder = $2`,
+    [tenantId, folder],
+  );
+  const row = rows[0];
+  return row ? { folder, uidvalidity: n(row.uidvalidity), uidNext: n(row.uid_next), modseq: n(row.modseq) } : null;
+}
+
 /**
  * Record that a message is in a folder now, and return its UID. Called after a message is written.
  * An unchanged message keeps its UID; its modseq rises so clients re-fetch the flags.

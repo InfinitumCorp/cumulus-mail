@@ -299,3 +299,20 @@ test("a message moved back into a folder it left gets a new UID; the old one sta
     await harness.close();
   }
 });
+
+test("sync with a read token creates numbering only for system folders, never for made-up names", async () => {
+  const harness = await harnessWithMailbox();
+  try {
+    for (const folder of ["Inbox", "INBOX", "zzz1", "folder-nothere"]) {
+      const report = await syncFolder(harness.db, TENANT, { folder }, { env: ON });
+      assert.deepEqual({ uidvalidity: report.uidvalidity, changes: report.changes }, { uidvalidity: 0, changes: [] }, folder);
+    }
+    assert.deepEqual(await harness.db.query(`select folder from cumulus_mail.bridge_folders where tenant_id = $1`, [TENANT]), []);
+    assert.ok((await syncFolder(harness.db, TENANT, { folder: "inbox" }, { env: ON })).uidvalidity > 0);
+    // A custom folder that has mail is read as usual.
+    await touchMessage(harness.db, TENANT, "folder-receipts", "r1");
+    assert.deepEqual((await syncFolder(harness.db, TENANT, { folder: "folder-receipts" }, { env: ON })).changes.map((c) => c.messageId), ["r1"]);
+  } finally {
+    await harness.close();
+  }
+});
