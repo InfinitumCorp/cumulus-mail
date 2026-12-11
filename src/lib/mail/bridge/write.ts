@@ -171,6 +171,13 @@ export async function appendSentCopy(
     attachments: attachments.map(({ objectKey: _objectKey, ...file }) => file),
     headers: parsed.headers,
   };
+  // A sent copy records mail the client already sent through SMTP. Marked delivered before its row
+  // exists, so neither a save nor the cron release (deliverPending: every Sent message without a
+  // delivery mark) sends it a second time, to Cumulus mailboxes or out through the queue.
+  await db.query(
+    `insert into cumulus_mail.deliveries (sender_tenant, message_id) values ($1, $2) on conflict do nothing`,
+    [tenantId, id],
+  );
   await insertMessage(db, tenantId, message, rawSaved.blobId);
   for (const file of attachments) await insertAttachment(db, tenantId, id, file);
   const uid = await touchMessage(db, tenantId, "sent", id, options.now);
