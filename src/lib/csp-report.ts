@@ -52,7 +52,7 @@ export function scrubPath(value: unknown): string {
   return (
     path
       .split("/")
-      .map((part) => (/^[A-Za-z0-9_-]{16,}$/.test(part) || /\d{3,}/.test(part) || part.includes("@") ? ":id" : part))
+      .map((part) => (/^[A-Za-z0-9_-]{16,}$/.test(part) || /\d{3,}/.test(part) || /@|%40/i.test(part) ? ":id" : part))
       .join("/")
       .replace(/^\/p\/:id$/, "/p/:token")
       .slice(0, 120) || "/"
