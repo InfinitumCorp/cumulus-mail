@@ -205,8 +205,13 @@ export async function handleScheduled(env: EmailEnv, now = Date.now()): Promise<
     }, null);
     // Cumulus Meet rows in rooms nobody polls any more (pollRoom only cleans the room it polls).
     const meet = await stage("meet", () => sweepExpiredMeet(ingest.db, now), null);
+    // Expired share grants, and the sealed body of expired password-protected messages.
+    const links = await stage("links", async () => {
+      const { sweepExpiredLinks } = await import("../../../src/lib/mail/protect-store.ts");
+      return sweepExpiredLinks(ingest.db, now);
+    }, null);
     const report: ScheduledReport = { ...released, outbound: queue };
-    console.log(JSON.stringify({ event: "mail.schedule.ran", ...released, outbound: queue, deletions, meet }));
+    console.log(JSON.stringify({ event: "mail.schedule.ran", ...released, outbound: queue, deletions, meet, links }));
     if (failures.length > 0) {
       const first = failures[0]!;
       throw new Error(
