@@ -184,3 +184,23 @@ test("Drive files are moved to the current key too, so retiring the old key cann
   assert.equal(sealedKeyId(sealed), 1);
   assert.equal(new TextDecoder().decode(openSeal(newOnly(), tenant, sealed)), "drive bytes");
 });
+
+test("a blob read that fails (not a missing object) counts as not yet current, so old keys are not declared retirable", async () => {
+  await legacyMailbox("rk-flaky");
+  const flaky = {
+    ...harness.driver,
+    async get(tenantId: string, blobId: string): Promise<Uint8Array> {
+      if (tenantId === "rk-flaky") throw Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+      return harness.driver.get(tenantId, blobId);
+    },
+  };
+  const report = await rekey(harness.db, flaky, both(), { apply: true, fromTenant: "rk-fl" });
+  assert.ok(report.blobs.unread > 0);
+  assert.equal(report.blobs.missing, 0);
+  assert.ok(notYetCurrent(report) > 0);
+  // A blob that is really gone is only "missing" (nothing to re-seal).
+  const gone = { ...harness.driver, async get(): Promise<Uint8Array> { throw Object.assign(new Error("gone"), { code: "ENOENT" }); } };
+  const again = await rekey(harness.db, gone, both(), { apply: true, fromTenant: "rk-fl" });
+  assert.equal(again.blobs.unread, 0);
+  assert.ok(again.blobs.missing > 0);
+});

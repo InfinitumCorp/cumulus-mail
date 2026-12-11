@@ -3,11 +3,14 @@
  *
  * A caller asks for one folder since a modseq and gets back the folder's UIDVALIDITY, the rows that
  * changed (including expunges) and the modseq to ask from next. Everything is read-only: this module
- * contains no write to mail, by construction, so a bridge token cannot change a mailbox.
+ * contains no write to mail, by construction, so a bridge token cannot change a mailbox. The one row it may write is
+ * a system folder's numbering (bridge_folders), made on first use.
  */
 import type { MailQuery } from "../query.ts";
 import { bridgeLimits, type BridgeLimits } from "./config.ts";
-import { changesSince, folderState, type UidRow } from "./uids.ts";
+import { changesSince, existingFolderState, folderState, type UidRow } from "./uids.ts";
+
+const SYSTEM_FOLDERS = new Set(["inbox", "sent", "drafts", "archive", "trash", "quarantine"]);
 
 export type SyncRequest = { folder: string; sinceModseq?: number; limit?: number };
 
@@ -36,7 +39,13 @@ export async function syncFolder(
   const limits = options.limits ?? bridgeLimits(options.env ?? process.env);
   const since = Math.max(0, Math.floor(request.sinceModseq ?? 0));
   const limit = Math.min(Math.max(1, Math.floor(request.limit ?? limits.pageSize)), limits.pageSize);
-  const state = await folderState(db, tenantId, request.folder, options.now);
+  // A read never creates numbering for a folder that has none yet, except the system folders (a fixed few): a read
+  // token asking for made-up names ("zzz1", "INBOX") must not fill bridge_folders. Such a folder answers empty,
+  // with UIDVALIDITY 0, until a message is filed there (its real UIDVALIDITY then tells the client to resync).
+  const state = SYSTEM_FOLDERS.has(request.folder)
+    ? await folderState(db, tenantId, request.folder, options.now)
+    : await existingFolderState(db, tenantId, request.folder);
+  if (!state) return { folder: request.folder, uidvalidity: 0, uidNext: 1, modseq: since, more: false, changes: [] };
   const changes = await changesSince(db, tenantId, request.folder, since, limit);
   const last = changes.at(-1);
   return {

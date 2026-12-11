@@ -279,3 +279,30 @@ test("header parsing stays linear on a header with many stray lines", () => {
   assert.ok(performance.now() - started < 1500, `took ${Math.round(performance.now() - started)} ms`);
   assert.equal(parsed.subject.length > 0, true);
 });
+
+test("a multipart part with no headers is text/plain and keeps its body (RFC 2046 §5.1.1)", () => {
+  const raw = ["Content-Type: multipart/mixed; boundary=XX", "", "--XX", "", "plain body here", "--XX--", ""].join(CRLF);
+  assert.equal(parseMime(raw).text, "plain body here");
+});
+
+test("a multibyte character split across two adjacent encoded words decodes whole", () => {
+  const bytes = ascii("Привет");
+  const raw = [`Subject: =?UTF-8?B?${b64(bytes.slice(0, 5))}?= =?UTF-8?B?${b64(bytes.slice(5))}?=`, "", "body"].join(CRLF);
+  assert.equal(parseMime(raw).subject, "Привет");
+  // Different charsets next to each other are still decoded each in its own.
+  const mixed = [`Subject: =?UTF-8?B?${b64(ascii("Да "))}?= =?windows-1251?B?${b64(encode("нет", "windows-1251"))}?=`, "", "body"].join(CRLF);
+  assert.equal(parseMime(mixed).subject, "Да нет");
+});
+
+test("quoted-printable soft line breaks with transport padding are removed (RFC 2045 §6.7)", () => {
+  const raw = ["Content-Type: text/plain; charset=utf-8", "Content-Transfer-Encoding: quoted-printable", "", "ab= \t", "cd=C3=A9"].join(CRLF);
+  assert.equal(parseMime(raw).text, "abcdé");
+});
+
+test("a comment after a bare address is the name, not part of the address", () => {
+  assert.deepEqual(parseAddressList(`x@y.z (Bob), "Doe, J" <d@e.f>`), [
+    { name: "Bob", email: "x@y.z" },
+    { name: "Doe, J", email: "d@e.f" },
+  ]);
+  assert.deepEqual(parseAddressList("plain@example.com"), [{ name: "plain", email: "plain@example.com" }]);
+});

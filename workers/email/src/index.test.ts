@@ -250,7 +250,7 @@ test("one failing cron stage does not skip the others, and the run still reports
   }
 });
 
-test("mail for a routed custom-domain address is stored; an unrouted domain is still dropped", async () => {
+test("mail for a routed custom-domain address is stored; an unrouted domain is refused with 550 5.1.1", async () => {
   const harness = await createHarness();
   try {
     await openMailbox(harness.db, "worker-custom", profile("worker-custom", "worker.custom@cumuluscloud.app", "Custom"));
@@ -265,8 +265,13 @@ test("mail for a routed custom-domain address is stored; an unrouted domain is s
     const box = await readSnapshot(harness.db, "worker-custom");
     assert.ok(box.messages.some((item) => item.subject === "To hello@ada-studio.example"));
 
-    const unrouted = await handleEmail({ from: "leah@example.net", to: "someone@not-ours.example", raw: raw("someone@not-ours.example") }, env);
-    assert.deepEqual(unrouted, { stored: [] });
+    const rejects: string[] = [];
+    const unrouted = await handleEmail(
+      { from: "leah@example.net", to: "someone@not-ours.example", raw: raw("someone@not-ours.example"), setReject: (reason) => rejects.push(reason) },
+      env,
+    );
+    assert.deepEqual(unrouted, { stored: [], rejected: "no_mailbox" });
+    assert.deepEqual(rejects, ["550 5.1.1 No such mailbox here"]);
   } finally {
     await harness.close();
   }

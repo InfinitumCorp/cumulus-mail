@@ -134,9 +134,11 @@ export async function appendSentCopy(
   const existing = await db.query<{ uid: number | string }>(
     `select u.uid from cumulus_mail.messages m
        join cumulus_mail.message_uids u on u.tenant_id = m.tenant_id and u.message_id = m.id and u.folder = m.folder
-      where m.tenant_id = $1 and m.id = $2 and u.expunged = false`,
+      where m.tenant_id = $1 and m.id = $2 and m.folder = 'sent' and u.expunged = false`,
     [tenantId, id],
   );
+  // Only a copy still in Sent is a duplicate. One moved away since (to Trash, say) is filed in Sent again below:
+  // the row comes back to Sent and takes a new Sent UID, as the client asked.
   if (existing[0]) return { uidvalidity: state.uidvalidity, uid: Number(existing[0].uid), messageId: id, duplicate: true };
 
   const parsed = parseMime(request.raw);

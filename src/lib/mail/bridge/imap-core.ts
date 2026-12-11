@@ -34,6 +34,38 @@ function sameSecret(offered: string, expected: string): boolean {
   return diff === 0 && expected.length > 0;
 }
 
+/** An RFC 3501 sequence set as inclusive [low, high] ranges (`*` is `max`). Anything malformed matches nothing. */
+function sequenceSet(set: string, max: number): Array<[number, number]> {
+  const ranges: Array<[number, number]> = [];
+  for (const item of set.split(",").slice(0, 100)) {
+    const match = /^(\d{1,10}|\*)(?::(\d{1,10}|\*))?$/.exec(item);
+    if (!match) return [];
+    const a = match[1] === "*" ? max : Number(match[1]);
+    const b = match[2] === undefined ? a : match[2] === "*" ? max : Number(match[2]);
+    if (a < 1 || b < 1) return [];
+    ranges.push([Math.min(a, b), Math.max(a, b)]);
+  }
+  return ranges;
+}
+
+/** One `* n FETCH (...)` response: the message as a literal, then the closing parenthesis. */
+function fetchResponse(mail: BridgeMail, index: number): string[] {
+  // A header field cannot carry a line break: a decoded encoded-word ("=?utf-8?b?...?=") holding CRLF
+  // would otherwise add a forged header (a second From:) to the message the mail client shows.
+  const field = (value: string) => value.replace(/[\r\n]+/g, " ");
+  const body = mail.body.replace(/\r?\n/g, "\r\n");
+  const literal = `From: ${field(mail.from)}\r\nTo: ${field(mail.to)}\r\nSubject: ${field(mail.subject)}\r\n\r\n${body}`;
+  // An IMAP literal {n} counts octets. `literal.length` counts UTF-16 units, so any non-ASCII text made
+  // the client read the wrong number of bytes, and the rest of a crafted message as IMAP responses.
+  const octets = new TextEncoder().encode(literal).byteLength;
+  return [
+    `* ${index + 1} FETCH (UID ${mail.uid} FLAGS (${mail.seen ? "\\Seen" : ""}) RFC822.SIZE ${octets} BODY[] {${octets}}`,
+    // The response continues right after the literal's last octet: a line break there would end the
+    // FETCH response early and leave a stray ")" line for the client to choke on.
+    `${literal})`,
+  ];
+}
+
 export function imapStep(
   session: ImapSession,
   line: string,
@@ -65,33 +97,19 @@ export function imapStep(
   }
   const selected = folders.find((item) => item.name === session.folder);
   if ((command === "FETCH" || command === "UID") && selected) {
-    // `UID FETCH 7 (...)` arrives as command UID with rest "FETCH 7 (...)"; `FETCH 7 (...)` as rest "7 (...)".
-    // A plain FETCH names a message sequence number (RFC 3501 §6.4.5), a UID FETCH names a UID.
-    const wanted = Number(command === "UID" ? /^FETCH\s+(\d+)/i.exec(rest)?.[1] : /^(\d+)/.exec(rest)?.[1]);
+    // `UID FETCH 1:* (...)` arrives as command UID with rest "FETCH 1:* (...)"; `FETCH 2,4:6 (...)` as rest "2,4:6 (...)".
+    // A plain FETCH names message sequence numbers (RFC 3501 §6.4.5), a UID FETCH names UIDs; either may be a
+    // sequence set (RFC 3501 §9: n, a:b, a:*, comma lists), answered with one FETCH response per message.
+    const set = command === "UID" ? /^FETCH\s+(\S+)/i.exec(rest)?.[1] : /^(\S+)/.exec(rest)?.[1];
+    const max = command === "UID" ? selected.messages.reduce((top, item) => Math.max(top, item.uid), 0) : selected.messages.length;
+    const ranges = sequenceSet(set ?? "", max);
     // An unknown UID or sequence number returns nothing, never another message.
-    const index =
-      command === "UID"
-        ? selected.messages.findIndex((item) => item.uid === wanted)
-        : Number.isInteger(wanted) && wanted >= 1 && wanted <= selected.messages.length
-          ? wanted - 1
-          : -1;
-    const mail = index >= 0 ? selected.messages[index] : undefined;
-    if (!mail) return [`${tag} OK FETCH`];
-    // A header field cannot carry a line break: a decoded encoded-word ("=?utf-8?b?...?=") holding CRLF
-    // would otherwise add a forged header (a second From:) to the message the mail client shows.
-    const field = (value: string) => value.replace(/[\r\n]+/g, " ");
-    const body = mail.body.replace(/\r?\n/g, "\r\n");
-    const literal = `From: ${field(mail.from)}\r\nTo: ${field(mail.to)}\r\nSubject: ${field(mail.subject)}\r\n\r\n${body}`;
-    // An IMAP literal {n} counts octets. `literal.length` counts UTF-16 units, so any non-ASCII text made
-    // the client read the wrong number of bytes, and the rest of a crafted message as IMAP responses.
-    const octets = new TextEncoder().encode(literal).byteLength;
-    return [
-      `* ${index + 1} FETCH (UID ${mail.uid} FLAGS (${mail.seen ? "\\Seen" : ""}) RFC822.SIZE ${octets} BODY[] {${octets}}`,
-      // The response continues right after the literal's last octet: a line break there would end the
-      // FETCH response early and leave a stray ")" line for the client to choke on.
-      `${literal})`,
-      `${tag} OK FETCH`,
-    ];
+    const lines: string[] = [];
+    selected.messages.forEach((mail, index) => {
+      const key = command === "UID" ? mail.uid : index + 1;
+      if (ranges.some(([low, high]) => key >= low && key <= high)) lines.push(...fetchResponse(mail, index));
+    });
+    return [...lines, `${tag} OK FETCH`];
   }
   if (["STORE", "COPY", "MOVE", "APPEND", "EXPUNGE", "CREATE", "DELETE", "RENAME"].includes(command)) {
     return [`${tag} NO [CANNOT] read-only bridge`];

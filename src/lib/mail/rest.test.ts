@@ -103,6 +103,22 @@ test("bridge FETCH: decoded header line breaks cannot forge headers; FETCH n is 
   assert.deepEqual(imapStep(session, "b4 FETCH 0 (BODY[])", "secret-pass", inbox), ["b4 OK FETCH"]);
 });
 
+test("bridge FETCH: a sequence set (1:*, lists, ranges) answers one FETCH per message", () => {
+  const mail = (uid: number) => ({ uid, subject: `m${uid}`, from: "a@example.com", to: "b@example.com", body: "x", seen: false, bytes: 0 });
+  const inbox = [{ name: "INBOX", messages: [mail(3), mail(7), mail(9)] }];
+  const session: ImapSession = { authed: true, folder: "INBOX" };
+  const uidsOf = (lines: string[]) => lines.filter((line) => line.startsWith("* ")).map((line) => Number(/UID (\d+)/.exec(line)?.[1]));
+  assert.deepEqual(uidsOf(imapStep(session, "c1 UID FETCH 1:* (FLAGS)", "secret-pass", inbox)), [3, 7, 9]);
+  assert.deepEqual(uidsOf(imapStep(session, "c2 UID FETCH 3,9 (FLAGS)", "secret-pass", inbox)), [3, 9]);
+  assert.deepEqual(uidsOf(imapStep(session, "c3 UID FETCH 4:8 (FLAGS)", "secret-pass", inbox)), [7]);
+  assert.deepEqual(uidsOf(imapStep(session, "c4 FETCH 2:* (FLAGS)", "secret-pass", inbox)), [7, 9]);
+  assert.deepEqual(uidsOf(imapStep(session, "c5 FETCH 3:1 (FLAGS)", "secret-pass", inbox)), [3, 7, 9]);
+  // "n:*" with n past the last UID still names the last message (RFC 3501 §6.4.8).
+  assert.deepEqual(uidsOf(imapStep(session, "c6 UID FETCH 100:* (FLAGS)", "secret-pass", inbox)), [9]);
+  assert.deepEqual(imapStep(session, "c7 UID FETCH 1:x (FLAGS)", "secret-pass", inbox), ["c7 OK FETCH"]);
+  assert.equal(imapStep(session, "c8 UID FETCH 1:* (FLAGS)", "secret-pass", inbox).at(-1), "c8 OK FETCH");
+});
+
 test("an offline mailbox round-trips and a wrong passphrase does not open it", async () => {
   const sealed = await sealOffline('{"messages":[]}', "passphrase-ada");
   assert.equal(sealed.includes("messages"), false);

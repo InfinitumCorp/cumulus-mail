@@ -61,9 +61,10 @@ const step = async (name, run) => {
   console.log(`[drill] ok  ${name} (${(performance.now() - t0).toFixed(0)} ms)`);
   return out;
 };
+class DrillFailure extends Error {}
+/** Stops the drill. Thrown (not process.exit), so the drill mailbox seeded in the SOURCE is always removed below. */
 const fail = (message) => {
-  console.error(`[drill] FAIL ${message}`);
-  process.exit(1);
+  throw new DrillFailure(message);
 };
 
 function rawDriver(which) {
@@ -102,9 +103,14 @@ const source = { query: async (t, p) => (await sourcePool.query(t, p)).rows };
 const target = { query: async (t, p) => (await targetPool.query(t, p)).rows };
 
 const empty = await target.query(`select count(*)::int as n from information_schema.tables where table_schema = 'cumulus_mail'`);
-if (empty[0].n !== 0) fail("the target database is not empty: use a fresh, throwaway database");
+if (empty[0].n !== 0) {
+  console.error("[drill] FAIL the target database is not empty: use a fresh, throwaway database");
+  process.exit(1);
+}
 
 const tenant = `drill-${Date.now().toString(36)}`;
+let cleaned = false;
+try {
 const srcStore = rawDriver("src");
 await srcStore.probe?.();
 const text = (n) => `Drill message ${n}: ${randomBytes(6).toString("hex")}`;
@@ -185,7 +191,21 @@ await step("without the old key, the old message does not open (the backup needs
 });
 
 await step("clean up the drill mailbox in the source", () => source.query(`delete from cumulus_mail.mailboxes where tenant_id = $1`, [tenant]));
-await sourcePool.end();
-await targetPool.end();
+cleaned = true;
 const total = timings.filter(([n]) => /pg_dump|restore|copy|open the restored/.test(n)).reduce((s, [, ms]) => s + ms, 0);
 console.log(`[drill] PASS: ${copied} blobs, storage ${STORAGE}. Dump + restore + copy + first read took ${(total / 1000).toFixed(1)} s for this data set.`);
+} catch (error) {
+  console.error(`[drill] FAIL ${error instanceof DrillFailure ? error.message : (error?.stack ?? error)}`);
+  process.exitCode = 1;
+} finally {
+  // A failed step (an assertion, pg_dump, psql, the blob copy) must not leave the drill mailbox in the source,
+  // which may be the production database the drill is run against.
+  if (!cleaned) {
+    await source.query(`delete from cumulus_mail.mailboxes where tenant_id = $1`, [tenant]).then(
+      () => console.error(`[drill] removed the drill mailbox ${tenant} from the source`),
+      (error) => console.error(`[drill] could not remove the drill mailbox ${tenant} from the source: ${error?.message ?? error}`),
+    );
+  }
+  await sourcePool.end();
+  await targetPool.end();
+}

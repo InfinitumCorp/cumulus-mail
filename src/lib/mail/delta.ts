@@ -20,7 +20,19 @@ export type MailboxDelta = {
   seq?: number;
 };
 
-export const DELTA_FIELDS = ["aliases", "briefs", "tasks", "contacts", "signature", "rules", "settings"] as const;
+/** `me` and `geoRouting` are here so a name or routing change made just before closing the tab is kept; of
+ * `me` only the name is taken (applyDelta), the server keeps the address, plan and quota. */
+export const DELTA_FIELDS = [
+  "aliases",
+  "briefs",
+  "tasks",
+  "contacts",
+  "signature",
+  "rules",
+  "settings",
+  "me",
+  "geoRouting",
+] as const;
 export type DeltaField = (typeof DELTA_FIELDS)[number];
 
 /** Browsers refuse a keepalive body over 64 KiB; leave room for the request's own wrapping. */
@@ -83,9 +95,12 @@ export function applyDelta(current: MailboxSnapshot, delta: MailboxDelta): Mailb
   for (const message of changed.values()) if (!removed.has(message.id)) messages.push(message);
   const { revs, knownIds: _knownIds, knownRevs: _knownRevs, ...rest } = current;
   const serverRevs = revs ?? {};
+  const { me, ...fields } = delta.fields ?? {};
+  const name = (me as { name?: unknown } | undefined)?.name;
   return {
     ...rest,
-    ...(delta.fields ?? {}),
+    ...fields,
+    ...(typeof name === "string" ? { me: { ...current.me, name } } : {}),
     messages,
     knownIds: current.messages.map((message) => message.id),
     knownRevs: { ...serverRevs, ...delta.base },

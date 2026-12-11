@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyRules, archiveThreads, emptyTrash, inBox, isSnoozed, listThreads, markThreadUnread, planDelivery, tomorrowMorning, trashThreads, withSignature } from "./logic.ts";
+import { applyRules, archiveThreads, emptyTrash, inBox, isSnoozed, listThreads, markThreadUnread, parsePeople, peopleToField, planDelivery, tomorrowMorning, trashThreads, withSignature } from "./logic.ts";
 import { ME, SEED_MESSAGES, type MailMessage } from "./model.ts";
 
 test("Cumulus recipients stay inside and everyone else is outbound", () => {
@@ -116,4 +116,19 @@ test("a large mailbox lists, searches and filters unread in linear time", () => 
   const expectedUnread = new Set(messages.filter((m) => m.unread).map((m) => m.threadId));
   assert.equal(unread.length, expectedUnread.size);
   assert.ok(elapsed < 2000, `listThreads took ${elapsed} ms`);
+});
+
+test("a display name with a comma or semicolon stays one recipient through the compose field and back", () => {
+  const people = [
+    { name: "Doe, John", email: "j@x.com" },
+    { name: 'Ann "A; B" \\ Lee', email: "a@x.com" },
+    { name: "Cy", email: "cy@x.com" },
+    { name: "d", email: "d@x.com" },
+  ];
+  const field = peopleToField(people);
+  assert.equal(field, `"Doe, John" <j@x.com>, "Ann \\"A; B\\" \\\\ Lee" <a@x.com>, Cy <cy@x.com>, d <d@x.com>`);
+  assert.deepEqual(parsePeople(field), people);
+  // What people type: plain addresses split on commas and semicolons as before.
+  assert.deepEqual(parsePeople("a@x.com; b@x.com, Bea <b2@x.com>").map((p) => p.email), ["a@x.com", "b@x.com", "b2@x.com"]);
+  assert.deepEqual(parsePeople('"Doe, John" <j@x.com>'), [{ name: "Doe, John", email: "j@x.com" }]);
 });

@@ -59,3 +59,11 @@ test("sieve :contains is unchanged: a substring of name or address", () => {
   const source = 'if header :contains "From" "vyral.ex" {\n  addflag "\\Starred";\n}';
   assert.equal(applySieve(msg(), source).starred, true);
 });
+
+test("sieve addflag takes the RFC 5228 escaped form and IMAP's \\Flagged as a star", () => {
+  for (const flag of ["\\\\Starred", "\\\\Flagged", "\\Flagged"]) {
+    const source = `if header :contains "From" "vyral.ex" {\n  addflag "${flag}";\n}`;
+    assert.equal(applySieve(msg(), source).starred, true, flag);
+  }
+  assert.throws(() => parseSieve('if header :is "Subject" "x" {\n  addflag "\\\\Seen";\n}'), /unsupported action/);
+});

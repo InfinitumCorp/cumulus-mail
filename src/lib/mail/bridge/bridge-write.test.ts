@@ -295,6 +295,15 @@ test("APPEND files a sent copy, sealed, with its UID; the same bytes twice give 
 
     const again = await appendSentCopy(harness.db, harness.storageFor, "bw-append", { folder: "sent", raw }, { env: WRITE });
     assert.deepEqual({ uid: again.uid, duplicate: again.duplicate, id: again.messageId }, { uid: 1, duplicate: true, id: first.messageId });
+
+    // Moved to Trash since: the same bytes appended again are filed in Sent again, with a new Sent UID (not a
+    // "duplicate" answering the Trash copy's UID).
+    const toTrash = await moveMessages(harness.db, "bw-append", { from: "sent", to: "trash", uids: [first.uid] });
+    assert.equal(toTrash.moved.length, 1);
+    const refiled = await appendSentCopy(harness.db, harness.storageFor, "bw-append", { folder: "sent", raw }, { env: WRITE });
+    assert.deepEqual({ uid: refiled.uid, duplicate: refiled.duplicate }, { uid: 2, duplicate: false });
+    const back = await harness.db.query<{ folder: string }>(`select folder from cumulus_mail.messages where tenant_id = 'bw-append' and id = $1`, [first.messageId]);
+    assert.equal(back[0]?.folder, "sent");
   } finally {
     await harness.close();
   }

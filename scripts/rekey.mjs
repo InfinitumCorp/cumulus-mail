@@ -39,7 +39,7 @@ const ring = keyringFromEnv();
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 1 });
 const db = { query: async (text, params) => (await pool.query(text, params)).rows };
 const line = (r) =>
-  `mailboxes ${r.mailboxes} (last ${r.lastTenant ?? "-"}) | fields ${r.fields.scanned} scanned, ${r.fields.resealed} re-sealed, ${r.fields.failed} failed | blobs ${r.blobs.scanned} scanned, ${r.blobs.resealed} re-sealed, ${r.blobs.failed} failed, ${r.blobs.missing} missing`;
+  `mailboxes ${r.mailboxes} (last ${r.lastTenant ?? "-"}) | fields ${r.fields.scanned} scanned, ${r.fields.resealed} re-sealed, ${r.fields.failed} failed | blobs ${r.blobs.scanned} scanned, ${r.blobs.resealed} re-sealed, ${r.blobs.failed} failed, ${r.blobs.missing} missing, ${r.blobs.unread} unreadable`;
 
 console.log(`[keys:rekey] ${options.apply ? "APPLY" : "dry run (add --apply to re-seal)"}; current key ${ring.current}; keys ${[...ring.keys.keys()].join(", ")}`);
 try {
@@ -57,7 +57,7 @@ try {
   } else if (remaining === 0) {
     console.log("[keys:rekey] every value is under the current key; old keys can be removed after a verification run");
   } else {
-    console.log(`[keys:rekey] ${remaining} value(s) are still not under the current key; re-run (it is safe) and check "failed"`);
+    console.log(`[keys:rekey] ${remaining} value(s) are still not under the current key; re-run (it is safe) and check "failed" and "unreadable"`);
     process.exitCode = 2;
   }
 } catch (error) {

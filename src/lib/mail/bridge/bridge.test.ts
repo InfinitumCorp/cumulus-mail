@@ -272,3 +272,62 @@ test("syncUidsForMailbox at scale: set-based, distinct modseqs, UIDs never reuse
     await harness.close();
   }
 });
+
+test("a message moved back into a folder it left gets a new UID; the old one stays expunged", async () => {
+  const harness = await harnessWithMailbox();
+  try {
+    // One at a time (MOVE): inbox -> archive -> inbox.
+    assert.equal(await touchMessage(harness.db, TENANT, "inbox", "m1"), 1);
+    await expungeMessage(harness.db, TENANT, "inbox", "m1");
+    await touchMessage(harness.db, TENANT, "archive", "m1");
+    await expungeMessage(harness.db, TENANT, "archive", "m1");
+    assert.equal(await touchMessage(harness.db, TENANT, "inbox", "m1"), 2, "never UID 1 again");
+    const inbox = await changesSince(harness.db, TENANT, "inbox", 0, 50);
+    assert.deepEqual(inbox.map((r) => [r.uid, r.messageId, r.expunged]), [[1, "m1", true], [2, "m1", false]]);
+
+    // Through saves (the app moves it away and back).
+    await syncUidsForMailbox(harness.db, TENANT, [{ id: "s1", folder: "drafts" }], { env: ON });
+    await syncUidsForMailbox(harness.db, TENANT, [{ id: "s1", folder: "archive" }], { env: ON });
+    await syncUidsForMailbox(harness.db, TENANT, [{ id: "s1", folder: "drafts" }], { env: ON });
+    const drafts = await changesSince(harness.db, TENANT, "drafts", 0, 50);
+    assert.deepEqual(drafts.map((r) => [r.uid, r.messageId, r.expunged]), [[1, "s1", true], [2, "s1", false]]);
+    // And away again: the live row is the one expunged.
+    await syncUidsForMailbox(harness.db, TENANT, [{ id: "s1", folder: "archive" }], { env: ON });
+    const after = await changesSince(harness.db, TENANT, "drafts", 0, 50);
+    assert.deepEqual(after.map((r) => [r.uid, r.expunged]).sort(), [[1, true], [2, true]]);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("sync with a read token creates numbering only for system folders, never for made-up names", async () => {
+  const harness = await harnessWithMailbox();
+  try {
+    for (const folder of ["Inbox", "INBOX", "zzz1", "folder-nothere"]) {
+      const report = await syncFolder(harness.db, TENANT, { folder }, { env: ON });
+      assert.deepEqual({ uidvalidity: report.uidvalidity, changes: report.changes }, { uidvalidity: 0, changes: [] }, folder);
+    }
+    assert.deepEqual(await harness.db.query(`select folder from cumulus_mail.bridge_folders where tenant_id = $1`, [TENANT]), []);
+    assert.ok((await syncFolder(harness.db, TENANT, { folder: "inbox" }, { env: ON })).uidvalidity > 0);
+    // A custom folder that has mail is read as usual.
+    await touchMessage(harness.db, TENANT, "folder-receipts", "r1");
+    assert.deepEqual((await syncFolder(harness.db, TENANT, { folder: "folder-receipts" }, { env: ON })).changes.map((c) => c.messageId), ["r1"]);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("a save that writes messages back unchanged moves no modseq; a changed one moves only its own", async () => {
+  const harness = await harnessWithMailbox();
+  try {
+    await syncUidsForMailbox(harness.db, TENANT, [{ id: "a", folder: "inbox" }, { id: "b", folder: "inbox" }], { env: ON });
+    const before = await syncFolder(harness.db, TENANT, { folder: "inbox" }, { env: ON });
+    await syncUidsForMailbox(harness.db, TENANT, [{ id: "a", folder: "inbox", unchanged: true }, { id: "b", folder: "inbox", unchanged: true }], { env: ON });
+    assert.deepEqual((await syncFolder(harness.db, TENANT, { folder: "inbox", sinceModseq: before.modseq }, { env: ON })).changes, []);
+    await syncUidsForMailbox(harness.db, TENANT, [{ id: "a", folder: "inbox", unchanged: true }, { id: "b", folder: "inbox" }], { env: ON });
+    const after = await syncFolder(harness.db, TENANT, { folder: "inbox", sinceModseq: before.modseq }, { env: ON });
+    assert.deepEqual(after.changes.map((c) => c.messageId), ["b"]);
+  } finally {
+    await harness.close();
+  }
+});

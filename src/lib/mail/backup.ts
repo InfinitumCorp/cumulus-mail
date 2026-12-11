@@ -12,7 +12,7 @@ import { checkedAliases, MAX_ATTACHMENT, MAX_BODY, MAX_BRIEFS, MAX_CONTACTS, MAX
 import { mailDomain } from "./domain.ts";
 import { reconcileFolders } from "./folders.ts";
 import { sanitizeSettings } from "./settings.ts";
-import { fileName } from "./snapshot.ts";
+import { assertId, asFolder, fileName } from "./snapshot.ts";
 import { limitsFor, DEFAULT_PLAN } from "./plans.ts";
 import { openText, sealText } from "./field-crypto.ts";
 import { sanitizeDriveFile, MAX_DRIVE_FILES } from "../suite/drive.ts";
@@ -253,6 +253,28 @@ export async function importMailbox(
     })),
     settings.folders,
   );
+  // Every id and folder the write below checks, checked now: a bad one used to throw inside the write, after the
+  // suppression list and the Drive rows had already been replaced (a half-applied import).
+  try {
+    for (const message of messages) {
+      assertId(message.id, "message id");
+      assertId(message.threadId, "thread id");
+      asFolder(message.folder);
+    }
+    for (const file of backup.attachments ?? []) {
+      if (typeof file.name !== "string") throw new Error("attachment name");
+      assertId(typeof file.id === "string" ? file.id : "", "attachment id");
+    }
+    for (const item of [
+      ...(backup.contacts ?? []).slice(0, MAX_CONTACTS),
+      ...(backup.tasks ?? []).slice(0, MAX_TASKS),
+      ...(backup.rules ?? []).slice(0, MAX_RULES),
+    ]) {
+      assertId((item as { id?: unknown })?.id as string, "id");
+    }
+  } catch {
+    throw new Error("Unsupported mailbox backup");
+  }
   const storage = storageFor(tenantId);
   const idMap = new Map<string, string>();
   for (const blob of backup.blobs) {

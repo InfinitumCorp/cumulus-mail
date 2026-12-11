@@ -80,6 +80,8 @@ The US and RU copies have **separate** keys and are rotated separately. Never co
    - Then sign in, open old and new mail, and open an attachment.
    - `blobs … missing` counts rows whose blob object no longer exists. This is not caused by the rotation;
      the account-deletion sweeper is the place to look.
+   - `blobs … unreadable` counts blobs whose read failed for another reason (a timeout, a throttled store).
+     Their key is unknown, so they count as not yet re-keyed: run again until it is 0.
 
 5. **Retire the old key.** Set `MAIL_BLOB_KEYS=1:<new>`, removing `0:…`, and deploy again as in step 1.
    - Anything not re-keyed is now unreadable. That is why step 4 comes first.

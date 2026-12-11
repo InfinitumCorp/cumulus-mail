@@ -202,19 +202,59 @@ function publicHttps(url: string): boolean {
  * Fetch a recipient's public key from their WKD. Redirects are not followed.
  * A miss or a bad answer is null. The caller does not send the user's private key.
  */
-async function resolvesPublic(host: string, resolve: ((host: string) => Promise<string[]>) | null): Promise<boolean> {
+/** The checked public addresses of `host`, null when the runtime refuses private targets itself (Workers), false when refused. */
+async function resolvesPublic(host: string, resolve: ((host: string) => Promise<string[]>) | null): Promise<string[] | null | false> {
   const { assertPublicHost } = await import("./categories.ts");
   try {
-    await assertPublicHost(host, resolve);
-    return true;
+    return await assertPublicHost(host, resolve);
   } catch {
     return false;
   }
 }
 
+/**
+ * GET over node:https connected to `address`, the address already checked (TLS still checks the URL's host name),
+ * so the name cannot be rebound to a private or metadata address between the check and the request. At most `max`
+ * bytes; any status other than 2xx, or a longer body, is null. Null too where node:https is missing.
+ */
+async function pinnedGet(url: string, address: string, max: number, signal: AbortSignal): Promise<Uint8Array | null> {
+  let https: typeof import("node:https");
+  try {
+    https = await import("node:https");
+  } catch {
+    return null;
+  }
+  const { pinnedLookup } = await import("./categories.ts");
+  return new Promise<Uint8Array | null>((resolve, reject) => {
+    const request = https.request(url, { method: "GET", lookup: pinnedLookup(address) as never, signal }, (response) => {
+      const status = response.statusCode ?? 0;
+      if (status < 200 || status >= 300) {
+        response.resume();
+        resolve(null);
+        return;
+      }
+      const chunks: Buffer[] = [];
+      let total = 0;
+      response.on("data", (chunk: Buffer) => {
+        total += chunk.byteLength;
+        if (total > max) {
+          request.destroy();
+          resolve(null);
+          return;
+        }
+        chunks.push(chunk);
+      });
+      response.on("end", () => resolve(new Uint8Array(Buffer.concat(chunks))));
+      response.on("error", reject);
+    });
+    request.on("error", reject);
+    request.end();
+  });
+}
+
 export async function fetchWkdKey(
   email: string,
-  fetcher: typeof fetch = fetch,
+  fetcher?: typeof fetch,
   resolve: ((host: string) => Promise<string[]>) | null = null,
 ): Promise<string | null> {
   const urls = [await wkdAdvancedUrl(email), await wkdDirectUrl(email)].filter((url): url is string => Boolean(url));
@@ -224,13 +264,20 @@ export async function fetchWkdKey(
     // The host comes from an address someone typed. On Node, refuse a name that resolves to a private,
     // loopback or metadata address (the same check as one-click unsubscribe); Workers refuse those
     // targets themselves.
-    if (!(await resolvesPublic(new URL(url).hostname, resolve))) continue;
+    const addresses = await resolvesPublic(new URL(url).hostname, resolve);
+    if (addresses === false) continue;
     try {
-      const response = await fetcher(url, { redirect: "manual", signal: AbortSignal.timeout(4000) });
-      if (!response.ok) continue;
-      // The host is the recipient's domain, so the body is untrusted: read at most 64 KB of it.
-      const { readCappedBytes } = await import("../csp-report.ts");
-      const bytes = await readCappedBytes(response, 64_000);
+      // The host is the recipient's domain, so the body is untrusted: read at most 64 KB of it. On Node (checked
+      // addresses) the request goes to the checked address, not to a second lookup of the name (DNS rebinding).
+      let bytes: Uint8Array | null;
+      if (!fetcher && addresses?.[0]) {
+        bytes = await pinnedGet(url, addresses[0], 64_000, AbortSignal.timeout(4000));
+      } else {
+        const response = await (fetcher ?? fetch)(url, { redirect: "manual", signal: AbortSignal.timeout(4000) });
+        if (!response.ok) continue;
+        const { readCappedBytes } = await import("../csp-report.ts");
+        bytes = await readCappedBytes(response, 64_000);
+      }
       if (!bytes || bytes.byteLength < 40) continue;
       const key =
         bytes[0] === 0x2d

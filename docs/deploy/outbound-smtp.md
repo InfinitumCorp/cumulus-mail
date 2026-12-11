@@ -51,7 +51,10 @@ Publishing the DNS record is a manual step. This repository does not change DNS.
   `MAIL_SMTP_PASSWORD` / `MAIL_DKIM_PRIVATE_KEY` with `wrangler secret put`. With none set, the job
   skips the queue.
 - **2xx** marks the row sent. **5xx** records a bounce through the same code that stores incoming DSNs
-  (`recordBounce` in `src/lib/mail/dsn.ts`) and puts the address on the suppression list. **4xx** and
+  (`recordBounce` in `src/lib/mail/dsn.ts`). The address goes on the suppression list only when the
+  failure is about the address (`suppressesAddress`: 5.0.x, 5.1.0–5.1.6, 5.2.1, 5.4.x); a relay refusing
+  our sender or IP (5.7.x, a blocklist), the size or content (5.3.4, 5.6.x) or a full mailbox (5.2.2)
+  bounces the message without suppressing the address. **4xx** and
   connection errors retry with exponential backoff (1 min, doubling, capped at 6 h) up to 8 attempts.
   After that the row bounces with its 4.x.x status, and the address is *not* suppressed.
 - The Sent copy's delivery line shows "Sent by SMTP", "Retrying after …" or "Bounced (…)".

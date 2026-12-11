@@ -134,7 +134,7 @@ export type VerifiedMailToken = {
  *   - A `tenant_id` (or `custom:tenant_id`) claim decides the tenant when present.
  *   - A Cumulus://ID access token (`typ: at+jwt`) has none: the verified `sub`
  *     (the cid) is the tenant. When `audience` is given, the token's `aud` must
- *     include it, so a token minted for another product is refused.
+ *     include it (for any token from a non-Cognito issuer), so a token minted for another product is refused.
  *   - A Cognito user-pool token has none either: its verified `sub` is the tenant.
  *
  * Anything else without a tenant claim (an ID token, say) is refused. Every
@@ -148,7 +148,10 @@ export async function verifyCumulusToken(
   const { payload, protectedHeader } = await jwtVerify(token, options.keys, { issuer });
   if (typeof payload.sub !== "string" || !payload.sub) throw new Error("Verified token has no subject");
   const accessToken = String(protectedHeader.typ ?? "").toLowerCase().replace(/^application\//, "") === "at+jwt";
-  if (accessToken && options.audience) {
+  // With an audience, every token must name it, not only `typ: at+jwt` ones: an ID token or a plain JWT the
+  // issuer minted for another client (with a tenant claim) is not Mail's either. Cognito access tokens carry no
+  // `aud` (their client is `client_id`); the pool issuer is opted into separately and keeps its own rule.
+  if (options.audience && !cognitoPoolFromIssuer(issuer)) {
     const aud = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
     if (!aud.includes(options.audience)) throw new Error("Verified token is for another client");
   }

@@ -40,6 +40,7 @@ test("Reporting API format (Chromium): only csp-violation entries; keywords kept
 test("nothing personal survives: addresses, ids and long tokens in the path are replaced", () => {
   assert.equal(scrubPath("https://x/legal/privacy"), "/legal/privacy");
   assert.equal(scrubPath("https://x/u/ada@example.org/inbox"), "/u/:id/inbox");
+  assert.equal(scrubPath("https://x/zz/user%40example.com"), "/zz/:id", "a percent-encoded @ is an address too");
   assert.equal(scrubPath("https://x/thread/12345"), "/thread/:id");
   assert.equal(scrubPath("https://x/search?q=salary"), "/search", "no query");
   // And the metric line itself redacts anything address-like that slipped into a field.

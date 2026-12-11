@@ -150,3 +150,11 @@ test("opening a mailbox scans the domain's routes once per 10 minutes, not on ev
     await harness.close();
   }
 });
+
+test("the name+tag form needs your own address on the platform domain (no claiming someone else's plus addresses)", () => {
+  assert.match(aliasProblem(`bob+x@${D}`, "bob@gmail.example", [], D) ?? "", /a plus and a word/);
+  assert.match(aliasProblem(`alex+x@${D}`, "alex@evil.example", [], D) ?? "", /a plus and a word/);
+  assert.equal(aliasProblem(`alex+x@${D}`, ME, [], D), null);
+  // Mail's random aliases stay open to everyone.
+  assert.equal(aliasProblem(`north.quiet.1234@${D}`, "bob@gmail.example", [], D), null);
+});

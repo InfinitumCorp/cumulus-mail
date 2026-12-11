@@ -128,7 +128,10 @@ export async function handleEmail(
       !(await findTenantByAddress(ingest.db, recipient))
     ) {
       metric("mail.inbound.result", { outcome: "other_domain" });
-      return { stored: [] };
+      // Refused like an unknown address on the mail domain (a custom domain whose verification lapsed, or
+      // one never verified, still has its MX here): the sender gets a bounce rather than silence.
+      message.setReject?.("550 5.1.1 No such mailbox here");
+      return { stored: [], rejected: "no_mailbox" };
     }
     const inbound: InboundEmail = {
       from: message.from,

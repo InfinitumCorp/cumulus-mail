@@ -123,7 +123,14 @@ export async function completeOpen(hosts: Host[], system: string, user: string, 
       async function call(h: Host): Promise<string> {
         if (h.call) {
           try {
-            const text = await h.call(system, user, { maxTokens: opts.maxTokens ?? 400, temperature: opts.temperature ?? 0.3, signal: ac.signal });
+            // Raced against the timeout: a custom host that ignores its abort signal must not hang the request.
+            const text = await Promise.race([
+              h.call(system, user, { maxTokens: opts.maxTokens ?? 400, temperature: opts.temperature ?? 0.3, signal: ac.signal }),
+              new Promise<never>((_, reject) => {
+                if (ac.signal.aborted) reject(new Error("timed out"));
+                ac.signal.addEventListener("abort", () => reject(new Error("timed out")), { once: true });
+              }),
+            ]);
             if (!text) throw new Error("empty reply");
             return text;
           } catch (err) {
@@ -147,8 +154,16 @@ export async function completeOpen(hosts: Host[], system: string, user: string, 
           throw new Error(ac.signal.aborted ? "timed out" : (err as Error).message);
         }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const body = (await res.json().catch(() => null)) as { choices?: { message?: { content?: string | null } }[] } | null;
-        const text = (body?.choices?.[0]?.message?.content ?? "").replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+        const body = (await res.json().catch(() => null)) as { choices?: { message?: { content?: unknown } }[] } | null;
+        // OpenAI-compatible hosts may answer content as a string or as an array of parts ([{type:"text",text}]).
+        const content = body?.choices?.[0]?.message?.content;
+        const raw =
+          typeof content === "string"
+            ? content
+            : Array.isArray(content)
+              ? content.map((part) => (part && typeof (part as { text?: unknown }).text === "string" ? (part as { text: string }).text : "")).join("")
+              : "";
+        const text = raw.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
         if (!text) throw new Error("empty reply");
         return text;
       }

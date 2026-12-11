@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { createBounceHandler, parseDsn, quotedMessageIds } from "./dsn.ts";
+import { createBounceHandler, parseDsn, quotedMessageIds, suppressesAddress } from "./dsn.ts";
 import { insertMessage } from "./records.ts";
 import type { MailMessage } from "./model.ts";
 import { openMailbox } from "./mailbox.ts";
@@ -153,4 +153,13 @@ test("parsing: angle-bracketed recipients, several recipients, X-Failed-Recipien
   const exim = ["From: Mail Delivery System <Mailer-Daemon@mx.example.test>", "X-Failed-Recipients: a@example.test,", " <b@example.test>", "Subject: Mail delivery failed", "", "This message was created automatically by mail delivery software."].join("\r\n");
   assert.deepEqual(parseDsn(exim).map((r) => [r.recipient, r.status]), [["a@example.test", "5.0.0"], ["b@example.test", "5.0.0"]]);
   assert.deepEqual(quotedMessageIds(bounce("x@example.test", "5.1.1", "out-7")), ["bounce-1", "out-7"]);
+});
+
+test("only a failure about the address suppresses it: a policy, blocklist, size or full-mailbox refusal does not", () => {
+  const report = (status: string) => ({ recipient: "a@example.test", action: "failed", status, diagnostic: "" });
+  for (const status of ["5.0.0", "5.1.1", "5.1.2", "5.2.1", "5.4.4"]) assert.equal(suppressesAddress(report(status)), true, status);
+  for (const status of ["5.7.1", "5.7.26", "5.1.7", "5.1.8", "5.2.2", "5.2.3", "5.3.4", "5.6.0", "5.5.2", "4.1.1"]) {
+    assert.equal(suppressesAddress(report(status)), false, status);
+  }
+  assert.equal(suppressesAddress({ ...report("5.1.1"), action: "delayed" }), false);
 });

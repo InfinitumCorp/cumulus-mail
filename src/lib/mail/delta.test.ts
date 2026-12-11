@@ -78,6 +78,24 @@ test("applying a delta keeps what it does not mention and marks every server mes
   assert.equal("revs" in next, false);
 });
 
+test("a name or routing change made just before closing goes with the delta, and only the name of me is taken", () => {
+  const saved = snap([letter("a")]);
+  const renamed = snap([letter("a")], { me: { ...saved.me, name: "New Name" }, geoRouting: true });
+  const delta = diffSnapshot(saved, renamed, {});
+  assert.ok(delta, "a name or routing change alone is something to send");
+  assert.deepEqual(Object.keys(delta.fields ?? {}).sort(), ["geoRouting", "me"]);
+  const server = snap([letter("a")]);
+  const next = applyDelta(server, {
+    base: {},
+    upsert: [],
+    remove: [],
+    fields: { me: { ...server.me, name: "New Name", email: "boss@cumuluscloud.app" }, geoRouting: true },
+  });
+  assert.equal(next.me.name, "New Name");
+  assert.equal(next.me.email, server.me.email, "the address stays the server's");
+  assert.equal(next.geoRouting, true);
+});
+
 test("the server refuses a malformed delta, a caller tenant, file bytes and fields it does not take", () => {
   const ok = { base: {}, upsert: [], remove: [] };
   assert.deepEqual(asDelta(ok), ok);
@@ -87,6 +105,8 @@ test("the server refuses a malformed delta, a caller tenant, file bytes and fiel
   assert.throws(() => asDelta({ ...ok, base: { a: -1 } }));
   assert.throws(() => asDelta({ ...ok, upsert: [letter("a", { attachments: [{ name: "x", size: 1, dataBase64: "eA" }] })] }), /full save/);
   assert.throws(() => asDelta({ ...ok, fields: { me: { email: "boss@cumuluscloud.app" } } }));
+  assert.deepEqual(asDelta({ ...ok, fields: { me: { name: "Bo", email: "boss@cumuluscloud.app", plan: "pro" } } }).fields, { me: { name: "Bo" } });
+  assert.throws(() => asDelta({ ...ok, fields: { geoRouting: "yes" } }));
   assert.throws(() => asDelta({ ...ok, fields: { messages: [] } }));
 });
 

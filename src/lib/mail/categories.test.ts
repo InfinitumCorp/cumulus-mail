@@ -291,3 +291,8 @@ test("on Workers the DNS check is left to the platform and the POST goes through
   assert.deepEqual(tried, ["2606:4700::1111", "93.184.216.34"]);
   await assert.rejects(() => oneClickUnsubscribe("https://lists.example/u", null, 10_000, async () => ["2606:4700::1111"], pinned), /ENETUNREACH/);
 });
+
+test("a List-Unsubscribe mailto with a malformed escape is skipped, not thrown", () => {
+  const options = unsubscribeOptions({ "list-unsubscribe": "<mailto:%E0%A4%A@x.com>, <https://list.example/u/1>" });
+  assert.deepEqual(options, [{ kind: "link", url: "https://list.example/u/1" }]);
+});

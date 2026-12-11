@@ -150,6 +150,10 @@ test("a malformed backup is refused before anything is written", async () => {
     { ...base, suppressions: [{ address: "a@example.org" }] },
     { ...base, deliveredIds: [42] },
     { ...base, attachments: "nope" },
+    // Shape-valid, but an id or folder the write would refuse (it used to throw after the suppressions were cleared).
+    { ...base, messages: [{ id: "m1", body: "b", folder: "bogus" }] },
+    { ...base, messages: [{ id: "bad id!", body: "b", folder: "inbox" }] },
+    { ...base, messages: [{ id: "m1", body: "b", folder: "inbox" }], attachments: [{ messageId: "m1", objectKey: "k", name: "a.txt" }] },
   ];
   for (const backup of broken) {
     await assert.rejects(

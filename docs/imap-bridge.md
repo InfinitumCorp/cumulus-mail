@@ -78,8 +78,8 @@ can be made or used, and no bridge row is ever written.
 |---|---|
 | Flag and limits (`MAIL_BRIDGE`, `MAIL_BRIDGE_MAX_TOKENS`, `MAIL_BRIDGE_RATE_PER_MINUTE`, `MAIL_BRIDGE_PAGE_SIZE`) | `src/lib/mail/bridge/config.ts` |
 | App passwords: random `cmb_…`, shown once, stored only as a SHA-256 hash, fixed `imap:read` scope, revocable | `src/lib/mail/bridge/tokens.ts` |
-| UIDVALIDITY / UID / modseq, never reusing a UID; a move is an expunge here and a new UID there | `src/lib/mail/bridge/uids.ts` |
-| Incremental read and the per-token rate limit | `src/lib/mail/bridge/sync.ts` |
+| UIDVALIDITY / UID / modseq, never reusing a UID; a move is an expunge here and a new UID there (also when a message comes back to a folder it left) | `src/lib/mail/bridge/uids.ts` |
+| Incremental read and the per-token rate limit. A folder with no numbering yet answers empty with UIDVALIDITY 0 (only system folders get theirs made on first read) | `src/lib/mail/bridge/sync.ts` |
 | `POST /api/bridge/sync` (404 while off, 401 without a token, 429 over the limit) | `src/routes/api/bridge/sync.ts` |
 | Tables `bridge_tokens`, `message_uids`, `bridge_folders` | `migrations/0012_bridge.sql` |
 

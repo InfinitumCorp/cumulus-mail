@@ -27,7 +27,7 @@ type MailboxDelta = {
   base: Record<string, number>;      // revs of the messages below, as this tab last saw them
   upsert: MailMessage[];             // changed or new messages, metadata and body; no inline file bytes
   remove: string[];                  // ids this tab deleted
-  fields?: Partial<Omit<MailboxSnapshot, "messages" | "me" | "revs">>; // settings, contacts, tasks… only when changed
+  fields?: Partial<Pick<MailboxSnapshot, DeltaField>>; // settings, contacts, tasks, geoRouting, me… only when changed; of `me` only the name is taken
 };
 ```
 A typical delta (one message flagged read, moved, or one draft) is a few KB. A delta over **60 KB**, or one
@@ -36,7 +36,7 @@ carrying file bytes, isn't sent on unload: those still go through the full save,
 ### Server (`applyDelta`, next to `writeSnapshot`)
 1. `current = readSnapshot(db, tenant)`.
 2. `messages` = `current.messages` with each `upsert` replacing the same id (or appended), minus `remove`.
-3. `snapshot = { ...current, ...fields, messages, knownIds: ids of current.messages, knownRevs: { ...current.revs, ...delta.base } }`.
+3. `snapshot = { ...current, ...fields, me: { ...current.me, name: fields.me.name }, messages, knownIds: ids of current.messages, knownRevs: { ...current.revs, ...delta.base } }`.
    - `knownIds` = everything on the server, so nothing the tab didn't mention is deleted.
    - `knownRevs` takes the tab's `base` for the messages it sent. A message the server changed since then
      keeps the server's copy, exactly as a full save does today.

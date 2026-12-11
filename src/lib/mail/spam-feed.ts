@@ -14,6 +14,7 @@ const HOUR = 60 * 60 * 1000;
 /** A feed larger than this is skipped. It is read only up to the cap, never buffered whole. */
 export const MAX_FEED_BYTES = 5_000_000;
 let cache: { at: number; domains: Set<string> } | null = null;
+let refreshing: Promise<Set<string>> | null = null;
 
 export function feedsEnabled(env: Record<string, string | undefined> = process.env): boolean {
   return env.MAIL_SPAM_FEEDS?.trim().toLowerCase() !== "off";
@@ -46,7 +47,19 @@ export async function loadFeeds(
   now = Date.now(),
 ): Promise<Set<string>> {
   if (cache && now - cache.at < HOUR) return cache.domains;
+  // One refresh at a time: every inbound message arriving while the hourly refresh runs waits for it,
+  // rather than each downloading the feeds (up to 5 MB each) again.
+  if (!refreshing) {
+    refreshing = refreshFeeds(fetcher, env, now).finally(() => {
+      refreshing = null;
+    });
+  }
+  return refreshing;
+}
+
+async function refreshFeeds(fetcher: typeof fetch, env: Record<string, string | undefined>, now: number): Promise<Set<string>> {
   const domains = new Set<string>();
+  let loaded = 0;
   for (const url of feedUrls(env)) {
     try {
       const response = await fetcher(url, { redirect: "manual", signal: AbortSignal.timeout(2500) });
@@ -54,16 +67,19 @@ export async function loadFeeds(
       const bytes = await readCappedBytes(response, MAX_FEED_BYTES);
       if (bytes === null) continue;
       for (const domain of parseFeed(new TextDecoder().decode(bytes))) domains.add(domain);
+      loaded += 1;
     } catch {
       // A feed that is down must not quarantine anyone.
     }
   }
-  cache = { at: now, domains };
-  return domains;
+  // When every feed failed this hour, the last list that did load stays in use instead of none at all.
+  cache = { at: now, domains: loaded === 0 && cache ? cache.domains : domains };
+  return cache.domains;
 }
 
 export function resetFeedCache(): void {
   cache = null;
+  refreshing = null;
 }
 
 export function listedDomain(domains: Set<string>, address: string): boolean {

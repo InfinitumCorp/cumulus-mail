@@ -45,3 +45,21 @@ test("reports every failure when all hosts fail", async () => {
   const fetchImpl = (async () => ok("")) as unknown as typeof fetch;
   await assert.rejects(completeOpen([A, B], "s", "u", { fetchImpl, hedgeMs: 0 }), /a: empty reply; b: empty reply/);
 });
+
+test("content as an array of text parts is a reply, not a failed host", async () => {
+  let calls = 0;
+  const fetchImpl = (async () => {
+    calls += 1;
+    return new Response(JSON.stringify({ choices: [{ message: { content: [{ type: "text", text: "<think>x</think>Hel" }, { type: "text", text: "lo" }] } }] }), { status: 200 });
+  }) as unknown as typeof fetch;
+  const r = await completeOpen([A, B], "s", "u", { fetchImpl, hedgeMs: 0 });
+  assert.deepEqual(r, { text: "Hello", host: "a" });
+  assert.equal(calls, 1, "the next host is not called (and paid) too");
+});
+
+test("a custom host call that ignores its abort signal still times out", async () => {
+  const stuck: Host = { name: "stuck", baseUrl: "", model: "", call: () => new Promise<string>(() => {}) };
+  const started = Date.now();
+  await assert.rejects(completeOpen([stuck], "s", "u", { timeoutMs: 50, hedgeMs: 0 }), /stuck: timed out/);
+  assert.ok(Date.now() - started < 1000);
+});

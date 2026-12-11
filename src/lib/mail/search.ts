@@ -130,7 +130,9 @@ export async function searchMessages(
   const limit = Math.min(Math.max(Math.trunc(options.limit ?? 25), 1), 100);
   const offset = decodeCursor(options.cursor, terms);
   const blinds = terms.map((term) => wordBlind(tenantId, term));
-  const exclude = ["trash", "spam"].filter((folder) => !(options.folders ?? []).includes(folder));
+  // Trash and Spam (folder id "quarantine") are left out unless asked for; "spam" is accepted for the latter.
+  const asked = new Set((options.folders ?? []).map((folder) => (folder === "spam" ? "quarantine" : folder)));
+  const exclude = ["trash", "quarantine"].filter((folder) => !asked.has(folder));
   // Score: for each query word, the weight of the best field it appears in (subject 4, sender 3,
   // recipients 2, body 1), summed. The GIN index on all_words answers "every word matches".
   const rows = await db.query<{ message_id: string; score: string | number }>(

@@ -147,6 +147,12 @@ test("a Cumulus://ID ES256 access token verifies, and its cid is the tenant", as
   const idToken = await sign({ email: "ada@cumuluscloud.app", nonce: "n" }, "JWT");
   await assert.rejects(() => verifyCumulusToken(idToken, { issuer, keys, audience: "cumulus-mail" }), /tenant_id/);
 
+  // A plain JWT for another client is refused on its audience too, even with a tenant claim.
+  const otherJwt = await sign({ tenant_id: "cid_victim" }, "JWT", issuer, "other-app");
+  await assert.rejects(() => verifyCumulusToken(otherJwt, { issuer, keys, audience: "cumulus-mail" }), /another client/);
+  const ownJwt = await sign({ tenant_id: "cid_ada" }, "JWT");
+  assert.equal((await verifyCumulusToken(ownJwt, { issuer, keys, audience: "cumulus-mail" })).tenantId, "cid_ada");
+
   const wrongIssuer = await sign({ sid: "ses_1" }, "at+jwt", "https://evil.example/realms/cumulus");
   await assert.rejects(() => verifyCumulusToken(wrongIssuer, { issuer, keys, audience: "cumulus-mail" }));
 
