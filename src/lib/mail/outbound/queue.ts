@@ -200,10 +200,11 @@ export async function processOutboundQueue(
     report.retried += 1;
     const next = new Date(now.getTime() + backoffMs(attempts, policy));
     metric("mail.outbound.result", { outcome: "retry", status: failure.status, attempts });
+    // Only a row still claimed goes back in the queue: one dropped meanwhile (its mailbox closed) stays dropped.
     await db.query(
       `update cumulus_mail.outbound_queue
        set status = 'queued', attempts = $3, next_attempt_at = $4, last_error = $5, updated_at = now()
-       where tenant_id = $1 and id = $2`,
+       where tenant_id = $1 and id = $2 and status = 'sending'`,
       [tenantId, row.id, attempts, next.toISOString(), failure.detail.slice(0, 500)],
     );
     await updateHop(db, tenantId, row.message_id, recipient, `Retrying after ${failure.status}. Next try ${next.toISOString()}.`);

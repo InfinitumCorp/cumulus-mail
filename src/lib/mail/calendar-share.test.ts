@@ -40,3 +40,17 @@ test("a shared recurring event keeps its rule and exceptions, and carries DTSTAM
   const hostile = shareRequest({ ...event, rrule: "FREQ=DAILY\r\nATTENDEE:mailto:eve@example.com" }, { name: "Ada", email: "ada@cumuluscloud.app" }, "bea@cumuluscloud.app", "m3");
   assert.equal(hostile.body.split("\r\n").some((line) => line.startsWith("RRULE") || line.includes("eve@")), false);
 });
+
+test("a shared event's start and text carry no control characters, even from a received invite's lone CR", () => {
+  const event = { id: "e4", title: "Tea\u0007\u001b", whenLabel: "", where: "", with: "", sort: "2026-11-19T15:00:00.000Z\rATTENDEE:mailto:eve@example.com" };
+  const message = shareRequest(event, { name: "Ada", email: "ada@cumuluscloud.app" }, "bea@cumuluscloud.app", "m4");
+  // eslint-disable-next-line no-control-regex
+  assert.equal(/[\u0000-\u0008\u000b-\u001f\u007f]/.test(message.body.replace(/\r\n/g, "")), false);
+  const lines = message.body.split("\r\n");
+  assert.equal(lines.filter((line) => line.startsWith("ATTENDEE")).length, 1);
+  assert.ok(lines.includes("SUMMARY:Tea"));
+  const plain = shareRequest({ ...event, sort: "2026-11-19T15:00:00.000Z" }, { name: "Ada", email: "ada@cumuluscloud.app" }, "bea@cumuluscloud.app", "m5");
+  assert.ok(plain.body.split("\r\n").includes("DTSTART:20261119T150000Z"));
+  const allDay = shareRequest({ ...event, sort: "2026-11-19" }, { name: "Ada", email: "ada@cumuluscloud.app" }, "bea@cumuluscloud.app", "m6");
+  assert.ok(allDay.body.split("\r\n").includes("DTSTART:20261119"));
+});

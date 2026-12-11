@@ -11,7 +11,7 @@ The lines never contain addresses, subjects or message ids; anything that looks 
 | `mail.inside.held` | `reason`: `too_many_recipients` | a message to more than 500 Cumulus mailboxes (`MAX_INSIDE_RECIPIENTS`, delivery.ts) copied into none of them |
 | `mail.outbound.paused` | `by`: `auto` (a spam burst, 24 h; `score`) / `admin` (`npm run outbound:pause`); `hours` | a mailbox's outside sending paused |
 | `mail.queue.depth` | `queued`, `sending`, `oldestQueuedSeconds` (none of these count paused mailboxes), `paused` (queued rows of paused mailboxes) | every scheduled run (US: the inbound worker's cron; Russia: the scheduler tick, #88) |
-| `mail.inbound.result` | `outcome`: `stored` (`folder`: `mailbox` / `quarantine`) / `duplicate` / `rejected` (`reason`) / `no_mailbox` / `other_domain` / `failed` | every inbound message |
+| `mail.inbound.result` | `outcome`: `stored` (`folder`: `mailbox` / `quarantine`) / `duplicate` / `rejected` (`reason`) / `no_mailbox` (refused 550 5.1.1, the sender gets a bounce) / `other_domain` / `failed` | every inbound message |
 | `mail.inbound.auth` | `spf`, `dkim`, `dmarc` (`pass` / `fail` / `none` / …), `disposition` | every inbound message that reaches a mailbox |
 | `auth.failure` | `reason`: `no_session` / `cross_site` / `tenant_mismatch` | a refused authenticated call |
 | `csp.violation` | `directive`, `blocked` (an origin or a keyword: `inline`, `eval`, `data`, …), `path` (scrubbed: `/p/:token`), `disposition`: `enforce` / `report`; `droppedBefore` when the per-minute cap dropped some | a browser's Content-Security-Policy report (`/api/csp-report`) |

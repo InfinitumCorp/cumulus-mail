@@ -106,3 +106,12 @@ test("folding never splits a multi-byte character", () => {
 test("CSV parser: semicolon files, quoted quotes, blank lines", () => {
   assert.deepEqual(parseCsv('Name;Email\r\n"Smith; ""Bob""";bob@example.com\r\n\r\n'), [["Name", "Email"], ['Smith; "Bob"', "bob@example.com"]]);
 });
+
+test("export: a note with CRLF or lone CR line breaks becomes escaped \\n, never a raw CR, and reads back", () => {
+  const card = toVCards([{ id: "c-crlf", name: "Ada", email: "ada@example.org", org: "", note: "line one\r\nline two\rline three" }]);
+  assert.equal(card.replace(/\r\n/g, "").includes("\r"), false);
+  assert.ok(card.includes("NOTE:line one\\nline two\\nline three"));
+  const back = parseVCards(card);
+  assert.equal(back[0]?.note, "line one\nline two\nline three");
+});
+

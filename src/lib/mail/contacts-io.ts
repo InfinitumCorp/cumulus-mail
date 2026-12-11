@@ -297,7 +297,8 @@ function fillGaps<T extends ImportedContact>(base: T, extra: ImportedContact): T
 
 /* ================================ vCard out ================================ */
 
-const escapeValue = (value: string) => value.replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/,/g, "\\,").replace(/;/g, "\\;");
+// Every line break (CRLF from a Windows file or textarea, lone CR, LF) is one escaped \n: a raw CR would end the line.
+const escapeValue = (value: string) => value.replace(/\\/g, "\\\\").replace(/\r\n|\r|\n/g, "\\n").replace(/,/g, "\\,").replace(/;/g, "\\;");
 
 /** RFC 6350 §3.2: lines of at most 75 octets, continued with CRLF + space, never splitting a character. */
 export function foldLine(line: string): string {

@@ -546,7 +546,8 @@ export async function replaceMailboxContents(
     if (guard) await assertStillNewest(db, tenantId, guard);
     const previous = await readSettings(db, tenantId);
     const settings = await acceptMailboxKey(keepServerNotes(previous, keepVerified(previous, withOwnershipTxt(tenantId, sanitizeSettings(snapshot.settings, mailDomain())))));
-    await publishMailboxKey(db, tenantId, [snapshot.me?.email ?? "", ...snapshot.aliases], settings.mailboxKey?.publicKey ?? null);
+    // A closed mailbox (account.deleted) publishes no key: its addresses no longer receive mail.
+    await publishMailboxKey(db, tenantId, [snapshot.me?.email ?? "", ...snapshot.aliases], settings.closedAt ? null : (settings.mailboxKey?.publicKey ?? null));
     await db.query(`delete from cumulus_mail.attachments where tenant_id = $1`, [tenantId]);
     if (untouched.size) {
       // Only a row that is current is kept: every text field sealed, a snippet, and a search row. A full
@@ -823,6 +824,6 @@ export async function writeSettings(db: MailQuery, tenantId: string, settings: M
   ]);
   const profile = await readProfile(db, tenantId);
   if (profile) {
-    await publishMailboxKey(db, tenantId, await mailboxAddresses(db, tenantId, profile.email), clean.mailboxKey?.publicKey ?? null);
+    await publishMailboxKey(db, tenantId, await mailboxAddresses(db, tenantId, profile.email), clean.closedAt ? null : (clean.mailboxKey?.publicKey ?? null));
   }
 }

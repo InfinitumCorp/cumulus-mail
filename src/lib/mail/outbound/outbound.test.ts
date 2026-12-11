@@ -256,6 +256,28 @@ test("a transient failure retries with backoff, then bounces; a permanent one bo
   assert.deepEqual(bounces.map((row) => [row.message_id, row.status]), [["r-1", "4.4.1"], ["r-2", "5.1.1"]]);
 });
 
+test("a row dropped while it is being sent (its mailbox closed) is not queued again by a 4xx retry", async () => {
+  const { db, storageFor } = harness;
+  configureOutbound(null);
+  const ada = profile("ob-drop", "drop.ob@cumuluscloud.app", "Ada");
+  await openMailbox(db, "ob-drop", ada);
+  await establishedSender(db, "ob-drop");
+  const dropping: OutboundTransport = {
+    name: "dropping",
+    async send(envelope) {
+      // What account.deleted does to the mailbox's queue while this send is in flight.
+      await db.query(`update cumulus_mail.outbound_queue set status = 'failed', raw = '' where tenant_id = $1`, ["ob-drop"]);
+      return envelope.to.map((to) => ({ recipient: to, ok: false, permanent: false, status: "4.4.1", detail: "451 4.4.1 timeout" }));
+    },
+  };
+  const config: OutboundConfig = { transport: dropping, dkim: null };
+  configureOutbound(config);
+  await writeSnapshot(db, storageFor, "ob-drop", snapshot(ada, [sent("drop-1", ada.email, "slow@example.org")]));
+  const rows = await db.query<{ status: string; raw: string }>(`select status, raw from cumulus_mail.outbound_queue where tenant_id = $1`, ["ob-drop"]);
+  assert.deepEqual(rows, [{ status: "failed", raw: "" }]);
+  assert.deepEqual(await processOutboundQueue(db, config, { tenantId: "ob-drop", now: new Date(Date.now() + 24 * 3_600_000) }), { sent: 0, retried: 0, bounced: 0 });
+});
+
 test("attachments go out as multipart/mixed and parse back byte for byte", async () => {
   const { db, storageFor } = harness;
   const transport = createMemoryTransport();

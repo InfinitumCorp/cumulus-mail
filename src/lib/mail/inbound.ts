@@ -47,12 +47,14 @@ export async function ingestInboundEmail(
     /** Opt-in geo annotation switch (INFINITUM_GEO_ENABLED). Unset leaves mail unchanged. */
     geoEnabled?: string;
   } = {},
-): Promise<{ stored: string[]; rejected?: "mailbox_full" }> {
+): Promise<{ stored: string[]; rejected?: "mailbox_full" | "no_mailbox" }> {
   const recipient = message.to.trim().toLowerCase();
   const tenantId = await findTenantByAddress(db, recipient);
   if (!tenantId) {
     metric("mail.inbound.result", { outcome: "no_mailbox" });
-    return { stored: [] };
+    // No mailbox has this address (never made, or closed by account deletion): answered as a refusal so
+    // the sender gets a bounce, rather than accepted and lost without a word.
+    return { stored: [], rejected: "no_mailbox" };
   }
 
   const digest = await sha256Hex(message.raw);

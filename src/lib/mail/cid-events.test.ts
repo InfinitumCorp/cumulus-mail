@@ -194,6 +194,85 @@ test("account.deleted revokes the mailbox's IMAP bridge app passwords, calendar 
   assert.equal(await sqlShareLedger(harness.db).status(grant.jti), "revoked", "attachment links stop");
 });
 
+test("account.deleted stops publishing the mailbox's OpenPGP key (WKD), and a later settings write doesn't put it back", async () => {
+  const { generateMailKey } = await import("./openpgp.ts");
+  const { readSettings, writeSettings } = await import("./records.ts");
+  const { wkdLocalHash } = await import("./pgp-keys.ts");
+  const { wkdResponse } = await import("./wkd.ts");
+  const cid = "cid_77777777-7777-4777-8777-777777777777";
+  assert.equal(await handleCidEvent(harness.db, { cid, type: "account.created", detail: { username: "keygone", displayName: "Key", mailAddress: "keygone@cumuluscloud.app" }, at }, "cumuluscloud.app"), "provisioned");
+  const tenant = (await tenantForCid(harness.db, cid))!;
+  const key = await generateMailKey("Key", "keygone@cumuluscloud.app", "passphrase-keygone");
+  await writeSettings(harness.db, tenant, { ...(await readSettings(harness.db, tenant)), mailboxKey: { publicKey: key.publicKey, privateKey: key.privateKey, fingerprint: "" } });
+  const path = `/.well-known/openpgpkey/hu/${await wkdLocalHash("keygone")}`;
+  assert.equal((await wkdResponse(harness.db, path, "cumuluscloud.app"))?.status, 200);
+  assert.equal(await handleCidEvent(harness.db, { cid, type: "account.deleted", detail: {}, at }, "cumuluscloud.app"), "unrouted");
+  assert.equal((await wkdResponse(harness.db, path, "cumuluscloud.app"))?.status, 404, "no key for a closed address");
+  const closed = await readSettings(harness.db, tenant);
+  assert.ok(closed.mailboxKey, "the stored key itself is kept with the mail");
+  await writeSettings(harness.db, tenant, closed);
+  assert.equal((await wkdResponse(harness.db, path, "cumuluscloud.app"))?.status, 404, "a server-side settings write publishes nothing");
+});
+
+test("account.deleted sends nothing more under the closed name: scheduled drafts, undelivered sent mail and queued outside mail", async () => {
+  const { insertMessage } = await import("./records.ts");
+  const { openMailbox } = await import("./mailbox.ts");
+  const { releaseScheduledMail } = await import("./release.ts");
+  const { profile } = await import("./test-support.ts");
+  const cid = "cid_88888888-8888-4888-8888-888888888888";
+  assert.equal(await handleCidEvent(harness.db, { cid, type: "account.created", detail: { username: "sendgone", displayName: "Send", mailAddress: "sendgone@cumuluscloud.app" }, at }, "cumuluscloud.app"), "provisioned");
+  const tenant = (await tenantForCid(harness.db, cid))!;
+  await openMailbox(harness.db, "sendgone-bea", profile("sendgone-bea", "bea.sendgone@cumuluscloud.app", "Bea"));
+  const message = (id: string, folder: "drafts" | "sent", extra?: { scheduleAt: string }) => ({
+    id, threadId: `t-${id}`, folder, from: { name: "Send", email: "sendgone@cumuluscloud.app" },
+    to: [{ name: "Bea", email: "bea.sendgone@cumuluscloud.app" }], cc: [], subject: id, body: id,
+    at: new Date().toISOString(), unread: false, starred: false, labels: [], ...(extra ? { extra } : {}),
+  });
+  await insertMessage(harness.db, tenant, message("sg-scheduled", "drafts", { scheduleAt: "2000-01-01T00:00:00.000Z" }), null);
+  await insertMessage(harness.db, tenant, message("sg-unsent", "sent"), null);
+  await harness.db.query(
+    `insert into cumulus_mail.outbound_queue (tenant_id, id, message_id, recipient, recipient_bidx, mail_from, raw) values ($1, 'q1', 'sg-old', 'x', 'x', 'x', 'sealed-copy')`,
+    [tenant],
+  );
+  assert.equal(await handleCidEvent(harness.db, { cid, type: "account.deleted", detail: {}, at }, "cumuluscloud.app"), "unrouted");
+  const report = await releaseScheduledMail(harness.db, harness.storageFor, Date.now() + 2 * 60_000);
+  assert.equal(report.released, 0);
+  const inbox = await harness.db.query(`select id from cumulus_mail.messages where tenant_id = 'sendgone-bea'`);
+  assert.equal(inbox.length, 0, "nothing reached the recipient");
+  const draft = await harness.db.query<{ folder: string }>(`select folder from cumulus_mail.messages where tenant_id = $1 and id = 'sg-scheduled'`, [tenant]);
+  assert.equal(draft[0]?.folder, "drafts", "the draft is kept, unsent");
+  const queued = await harness.db.query<{ status: string; raw: string }>(`select status, raw from cumulus_mail.outbound_queue where tenant_id = $1`, [tenant]);
+  assert.deepEqual(queued, [{ status: "failed", raw: "" }]);
+});
+
+test("account.deleted cancels the mailbox's Stripe subscription when the operator's Stripe switch is on; a retry or a gone one is fine", async () => {
+  const cid = "cid_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  assert.equal(await handleCidEvent(harness.db, { cid, type: "account.created", detail: { username: "paidgone", displayName: "Paid", mailAddress: "paidgone@cumuluscloud.app" }, at }, "cumuluscloud.app"), "provisioned");
+  const tenant = (await tenantForCid(harness.db, cid))!;
+  await harness.db.query(`update cumulus_mail.mailboxes set stripe_subscription_id = 'sub_Paid123', plan_status = 'active' where tenant_id = $1`, [tenant]);
+  const calls: string[] = [];
+  let fail: string | null = "Stripe DELETE /v1/subscriptions/sub_Paid123 failed: HTTP 500";
+  const stripe = async (method: string, path: string) => {
+    calls.push(`${method} ${path}`);
+    if (fail) throw new Error(fail);
+    return {};
+  };
+  const deleted = { cid, type: "account.deleted" as const, detail: {}, at };
+  // Without the switch nothing is sent to Stripe.
+  assert.equal(await handleCidEvent(harness.db, deleted, "cumuluscloud.app"), "unrouted");
+  assert.deepEqual(calls, []);
+  // Stripe down: the event fails (Cumulus ID retries it); the mailbox is closed already.
+  await assert.rejects(() => handleCidEvent(harness.db, deleted, "cumuluscloud.app", { stripe }), /HTTP 500/);
+  fail = null;
+  assert.equal(await handleCidEvent(harness.db, deleted, "cumuluscloud.app", { stripe }), "unrouted");
+  assert.deepEqual(calls, ["DELETE /v1/subscriptions/sub_Paid123", "DELETE /v1/subscriptions/sub_Paid123"]);
+  fail = "Stripe DELETE /v1/subscriptions/sub_Paid123 failed: No such subscription: 'sub_Paid123'";
+  assert.equal(await handleCidEvent(harness.db, deleted, "cumuluscloud.app", { stripe }), "unrouted", "already gone counts as done");
+  await harness.db.query(`update cumulus_mail.mailboxes set plan_status = 'canceled' where tenant_id = $1`, [tenant]);
+  assert.equal(await handleCidEvent(harness.db, deleted, "cumuluscloud.app", { stripe }), "unrouted");
+  assert.equal(calls.length, 3, "a canceled plan is not cancelled again");
+});
+
 test("a bearer token's tenant is the person's linked Mail user, the same one account events use", async () => {
   const cid = "cid_66666666-6666-4666-8666-666666666666";
   assert.equal(await handleCidEvent(harness.db, { cid, type: "account.created", detail: { username: "bear", displayName: "Bear", mailAddress: "bear@cumuluscloud.app" }, at }, "cumuluscloud.app"), "provisioned");

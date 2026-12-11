@@ -36,6 +36,11 @@ If the mailbox ever paid, Stripe holds a customer record (name, email, payment m
   (Customers → the customer → Delete). Stripe keeps payment records it is legally required to keep
   regardless; that is Stripe's obligation, not this app's.
 
+The same switch covers a **Cumulus ID deletion** (the `account.deleted` event, which closes the mailbox but keeps
+its mail): with it on, the mailbox's Stripe subscription is cancelled at once, because nobody can sign in to that
+mailbox or reach its billing portal any more. A Stripe failure fails the event, and Cumulus ID's retry runs it
+again; a subscription already gone counts as done. With it off, cancel the subscription in the Stripe dashboard.
+
 Why a flag: deleting a payment customer is a decision about invoices and refunds that the operator should
 make once, deliberately, not a side effect of turning billing on.
 
@@ -61,6 +66,21 @@ MAIL_S3_ACCESS_KEY_ID=… MAIL_S3_SECRET_ACCESS_KEY=… npm run blobs:sweep     
 One `deletion_audit` row: when it was asked for, when it was done, and how many rows and blobs were
 removed. No content, no address, and the mailbox id only as an HMAC. That is the record that the erasure
 happened, which the operator may need to show.
+
+## 5. The other way round: a Cumulus ID is deleted
+
+When Cumulus ID deletes an account it sends the signed `account.deleted` event (`POST /api/cid-events`,
+`src/lib/mail/cid-events.ts`). Mail does not purge on it; it **closes** the mailbox for good, in one transaction:
+
+- its addresses stop routing; mail sent to them is refused with `550 5.1.1` (the sender gets a bounce), and
+  Cumulus senders see "No Cumulus mailbox for this address";
+- Mail's sign-in sessions, IMAP bridge app passwords, the calendar subscription link and attachment share
+  links stop working, and its OpenPGP key is no longer published (WKD, in-app key lookup);
+- nothing more goes out under its name: scheduled drafts are never released, sent mail not yet delivered is
+  left unsent, and queued outside mail is dropped with its sealed copy;
+- with `MAIL_DELETE_STRIPE_CUSTOMER=on`, its Stripe subscription is cancelled (section 2).
+
+Stored mail is kept. Removing it is the in-app deletion above, or an operator purge.
 
 ## Region
 
