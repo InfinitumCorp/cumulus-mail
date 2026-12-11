@@ -86,3 +86,19 @@ test("RDATE without RRULE: the start plus each date", () => {
   assert.deepEqual(rows.map((row) => row.sort.slice(0, 10)), ["2026-12-03", "2026-12-10", "2026-12-17"]);
   assert.match(rows[0]!.whenLabel, /one of 3 dates$/);
 });
+
+test("RRULE parts this subset cannot expand make the rule unsupported instead of a different series", () => {
+  // "Last weekday of the month": ignoring BYSETPOS would expand every weekday.
+  assert.equal(parseRRule("FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;COUNT=3"), null);
+  for (const part of ["BYWEEKNO=20", "BYYEARDAY=100", "BYHOUR=9", "BYMINUTE=30", "BYSECOND=0"]) {
+    assert.equal(parseRRule(`FREQ=YEARLY;${part}`), null, part);
+  }
+  // WKST (Google sends WKST=SU) changes nothing here and stays accepted.
+  assert.ok(parseRRule("FREQ=WEEKLY;WKST=SU;BYDAY=MO,WE"));
+  // An invite with such a rule is still read, as a single event.
+  const invite = parseInvite(
+    ["BEGIN:VCALENDAR", "BEGIN:VEVENT", "UID:last-weekday", "SUMMARY:Month close", "DTSTART:20260130T100000Z", "RRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1", "END:VEVENT", "END:VCALENDAR"].join("\r\n"),
+  );
+  assert.equal(invite?.title, "Month close");
+  assert.equal(invite?.rrule, undefined);
+});

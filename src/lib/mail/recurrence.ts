@@ -7,7 +7,8 @@
  *     With BYDAY as well, a day must match both (Friday the 13th: BYDAY=FR;BYMONTHDAY=13).
  * Without BY* parts a series keeps the start's weekday, day of month or date, and a date a month or
  * year does not have (the 31st, 29 February) is skipped, as RFC 5545 says. RDATE is calendar.ts's.
- * Times are UTC instants; expansion keeps the start's time of day.
+ * Times are UTC instants; expansion keeps the start's time of day. A rule with BYSETPOS, BYWEEKNO, BYYEARDAY,
+ * BYHOUR, BYMINUTE or BYSECOND is unsupported (parseRRule returns null) rather than expanded wrongly.
  */
 export type Weekday = "MO" | "TU" | "WE" | "TH" | "FR" | "SA" | "SU";
 
@@ -48,6 +49,9 @@ export function parseRRule(value: string): RRule | null {
     const [key, val] = part.split("=");
     if (key && val !== undefined) parts.set(key.trim().toUpperCase(), val.trim().toUpperCase());
   }
+  // Parts this subset does not expand: ignoring one would expand a different series (BYSETPOS=-1 on weekdays is
+  // "the last weekday of the month", not every weekday), so the rule is unsupported. WKST is harmless and ignored.
+  for (const key of ["BYSETPOS", "BYWEEKNO", "BYYEARDAY", "BYHOUR", "BYMINUTE", "BYSECOND"]) if (parts.has(key)) return null;
   const freq = parts.get("FREQ");
   if (freq !== "DAILY" && freq !== "WEEKLY" && freq !== "MONTHLY" && freq !== "YEARLY") return null;
   const interval = Math.max(1, Math.min(1000, Number.parseInt(parts.get("INTERVAL") ?? "1", 10) || 1));
