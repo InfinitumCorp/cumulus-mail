@@ -272,6 +272,22 @@ test("mail for a routed custom-domain address is stored; an unrouted domain is s
   }
 });
 
+test("mail for an address on the mail domain with no mailbox is refused with 550 5.1.1, so the sender gets a bounce", async () => {
+  const harness = await createHarness();
+  try {
+    const raw = new TextEncoder().encode(["From: Leah <leah@example.net>", "To: nobody.here@cumuluscloud.app", "Subject: Lost?", "Content-Type: text/plain", "", "Hi."].join("\r\n"));
+    const rejects: string[] = [];
+    const result = await handleEmail(
+      { from: "leah@example.net", to: "nobody.here@cumuluscloud.app", raw, setReject: (reason) => rejects.push(reason) },
+      { ingest: { db: harness.db, storageFor: harness.storageFor } },
+    );
+    assert.deepEqual(result, { stored: [], rejected: "no_mailbox" });
+    assert.deepEqual(rejects, ["550 5.1.1 No such mailbox here"]);
+  } finally {
+    await harness.close();
+  }
+});
+
 test("Cloudflare's Authentication-Results from message.headers reach the stored verdict", async () => {
   const harness = await createHarness();
   try {

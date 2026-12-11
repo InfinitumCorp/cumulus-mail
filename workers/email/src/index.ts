@@ -102,7 +102,7 @@ async function rawBytes(raw: EmailMessage["raw"]): Promise<Uint8Array> {
 export async function handleEmail(
   message: EmailMessage,
   env: EmailEnv,
-): Promise<{ stored: string[]; rejected?: "mailbox_full" }> {
+): Promise<{ stored: string[]; rejected?: "mailbox_full" | "no_mailbox" }> {
   const opened = env.ingest ? null : await openWorkerIngest(env, env.ingestHooks);
   const ingest = env.ingest ?? opened;
   if (!ingest) {
@@ -147,6 +147,11 @@ export async function handleEmail(
     if (stored.rejected === "mailbox_full") {
       message.setReject?.("552 5.2.2 Mailbox full");
       console.log(JSON.stringify({ event: "mail.inbound.rejected", reason: "mailbox_full", domain }));
+      return stored;
+    }
+    if (stored.rejected === "no_mailbox") {
+      message.setReject?.("550 5.1.1 No such mailbox here");
+      console.log(JSON.stringify({ event: "mail.inbound.rejected", reason: "no_mailbox", domain }));
       return stored;
     }
     console.log(
