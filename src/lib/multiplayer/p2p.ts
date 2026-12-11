@@ -1,8 +1,9 @@
 /**
  * Full-mesh WebRTC rooms: one RTCPeerConnection per remote peer, signaled
- * through /api/rtc (see signaling.server.ts), game data flowing directly
- * browser-to-browser afterwards. Client-authoritative by construction — see
- * the multiplayer-p2p skill for when NOT to use this.
+ * through /api/rtc (src/routes/api/rtc.ts, src/lib/meet/signaling.ts), data
+ * and media flowing directly browser-to-browser afterwards. Client-
+ * authoritative by construction — see the multiplayer-p2p skill for when NOT
+ * to use this.
  *
  * Negotiation follows the "perfect negotiation" pattern: on a glare (both
  * sides offering at once) the polite peer — the lexicographically smaller id —
@@ -47,11 +48,31 @@ export interface P2PRoomOptions {
   name?: string;
   /** Defaults to VITE_STUN_URLS (comma-separated) or Google public STUN. */
   iceServers?: RTCIceServer[];
+  /** Local media to send to every peer (Cumulus Meet). Data-only rooms omit it. */
+  media?: MediaStream;
+  /** Fires per remote media track once a pair connects. */
+  onTrack?: (from: string, event: RTCTrackEvent) => void;
   onPeersChanged?: (peers: PeerInfo[]) => void;
   /** Fires for both the unreliable "state" and reliable "reliable" channels. */
   onMessage?: (from: string, data: unknown, channel: "state" | "reliable") => void;
   /** Fires once, on the first successful signaling poll (registration). */
   onConnected?: () => void;
+}
+
+/**
+ * The signalling requests carry the session: the cookie by default, and the
+ * preview's bearer token when the app holds one (src/lib/auth/client.ts
+ * BEARER_KEY), the same split the mailbox save uses (src/lib/mail/store.ts).
+ */
+function signalingHeaders(json = false): Record<string, string> {
+  const headers: Record<string, string> = json ? { "content-type": "application/json" } : {};
+  try {
+    const bearer = window.sessionStorage.getItem("grok-auth.bearer-token");
+    if (bearer) headers.authorization = `Bearer ${bearer}`;
+  } catch {
+    // No storage: the cookie carries the session.
+  }
+  return headers;
 }
 
 interface PeerSlot {
@@ -140,7 +161,7 @@ export class P2PRoom {
     // drops this peer and closes their side of the pair.
     void fetch("/api/rtc", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: signalingHeaders(true),
       body: JSON.stringify({ op: "leave", room: this.opts.room, peer: this.opts.selfId }),
       keepalive: true,
     }).catch(() => {});
@@ -192,7 +213,7 @@ export class P2PRoom {
       name: this.opts.name ?? "",
       since: String(this.cursor),
     });
-    const res = await fetch(`/api/rtc?${params}`);
+    const res = await fetch(`/api/rtc?${params}`, { headers: signalingHeaders() });
     if (this.closed) return;
     if (!res.ok) throw new Error(`signaling poll failed: ${res.status}`);
     const body = (await res.json()) as RtcPollResponse;
@@ -300,6 +321,14 @@ export class P2PRoom {
       }
     };
     pc.ondatachannel = (e) => this.attachChannel(slot, e.channel);
+
+    if (this.opts.media) {
+      // Cumulus Meet: every pair carries the same local tracks. Adding them
+      // fires negotiationneeded, which the perfect-negotiation flow above
+      // turns into the pair's offer, so media needs no separate signalling.
+      for (const track of this.opts.media.getTracks()) pc.addTrack(track, this.opts.media);
+      pc.ontrack = (e) => this.opts.onTrack?.(peerId, e);
+    }
 
     if (initiator) {
       // Creating the channels triggers negotiationneeded → the offer.
@@ -450,7 +479,7 @@ export class P2PRoom {
       try {
         const res = await fetch("/api/rtc", {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: signalingHeaders(true),
           body: JSON.stringify({
             op: "signal",
             room: this.opts.room,

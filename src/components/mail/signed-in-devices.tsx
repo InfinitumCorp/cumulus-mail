@@ -4,8 +4,8 @@ import { deviceRows, type DeviceRow, type SessionLike } from "@/lib/auth/devices
 
 /**
  * Where this account is signed in to Mail, with sign-out per device and for every other device.
- * Uses Better Auth's own session list (`/api/auth/list-sessions`); Google does not expose another
- * app's sessions. Hidden when sign-in is off (local dev user).
+ * Uses Better Auth's own session list (`/api/auth/list-sessions`), whichever provider signed the
+ * person in. Sessions on the identity provider itself are not listed. Hidden when sign-in is off.
  */
 export function SignedInDevices() {
   const [rows, setRows] = useState<DeviceRow[] | null>(null);

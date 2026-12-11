@@ -2,11 +2,12 @@
  * Self-hosted Better Auth for THIS app (server-only).
  *
  * The app runs its own Better Auth at `/api/auth/*`, so the session cookie stays
- * on this app's own origin. People sign in with **Google** only, through
- * Better Auth's built-in Google provider (authorization code + PKCE). The
- * client comes from `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`; the secret
- * lives in the platform's secret store, never in this repository. There is no
- * local email/password, passcode or PIN.
+ * on this app's own origin. People sign in with **Cumulus ID** only
+ * (https://id.cumuluscloud.app, or `CID_ISSUER` for a mirror that loads in
+ * Russia): a `genericOAuth` provider runs authorization code + PKCE against it
+ * as the public client `cumulus-mail` (`CID_CLIENT_ID`). There is no local
+ * email/password, passcode or PIN; people without a Cumulus ID create one on
+ * the issuer's page in the same flow and come back here signed in.
  *
  * Modes:
  *   - Deployed: `BETTER_AUTH_URL` + `BETTER_AUTH_SECRET` + `DATABASE_URL`, so
@@ -24,18 +25,30 @@
  * `@/lib/auth/middleware`.
  */
 import { betterAuth } from "better-auth";
-import { bearer } from "better-auth/plugins";
+import { bearer, genericOAuth } from "better-auth/plugins";
 import { tanstackStartCookies } from "better-auth/tanstack-start";
 import { getCookie } from "@tanstack/react-start/server";
 import { randomBytes } from "node:crypto";
 import { Pool } from "pg";
+import { requestScopedPool, type ClosablePool } from "../sql-surface.ts";
 import { ensureDbReady, getPglite } from "../db";
+import { cidConfig, cidConfigForRegion, cidProfileFromTokens, cidUserInfo, exchangeCidCode, cidAuthorizeUrl, cidTokenUrl } from "./cumulus-id.ts";
+import { regionFor, type Region } from "../region.ts";
 import { GATE_PROVIDER_ID, gateIdentitySessions } from "./gate-session.server";
-import { GOOGLE_PROVIDER_ID, googleConfig } from "./providers";
+import { SIGN_IN_PROVIDERS } from "./providers";
 import { pgliteDialect } from "./pglite-dialect";
 import { PREVIEW_ALLOWED_HOSTS } from "./preview";
 import { applyWorkerBindings } from "../cloudflare-env.ts";
-import { authSettingsKey, resolveAuthSecret } from "./auth-settings.ts";
+import {
+  AUTH_COOKIES,
+  AUTH_SESSION,
+  SESSION_TOKEN_COOKIE,
+  authIpOptions,
+  authRateLimit,
+  authSettingsKey,
+  deployedTrustedOrigins,
+  resolveAuthSecret,
+} from "./auth-settings.ts";
 
 // Kick (and share) PGLite bootstrap as soon as the auth server module loads.
 void ensureDbReady();
@@ -61,31 +74,30 @@ const env = (key: string): string | undefined => {
 };
 
 /** Session token cookie name — also read by the live-preview popup completion page. */
-export const SESSION_TOKEN_COOKIE = "__Host-grok-auth.session_token";
+export { SESSION_TOKEN_COOKIE };
 
 /**
  * Build the Better Auth instance from the current settings. Called lazily (see `getAuth`), never at
  * module load: on Cloudflare Workers the settings are bindings that only reach `process.env` once a
- * request has started, so reading them at load could miss `BETTER_AUTH_SECRET`, `DATABASE_URL` and
- * the Google client. Deployed apps must set BETTER_AUTH_SECRET (auth-settings.ts throws without it).
+ * request has started, so reading them at load could miss `BETTER_AUTH_SECRET` and `DATABASE_URL`.
  */
-function buildAuth() {
+function buildAuth(region: Region) {
   // Explicit off-switch. The deployer sets `VITE_AUTH_ENABLED=true` when it
   // provisions auth; set it to "false" to force auth off everywhere (dev user).
   const authDisabled = env("VITE_AUTH_ENABLED") === "false";
 
-  // Google OAuth client. The secret comes from the platform's secret store.
-  const google = googleConfig();
+  // Cumulus ID: issuer and public client id. Neither is a secret.
+  const cid = cidConfigForRegion(region);
 
-  /** True when Google sign-in is active (real auth is enforced). */
-  const authConfigured = !authDisabled && google !== null;
+  /** True when Cumulus ID sign-in is active (real auth is enforced). */
+  const authConfigured = !authDisabled && Boolean(cid.clientId);
 
   // This app's own Better Auth origin. When deployed the deployer injects the
   // public URL. In the sandbox live preview there's no fixed URL (each preview gets
   // a dynamic `*.grok-sandbox.com` host), so we hand Better Auth a dynamic baseURL:
   // it derives the origin per-request from the (proxied) host, validated against the
   // preview allowlist, which makes the OAuth `redirect_uri` the concrete preview URL.
-  // Google only returns codes to redirect URIs registered on the OAuth client.
+  // Cumulus ID only returns codes to origins nexus lists for `cumulus-mail`.
   const explicitBaseURL = env("BETTER_AUTH_URL");
   // Explicit `string[]` (not a readonly tuple) — Better Auth's DynamicBaseURLConfig
   // requires a mutable `allowedHosts: string[]`.
@@ -114,7 +126,7 @@ function buildAuth() {
   // listed. They are identity, Drive, and mailbox hosts, not this app's cookie origin, and
   // a wildcard would collapse cookie separation across those hosts.
   const trustedOrigins: string[] = explicitBaseURL
-    ? [explicitBaseURL, ...LOCAL_DEV_ORIGINS]
+    ? deployedTrustedOrigins(explicitBaseURL, LOCAL_DEV_ORIGINS)
     : [
         // Host wildcards (matched against Origin's host)
         ...previewAllowedHosts,
@@ -131,20 +143,45 @@ function buildAuth() {
   // schema from `migrations/auth/0001_auth.sql`, copied into `migrations/` when
   // the app turns sign-in on.
   const database = databaseUrl
-    ? new Pool({ connectionString: databaseUrl })
+    ? process.env.CUMULUS_RUNTIME === "cloudflare"
+      ? // Workers: per-request connections, shared with getSql() (sql-surface.ts withDbScope).
+        requestScopedPool(() => new Pool({ connectionString: databaseUrl, max: 4, connectionTimeoutMillis: 10_000 }) as unknown as ClosablePool)
+      : new Pool({ connectionString: databaseUrl })
     : { dialect: pgliteDialect(() => getPglite()), type: "postgres" as const };
 
-  // Google, when configured. Better Auth's provider requests `openid email profile`
-  // and uses PKCE. Callback: `<base>/api/auth/callback/google`.
-  const socialProviders =
-    authConfigured && google
-      ? { google: { clientId: google.clientId, clientSecret: google.clientSecret, prompt: "select_account" as const } }
-      : {};
+  // Built separately so the `betterAuth({...})` call stays easy to edit.
+  // Both providers are the same Cumulus ID client; the "create" one adds
+  // `prompt=create` so the issuer opens on "Create a Cumulus ID".
+  const cumulusIdPlugin = authConfigured
+    ? genericOAuth({
+        config: SIGN_IN_PROVIDERS.map(({ providerId, create }) => ({
+          providerId,
+          clientId: cid.clientId,
+          authorizationUrl: cidAuthorizeUrl(cid.issuer),
+          pkce: true,
+          // offline_access: a rotating refresh token, so the session list and key
+          // directory keep working after the one-hour access token expires.
+          scopes: ["openid", "profile", "email", "offline_access"],
+          // Used only for refresh (the code exchange is getToken below). Public
+          // client: Better Auth sends client_id and no secret.
+          tokenUrl: cidTokenUrl(cid.issuer),
+          ...(create ? { authorizationUrlParams: { prompt: "create" } } : {}),
+          // Cumulus ID's token endpoint takes JSON and returns the profile with
+          // the token, so redeem and read the person ourselves.
+          getToken: (data) => exchangeCidCode(cid, data),
+          getUserInfo: async (tokens) => {
+            const profile = await cidProfileFromTokens(cid, tokens);
+            return profile ? cidUserInfo(profile) : null;
+          },
+        })),
+      })
+    : null;
 
   const instance = betterAuth({
     baseURL,
-    // Deployed apps inject BETTER_AUTH_SECRET. Preview: process-stable secret on
-    // globalThis so HMR doesn't invalidate PGLite-backed sessions (see above).
+    // Deployed apps inject BETTER_AUTH_SECRET; without it a deployment throws
+    // (auth-settings.ts). Preview: process-stable secret on globalThis so HMR
+    // doesn't invalidate PGLite-backed sessions (see above).
     secret: resolveAuthSecret(process.env, previewAuthSecret),
     database,
 
@@ -153,16 +190,18 @@ function buildAuth() {
     // local loopback variants, or clients get "Invalid origin".
     trustedOrigins,
 
-    socialProviders,
+    // Explicit, because Better Auth's own default depends on NODE_ENV (auth-settings.ts).
+    rateLimit: authRateLimit(process.env),
 
-    // Encrypt Google tokens at rest. Google verifies the email it returns, so a
-    // gate session and a Google sign-in for the same address link to one user.
+    // Encrypt Cumulus ID tokens at rest, and treat Cumulus ID as the trusted
+    // first-party identity: "sign in" and "create" are the same CID, so they link
+    // to one user instead of failing with `account_not_linked`.
     account: {
       encryptOAuthTokens: true,
       accountLinking: {
         enabled: true,
         trustedProviders: [
-          GOOGLE_PROVIDER_ID,
+          ...SIGN_IN_PROVIDERS.map((p) => p.providerId),
           GATE_PROVIDER_ID,
         ],
         requireLocalEmailVerified: false,
@@ -173,31 +212,23 @@ function buildAuth() {
     // (incl. the client's `/get-session`) skip the DB — this shrinks the "loading"
     // window and reduces auth flicker. See the `auth` skill for the full
     // flicker-prevention guidance (gate on `isPending`; SSR the session).
-    session: { cookieCache: { enabled: true, maxAge: 300 } },
+    session: AUTH_SESSION,
 
-    // No local email/password: Google is the only way people sign in.
+    // No local email/password: Cumulus ID is the only way people sign in.
     emailAndPassword: { enabled: false },
 
-    // `__Host-` prefixed cookies: the browser REFUSES any same-named cookie that
-    // carries a `Domain` attribute, so a sibling `*.grok.me` app cannot "toss" a
-    // `Domain=.grok.me` session cookie onto this app. `__Host-` requires Secure +
-    // Path=/ + no Domain; Better Auth otherwise uses `__Secure-` (which permits
-    // Domain), so we drop its auto prefix (`useSecureCookies: false`) and set
-    // Secure + the names ourselves. (Browsers allow Secure cookies on
-    // `http://localhost`, so local dev still works.)
+    // Cookie names and attributes: AUTH_COOKIES in auth-settings.ts (`__Host-`, so never a Domain).
     advanced: {
-      useSecureCookies: false,
-      defaultCookieAttributes: { secure: true, sameSite: "lax", path: "/" },
-      cookies: {
-        session_token: { name: SESSION_TOKEN_COOKIE },
-        session_data: { name: "__Host-grok-auth.session_data" },
-        account_data: { name: "__Host-grok-auth.account_data" },
-        dont_remember: { name: "__Host-grok-auth.dont_remember" },
-      },
+      // Per-client rate limiting: see authIpOptions (cf-connecting-ip on Workers).
+      ipAddress: authIpOptions(process.env),
+      ...AUTH_COOKIES,
     },
 
     plugins: [
       gateIdentitySessions(),
+
+      // Cumulus ID (when auth is on).
+      ...(cumulusIdPlugin ? [cumulusIdPlugin] : []),
 
       // Accept `Authorization: Bearer <session-token>` as an alternative to the
       // cookie. Needed for the LIVE PREVIEW: the app runs in an embedded iframe
@@ -216,33 +247,45 @@ function buildAuth() {
 }
 
 type AuthInstance = ReturnType<typeof buildAuth>;
-let built: { key: string; auth: AuthInstance } | undefined;
+const built = new Map<string, AuthInstance>();
 
 /**
- * The Better Auth instance for the current settings: Worker bindings are copied into `process.env`
- * first, then one instance is kept per settings value (normally one per process or isolate). On Node
- * (Vercel, local dev) there are no bindings, so this builds once on first use with the same settings
- * as before.
+ * The Better Auth instance for the current settings and a region: Worker bindings are copied into
+ * `process.env` first, then one instance is kept per settings value and region (normally at most two
+ * per process or isolate). The region decides the Cumulus ID issuer: ru.* hosts sign in through the
+ * Russia mirror. Sessions live in the shared database, so either instance verifies any session.
  */
-export function getAuth(): AuthInstance {
+export function getAuth(region: Region = regionFor(null)): AuthInstance {
   applyWorkerBindings();
-  const key = authSettingsKey(process.env);
-  if (!built || built.key !== key) built = { key, auth: buildAuth() };
-  return built.auth;
+  const key = `${region}|${authSettingsKey(process.env)}`;
+  let instance = built.get(key);
+  if (!instance) {
+    if (built.size >= 8) built.clear();
+    instance = buildAuth(region);
+    built.set(key, instance);
+  }
+  return instance;
+}
+
+/** The instance for the host a request came to (sign-in, callbacks, the popup). */
+export function authForRequest(request: Request): AuthInstance {
+  applyWorkerBindings();
+  return getAuth(regionFor(request.headers.get("host")));
 }
 
 /**
  * `auth.handler(...)`, `auth.api.getSession(...)` and the rest, resolved on first use rather than at
- * import, so existing call sites keep working.
+ * import, so existing call sites keep working. It uses this deployment's default region
+ * (`MAIL_REGION`, else us); request handlers that start a sign-in use `authForRequest` instead.
  */
 export const auth: AuthInstance = new Proxy({} as AuthInstance, {
   get: (_target, property) => Reflect.get(getAuth() as object, property),
 });
 
-/** True when Google sign-in is active (real auth is enforced). Read per call, after bindings. */
+/** True when Cumulus ID sign-in is active (real auth is enforced). Read per call, after bindings. */
 export function isAuthConfigured(): boolean {
   applyWorkerBindings();
-  return process.env.VITE_AUTH_ENABLED?.trim() !== "false" && googleConfig() !== null;
+  return process.env.VITE_AUTH_ENABLED?.trim() !== "false" && Boolean(cidConfig().clientId);
 }
 
 export function readSessionToken(): string | null {

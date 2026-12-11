@@ -1,11 +1,24 @@
+import { defaultSettings } from "./settings.ts";
+import { limitsFor, newMailboxPlan, planLabel } from "./plans.ts";
 import { assertTenantId } from "../storage/adapter.ts";
+import { assertFounderAddressAvailable } from "./founder.ts";
 import { mailboxAddress } from "./domain.ts";
-import { addressBlind, publishAddress } from "./directory.ts";
+import { addressBlind, keepOwnAddress, publishAddress } from "./directory.ts";
 import { sealText } from "./field-crypto.ts";
 import { validEmail } from "./logic.ts";
-import { SEED_CONTACTS, SEED_MESSAGES, SEED_TASKS } from "./model.ts";
+import { EVENTS, SEED_CONTACTS, SEED_MESSAGES, SEED_TASKS } from "./model.ts";
 import type { MailQuery } from "./query.ts";
-import { insertMessage } from "./records.ts";
+import { insertMessage, readSettings } from "./records.ts";
+
+/**
+ * The demo mailbox (seeded mail, a demo directory with security@, press@ and others): only the local development
+ * user, sign-in off (DEV_USER_ID in src/lib/auth/verify.server.ts). (Not isWorkspacePreview(): that is true
+ * whenever GROK_PROJECT_ID is unset, production included.) A real person whose username is alex gets an
+ * ordinary mailbox, and no demo routes that would shadow other people's addresses.
+ */
+function isDemo(tenantId: string, email: string): boolean {
+  return email === previewAddress() && tenantId === "dev-user";
+}
 
 function previewAddress(): string {
   return mailboxAddress("alex");
@@ -78,6 +91,12 @@ export async function seedPreviewContents(db: MailQuery, tenantId: string): Prom
     tenantId,
     sealText(tenantId, "Alex Reid\nalex@cumuluscloud.app"),
   ]);
+  // The sample calendar belongs to the preview mailbox like the sample mail does. (It used to be added
+  // by the client to every mailbox's calendar, so real users saw demo meetings.)
+  await db.query(`update cumulus_mail.mailboxes set settings_enc = $2 where tenant_id = $1 and settings_enc is null`, [
+    tenantId,
+    sealText(tenantId, JSON.stringify({ ...defaultSettings(), events: EVENTS })),
+  ]);
 }
 
 export async function provisionMailbox(
@@ -88,10 +107,12 @@ export async function provisionMailbox(
   assertTenantId(tenantId);
   const email = profile.email.trim().toLowerCase();
   if (!validEmail(email)) throw new Error("Mailbox address is invalid");
+  assertFounderAddressAvailable(tenantId, email);
+  const startPlan = newMailboxPlan();
   await db.query(
     `insert into cumulus_mail.mailboxes (
-       tenant_id, address, address_bidx, display_name, cid, plan, quota_gb, signature, seeded
-     ) values ($1,$2,$3,$4,$5,$6,$7,$8,false)
+       tenant_id, address, address_bidx, display_name, cid, plan, quota_gb, signature, seeded, plan_id
+     ) values ($1,$2,$3,$4,$5,$6,$7,$8,false,$9)
      on conflict (tenant_id) do nothing`,
     [
       tenantId,
@@ -99,17 +120,28 @@ export async function provisionMailbox(
       addressBlind(tenantId, email),
       sealText(tenantId, profile.name.slice(0, 200)),
       profile.cid.slice(0, 200),
-      profile.plan.slice(0, 40),
-      profile.quotaGb,
+      planLabel(startPlan),
+      limitsFor(startPlan).quotaGb,
       sealText(tenantId, `${profile.name}\n${email}`),
+      startPlan,
     ],
   );
-  await publishAddress(db, tenantId, email);
-  if (email === previewAddress()) await ensureDemoDirectory(db);
+  // A mailbox whose Cumulus://ID was deleted (settings.closedAt) isn't routed again by being opened; an open one
+  // takes its own address back from any other mailbox's route for it (claimOwnAddress, at most every 10 minutes per mailbox: keepOwnAddress).
+  if (!(await readSettings(db, tenantId)).closedAt) await keepOwnAddress(db, tenantId, email);
+  if (isDemo(tenantId, email)) await ensureDemoDirectory(db);
   const claimed = await db.query<{ tenant_id: string }>(
     `update cumulus_mail.mailboxes set seeded = true where tenant_id = $1 and seeded = false returning tenant_id`,
     [tenantId],
   );
   if (claimed.length === 0) return;
-  if (email === previewAddress()) await seedPreviewContents(db, tenantId);
+  if (isDemo(tenantId, email)) {
+    await seedPreviewContents(db, tenantId);
+    return;
+  }
+  // A real new mailbox: show "Finish setting up" (display name, signature, contacts) once.
+  await db.query(`update cumulus_mail.mailboxes set settings_enc = $2 where tenant_id = $1 and settings_enc is null`, [
+    tenantId,
+    sealText(tenantId, JSON.stringify({ ...defaultSettings(), setupPending: true })),
+  ]);
 }
