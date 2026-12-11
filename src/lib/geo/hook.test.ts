@@ -184,7 +184,7 @@ describe("geo hook", { concurrency: false }, () => {
         ["geo-ada", on.stored[0]],
       );
       const storedGeo = sealed[0]?.geo_json ?? "";
-      assert.equal(storedGeo.startsWith("cm1."), true);
+      assert.equal(storedGeo.startsWith("cm2."), true, "stored as an inf512 envelope");
       assert.equal(storedGeo.includes("{"), false);
       assert.equal(JSON.parse(openText("geo-ada", storedGeo)).country, "TN");
     } finally {

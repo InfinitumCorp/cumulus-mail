@@ -7,7 +7,7 @@ import { insertMessage, readSnapshot } from "../mail/records.ts";
 import { createHarness, profile } from "../mail/test-support.ts";
 import { openSeal } from "./crypto.ts";
 import { keyringFromEnv, sealedKeyId } from "./keyring.ts";
-import { notYetCurrent, rekey } from "./rekey.ts";
+import { notYetCurrent, openingKeyIds, rekey } from "./rekey.ts";
 import { putDriveFile } from "../suite/drive-store.ts";
 
 // test-support sets MAIL_BLOB_KEY to "ab"*32 when unset: today's single key, which becomes key 0.
@@ -49,16 +49,29 @@ async function legacyMailbox(tenant: string) {
   return { blobId: raw.blobId };
 }
 
+/** Which key id each stored subject was sealed with: v1/v2 layouts carry the id; inf512 values are tried against both. */
 const fieldKeyIds = async (tenant: string) => {
   const rows = await harness.db.query<{ subject: string }>(`select subject from cumulus_mail.messages where tenant_id = $1`, [tenant]);
-  return rows.map((r) => sealedKeyId(new Uint8Array(Buffer.from(r.subject.slice(4), "base64url"))));
+  return rows.map((r) => {
+    const sealed = new Uint8Array(Buffer.from(r.subject.slice(4), "base64url"));
+    if (sealed[0] === 0x49 && sealed[1] === 0x4e && sealed[2] === 0x46 && sealed[3] === 0x35) {
+      const ring = both();
+      const ids = openingKeyIds({ scanned: 0, byKey: {}, resealed: 0, failed: 0 }, ring, tenant, sealed).ids;
+      return ids.length ? Math.min(...ids) : null;
+    }
+    return sealedKeyId(sealed);
+  });
 };
 
-test("today, with MAIL_BLOB_KEY alone, values are still written in the v1 layout (rollback-safe)", async () => {
+test("with MAIL_BLOB_KEY alone, fields are written as inf512 envelopes under that key", async () => {
   await legacyMailbox("rk-v1");
   assert.deepEqual(await fieldKeyIds("rk-v1"), [0, 0]);
-  assert.match(sealText("t", "x"), /^cm1\./);
-  assert.equal(new Uint8Array(Buffer.from(sealText("t", "x").slice(4), "base64url"))[0], 1, "v1 layout byte");
+  // inf512-v1: a cm2. value whose bytes begin with the frozen INF5 header.
+  assert.match(sealText("t", "x"), /^cm2\./);
+  const bytes = new Uint8Array(Buffer.from(sealText("t", "x").slice(4), "base64url"));
+  assert.equal(String.fromCharCode(bytes[0]!, bytes[1]!, bytes[2]!, bytes[3]!), "INF5", "INF5 magic");
+  assert.equal(bytes[4], 1, "envelope version 1");
+  assert.equal(bytes[5], 1, "alg 1 = GCM");
 });
 
 test("a dry run counts by key and changes nothing", async () => {
@@ -118,7 +131,8 @@ test("with the old key removed, anything not re-keyed is unreadable and reported
   assert.ok(report.fields.failed > 0, "values under the missing key are counted as failed");
   assert.ok(report.blobs.failed > 0);
   const rows = await harness.db.query<{ subject: string }>(`select subject from cumulus_mail.messages where tenant_id = 'rk-stale'`);
-  assert.throws(() => openText("rk-stale", rows[0]!.subject, newOnly()), /key 0, which is not in MAIL_BLOB_KEYS/);
+  // An inf512 value whose key is gone fails authentication (the envelope does not name its key).
+  assert.throws(() => openText("rk-stale", rows[0]!.subject, newOnly()), /authentication failed/);
 });
 
 test("blind indexes do not change with the keyring: lookups keep working after a rotation", () => {
@@ -141,8 +155,10 @@ test("the app reads a re-keyed mailbox when deployed with MAIL_BLOB_KEYS", async
   try {
     const snapshot = await readSnapshot(harness.db, "rk-app");
     assert.deepEqual(snapshot.messages.map((m) => m.subject).sort(), ["Subject rk-app-m1", "Subject rk-app-m2"]);
-    // New writes use the current key.
-    assert.equal(sealedKeyId(new Uint8Array(Buffer.from(sealText("rk-app", "new").slice(4), "base64url"))), 1);
+    // New writes use the current key: an inf512 value that only entry 1 opens.
+    const fresh = new Uint8Array(Buffer.from(sealText("rk-app", "new").slice(4), "base64url"));
+    const ids = openingKeyIds({ scanned: 0, byKey: {}, resealed: 0, failed: 0 }, both(), "rk-app", fresh).ids;
+    assert.deepEqual(ids, [1]);
   } finally {
     if (saved === undefined) delete process.env.MAIL_BLOB_KEYS;
     else process.env.MAIL_BLOB_KEYS = saved;

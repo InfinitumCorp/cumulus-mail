@@ -557,14 +557,14 @@ export async function replaceMailboxContents(
       const current = await db.query<{ id: string }>(
         `select m.id from cumulus_mail.messages m
           where m.tenant_id = $1 and m.id = any($2::text[])
-            and m.from_name like 'cm1.%' and m.from_email like 'cm1.%' and m.to_json like 'cm1.%'
-            and m.cc_json like 'cm1.%' and m.subject like 'cm1.%' and m.body like 'cm1.%'
-            and m.snippet_enc like 'cm1.%'
-            and (m.delivery_json is null or m.delivery_json like 'cm1.%')
-            and (m.auth_json is null or m.auth_json like 'cm1.%')
-            and (m.headers_enc is null or m.headers_enc like 'cm1.%')
-            and (m.extras_enc is null or m.extras_enc like 'cm1.%')
-            and (m.geo_json is null or m.geo_json like 'cm1.%')
+            and cumulus_mail.sealed(m.from_name) and cumulus_mail.sealed(m.from_email) and cumulus_mail.sealed(m.to_json)
+            and cumulus_mail.sealed(m.cc_json) and cumulus_mail.sealed(m.subject) and cumulus_mail.sealed(m.body)
+            and cumulus_mail.sealed(m.snippet_enc)
+            and (m.delivery_json is null or cumulus_mail.sealed(m.delivery_json))
+            and (m.auth_json is null or cumulus_mail.sealed(m.auth_json))
+            and (m.headers_enc is null or cumulus_mail.sealed(m.headers_enc))
+            and (m.extras_enc is null or cumulus_mail.sealed(m.extras_enc))
+            and (m.geo_json is null or cumulus_mail.sealed(m.geo_json))
             and exists (select 1 from cumulus_mail.message_words w where w.tenant_id = m.tenant_id and w.message_id = m.id)`,
         [tenantId, [...untouched]],
       );

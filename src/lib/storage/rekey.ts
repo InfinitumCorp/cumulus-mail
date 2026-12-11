@@ -5,8 +5,10 @@
  * re-seals every value that is not under the current key.
  *
  * - **Sealed fields** are found generically: every text column of every `cumulus_mail` table with a
- *   `tenant_id`, value starting `cm1.`. A table added later is covered without editing this file.
- *   Each value is rewritten with a compare-and-swap on its old ciphertext, so a concurrent write wins.
+ *   `tenant_id`, value starting `cm1.` (the earlier AES-256-GCM layout) or `cm2.` (inf512-v1 GCM
+ *   envelopes; re-keyed onto the then-current entry of the ring). A table added later is covered
+ *   without editing this file. Each value is rewritten with a compare-and-swap on its old ciphertext,
+ *   so a concurrent write wins.
  * - **Blobs** are found through the rows that point at them (raw messages, attachments, shared blobs,
  *   Drive files)
  *   and rewritten in place under the same id; the drivers replace objects atomically.
@@ -18,10 +20,11 @@
  */
 import type { StorageDriver } from "./driver.ts";
 import { resealed, sealedKeyId, type Keyring } from "./keyring.ts";
+import { inf512MasterFromKeys, sealInf512Gcm, openInf512Gcm } from "../crypto/inf512.ts";
 
 type Query = { query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<T[]> };
 
-const FIELD_PREFIX = "cm1.";
+const FIELD_PREFIXES = ["cm1.", "cm2."];
 const IDENT = /^[a-z_][a-z0-9_]*$/;
 
 /** byKey: values per key id. failed: values whose key is not in the ring (left as they are, reported). */
@@ -45,6 +48,46 @@ function tryReseal(t: Tally, ring: Keyring, tenantId: string, sealed: Uint8Array
     t.failed += 1;
     return null;
   }
+}
+
+/**
+ * Which ring entries open one inf512 (`cm2.`) value. The INF5 envelope carries no key id and is
+ * randomized per write, so the answer is found by trying every entry (an HMAC and a GCM open each).
+ */
+export function openingKeyIds(
+  t: Tally,
+  ring: Keyring,
+  tenantId: string,
+  envelope: Uint8Array,
+): { ids: number[]; plaintext: Uint8Array | null } {
+  const ids: number[] = [];
+  let plaintext: Uint8Array | null = null;
+  for (const [id, candidate] of ring.keys) {
+    try {
+      const opened = openInf512Gcm(inf512MasterFromKeys(candidate), "meta", tenantId, envelope);
+      ids.push(id);
+      plaintext = opened;
+    } catch {
+      // Not sealed with this entry.
+    }
+  }
+  if (!ids.length) t.failed += 1;
+  return { ids, plaintext };
+}
+
+/** Re-seal one inf512 value under the ring's current entry — or null when it already is. */
+function resealedInf512(t: Tally, ring: Keyring, tenantId: string, envelope: Uint8Array): Uint8Array | null {
+  const current = ring.keys.get(ring.current);
+  if (!current) {
+    t.failed += 1;
+    return null;
+  }
+  const { ids, plaintext } = openingKeyIds(t, ring, tenantId, envelope);
+  if (!ids.length || plaintext === null) return null;
+  // A value only the current entry opens was written after this rotation; leave it as it is,
+  // so repeated runs change nothing.
+  if (ids.length === 1 && ids[0] === ring.current) return null;
+  return sealInf512Gcm(inf512MasterFromKeys(current), "meta", tenantId, plaintext);
 }
 const count = (t: Tally, keyId: number | null) => {
   t.scanned += 1;
@@ -120,12 +163,24 @@ export async function rekey(
           const changes: Array<{ column: string; from: string; to: string }> = [];
           for (const column of columns) {
             const value = row[column];
-            if (typeof value !== "string" || !value.startsWith(FIELD_PREFIX)) continue;
-            const sealed = new Uint8Array(Buffer.from(value.slice(FIELD_PREFIX.length), "base64url"));
+            if (typeof value !== "string") continue;
+            const prefix = FIELD_PREFIXES.find((p) => value.startsWith(p));
+            if (!prefix) continue;
+            const sealed = new Uint8Array(Buffer.from(value.slice(prefix.length), "base64url"));
+            if (prefix === "cm2.") {
+              const { ids } = openingKeyIds(report.fields, ring, tenantId, sealed);
+              // Label the value under the lowest ring entry that opens it: the write key when current,
+              // or an older one a rotation left behind.
+              count(report.fields, ids.length ? Math.min(...ids) : null);
+              if (!apply) continue;
+              const next = resealedInf512(report.fields, ring, tenantId, sealed);
+              if (next) changes.push({ column, from: value, to: "cm2." + Buffer.from(next).toString("base64url") });
+              continue;
+            }
             count(report.fields, sealedKeyId(sealed));
             if (!apply) continue;
             const next = tryReseal(report.fields, ring, tenantId, sealed, "meta");
-            if (next) changes.push({ column, from: value, to: FIELD_PREFIX + Buffer.from(next).toString("base64url") });
+            if (next) changes.push({ column, from: value, to: "cm2." + Buffer.from(next).toString("base64url") });
           }
           if (!changes.length) continue;
           // One statement per row: an update gives the row a new ctid, so per-column updates would miss.
