@@ -254,6 +254,12 @@ test("a transient failure retries with backoff, then bounces; a permanent one bo
     ["ob-retry"],
   );
   assert.deepEqual(bounces.map((row) => [row.message_id, row.status]), [["r-1", "4.4.1"], ["r-2", "5.1.1"]]);
+
+  // The relay refusing our sender or IP (a blocklist, 5.7.1) bounces the message, but the address is fine.
+  reply = (to) => ({ recipient: to, ok: false, permanent: true, status: "5.7.1", detail: "554 5.7.1 Service unavailable; client host blocked" });
+  await writeSnapshot(db, storageFor, "ob-retry", snapshot(ada, [...(await readSnapshot(db, "ob-retry")).messages, sent("r-3", ada.email, "fine@example.org")]));
+  assert.match((await hopFor("ob-retry", "r-3")) ?? "", /^Bounced \(5\.7\.1\)/);
+  assert.equal(await createSuppressionList(db, "ob-retry").has("fine@example.org"), false);
 });
 
 test("a row dropped while it is being sent (its mailbox closed) is not queued again by a 4xx retry", async () => {

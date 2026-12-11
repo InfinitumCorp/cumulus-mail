@@ -112,7 +112,19 @@ export function isPermanentFailure(report: DsnRecipient): boolean {
 }
 
 /**
- * Store one bounce, and suppress the address when the failure is permanent.
+ * Whether a permanent failure is about the recipient's address (RFC 3463): no such mailbox or domain
+ * (5.0.x, 5.1.0-5.1.6), a disabled mailbox (5.2.1), or no route to it (5.4.x). Only those suppress the
+ * address. A refusal of our sender or IP (5.7.x policy, a blocklist, 5.1.7/5.1.8 bad sender), of this
+ * message's size or content (5.2.3, 5.3.4, 5.6.x), a full mailbox (5.2.2) or a protocol error (5.5.x)
+ * bounces the message but says nothing against the address, so later mail to it is not blocked.
+ */
+export function suppressesAddress(report: DsnRecipient): boolean {
+  return isPermanentFailure(report) && /^5\.(?:0\.\d{1,3}|1\.[0-6]|2\.1|4\.\d{1,3})$/.test(report.status.trim());
+}
+
+/**
+ * Store one bounce, and suppress the address when the failure is permanent and about the address
+ * (suppressesAddress).
  * Used for incoming DSNs and for SMTP failures from the outbound queue.
  * Returns whether the address was suppressed.
  */
@@ -124,7 +136,7 @@ export async function recordBounce(
   suppressions = createSuppressionList(db, tenantId),
 ): Promise<boolean> {
   assertTenantId(tenantId);
-  const suppressed = isPermanentFailure(report);
+  const suppressed = suppressesAddress(report);
   await db.query(
     `insert into cumulus_mail.bounces (
        tenant_id, id, message_id, recipient, action, status, diagnostic
