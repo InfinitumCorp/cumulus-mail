@@ -52,6 +52,7 @@ test("ranked, paged, all-words search over the encrypted word index", async () =
     msg("s-body-old", "2026-10-01T10:00:00Z", { subject: "Hi", body: "Your November invoice, as promised." }),
     msg("s-sender", "2026-11-02T10:00:00Z", { from: { name: "Invoice Desk", email: "invoice@vendor.example" }, subject: "November", body: "-" }),
     msg("s-trash", "2026-11-06T10:00:00Z", { folder: "trash", subject: "November invoice", body: "-" }),
+    msg("s-spam", "2026-11-06T11:00:00Z", { folder: "quarantine", subject: "Fake November invoice", body: "-" }),
     msg("s-other", "2026-11-07T10:00:00Z", { subject: "Lunch", body: "Tacos?" }),
     msg("s-ru", "2026-11-08T10:00:00Z", { subject: "Счёт за ноябрь", body: "Оплата до пятницы" }),
   ];
@@ -63,11 +64,15 @@ test("ranked, paged, all-words search over the encrypted word index", async () =
   assert.deepEqual(page.hits.map((h) => h.score), [8, 7, 2, 2]);
   assert.equal(page.nextCursor, null);
   assert.equal(page.hits.some((h) => h.id === "s-trash"), false);
+  assert.equal(page.hits.some((h) => h.id === "s-spam"), false, "Spam (quarantine) is left out like Trash");
   assert.equal(page.hits.some((h) => h.id === "s-other"), false);
 
   // Trash on request; other scripts; whole words only.
   const withTrash = await searchMessages(db, "srch-ada", "invoice november", { folders: ["trash"] });
   assert.equal(withTrash.hits[0]?.id, "s-trash");
+  for (const folders of [["quarantine"], ["spam"]]) {
+    assert.ok((await searchMessages(db, "srch-ada", "invoice november", { folders })).hits.some((h) => h.id === "s-spam"), folders[0]);
+  }
   assert.deepEqual((await searchMessages(db, "srch-ada", "ноябрь")).hits.map((h) => h.id), ["s-ru"]);
   assert.deepEqual((await searchMessages(db, "srch-ada", "invo")).hits, []);
   assert.deepEqual((await searchMessages(db, "srch-ada", "  ")).hits, []);
