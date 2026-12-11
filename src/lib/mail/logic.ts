@@ -374,24 +374,57 @@ export function quota(
   return { label: `${shown} / ${quotaGb} GB`, pct, warning, measured };
 }
 
+/** Split an address field on `,` and `;` outside double quotes and angle brackets ("Doe, John" <j@x.com>). */
+function splitPeopleField(value: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let quoted = false;
+  let angle = false;
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i]!;
+    if (quoted && ch === "\\" && i + 1 < value.length) {
+      current += ch + value[i + 1];
+      i += 1;
+      continue;
+    }
+    if (ch === '"' && !angle) quoted = !quoted;
+    else if (ch === "<" && !quoted) angle = true;
+    else if (ch === ">" && !quoted) angle = false;
+    if ((ch === "," || ch === ";") && !quoted && !angle) {
+      parts.push(current);
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  parts.push(current);
+  return parts;
+}
+
 export function parsePeople(value: string): Person[] {
-  return value
-    .split(/[,;]/)
+  return splitPeopleField(value)
     .map((part) => part.trim())
     .filter(Boolean)
     .map((part) => {
       const match = part.match(/^(.*)<([^<>]+)>$/);
       if (match) {
-        return { name: match[1].trim().replace(/^"|"$/g, "") || match[2].trim(), email: match[2].trim() };
+        const quoted = /^"(.*)"$/.exec(match[1].trim());
+        const name = quoted ? quoted[1]!.replace(/\\(.)/g, "$1") : match[1].trim();
+        return { name: name.trim() || match[2].trim(), email: match[2].trim() };
       }
       if (part.includes("@")) return { name: part.split("@")[0] ?? part, email: part };
       return { name: part, email: part };
     });
 }
 
+/** A display name that would split the field or break `Name <address>` is written as a quoted string. */
+function fieldName(name: string): string {
+  return /[,;"<>\\]/.test(name) ? `"${name.replace(/[\\"]/g, (ch) => `\\${ch}`)}"` : name;
+}
+
 export function peopleToField(people: Person[]): string {
   return people
-    .map((p) => (p.name && p.name !== p.email ? `${p.name} <${p.email}>` : p.email))
+    .map((p) => (p.name && p.name !== p.email ? `${fieldName(p.name)} <${p.email}>` : p.email))
     .join(", ");
 }
 
