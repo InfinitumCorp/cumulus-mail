@@ -272,3 +272,30 @@ test("syncUidsForMailbox at scale: set-based, distinct modseqs, UIDs never reuse
     await harness.close();
   }
 });
+
+test("a message moved back into a folder it left gets a new UID; the old one stays expunged", async () => {
+  const harness = await harnessWithMailbox();
+  try {
+    // One at a time (MOVE): inbox -> archive -> inbox.
+    assert.equal(await touchMessage(harness.db, TENANT, "inbox", "m1"), 1);
+    await expungeMessage(harness.db, TENANT, "inbox", "m1");
+    await touchMessage(harness.db, TENANT, "archive", "m1");
+    await expungeMessage(harness.db, TENANT, "archive", "m1");
+    assert.equal(await touchMessage(harness.db, TENANT, "inbox", "m1"), 2, "never UID 1 again");
+    const inbox = await changesSince(harness.db, TENANT, "inbox", 0, 50);
+    assert.deepEqual(inbox.map((r) => [r.uid, r.messageId, r.expunged]), [[1, "m1", true], [2, "m1", false]]);
+
+    // Through saves (the app moves it away and back).
+    await syncUidsForMailbox(harness.db, TENANT, [{ id: "s1", folder: "drafts" }], { env: ON });
+    await syncUidsForMailbox(harness.db, TENANT, [{ id: "s1", folder: "archive" }], { env: ON });
+    await syncUidsForMailbox(harness.db, TENANT, [{ id: "s1", folder: "drafts" }], { env: ON });
+    const drafts = await changesSince(harness.db, TENANT, "drafts", 0, 50);
+    assert.deepEqual(drafts.map((r) => [r.uid, r.messageId, r.expunged]), [[1, "s1", true], [2, "s1", false]]);
+    // And away again: the live row is the one expunged.
+    await syncUidsForMailbox(harness.db, TENANT, [{ id: "s1", folder: "archive" }], { env: ON });
+    const after = await changesSince(harness.db, TENANT, "drafts", 0, 50);
+    assert.deepEqual(after.map((r) => [r.uid, r.expunged]).sort(), [[1, true], [2, true]]);
+  } finally {
+    await harness.close();
+  }
+});

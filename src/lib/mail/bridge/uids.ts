@@ -45,12 +45,14 @@ export async function touchMessage(db: MailQuery, tenantId: string, folder: stri
   );
   const modseq = n(bumped[0]?.modseq);
   const existing = await db.query<{ uid: number | string }>(
-    `update cumulus_mail.message_uids set modseq = $4, expunged = false
-     where tenant_id = $1 and folder = $2 and message_id = $3
+    `update cumulus_mail.message_uids set modseq = $4
+     where tenant_id = $1 and folder = $2 and message_id = $3 and expunged = false
      returning uid`,
     [tenantId, folder, messageId, modseq],
   );
   if (existing[0]) return n(existing[0].uid);
+  // Back in a folder it left: its old UID stays burned (a client already saw that expunge), and it gets a new one.
+  await retireExpunged(db, tenantId, folder, [messageId]);
   // New in this folder: take uid_next and move it on, in one statement so two writers cannot collide.
   const claimed = await db.query<{ uid_next: number | string }>(
     `update cumulus_mail.bridge_folders set uid_next = uid_next + 1 where tenant_id = $1 and folder = $2
@@ -99,7 +101,8 @@ export async function changesSince(
      limit $4`,
     [tenantId, folder, Math.max(0, Math.floor(sinceModseq)), Math.max(1, Math.floor(limit))],
   );
-  return rows.map((r) => ({ uid: n(r.uid), messageId: r.message_id, modseq: n(r.modseq), expunged: r.expunged }));
+  // A tombstone (retireExpunged) answers with the message's own id.
+  return rows.map((r) => ({ uid: n(r.uid), messageId: r.message_id.replace(/#expunged-\d+$/, ""), modseq: n(r.modseq), expunged: r.expunged }));
 }
 
 /**
@@ -137,7 +140,7 @@ export async function syncUidsForMailbox(
   for (const { folder } of live) if (!byFolder.has(folder)) await expungeAllBut(db, tenantId, folder, []);
 }
 
-/** Present messages keep (or revive) their UID with a fresh modseq; new ones take the next UIDs; the rest are expunged. */
+/** Present messages keep their UID with a fresh modseq; new ones (and ones back from elsewhere) take the next UIDs; the rest are expunged. */
 async function reconcileFolder(db: MailQuery, tenantId: string, folder: string, ids: string[], now = new Date()): Promise<void> {
   await folderState(db, tenantId, folder, now);
   const kept = await db.query<{ message_id: string }>(
@@ -145,14 +148,14 @@ async function reconcileFolder(db: MailQuery, tenantId: string, folder: string, 
        select u.uid, row_number() over (order by u.uid) as rn, count(*) over () as total
          from cumulus_mail.message_uids u
          join unnest($3::text[]) as x(id) on x.id = u.message_id
-        where u.tenant_id = $1 and u.folder = $2
+        where u.tenant_id = $1 and u.folder = $2 and u.expunged = false
      ), bumped as (
        update cumulus_mail.bridge_folders set modseq = modseq + coalesce((select max(total) from targets), 0)
         where tenant_id = $1 and folder = $2
         returning modseq
      )
      update cumulus_mail.message_uids u
-        set modseq = bumped.modseq - t.total + t.rn, expunged = false
+        set modseq = bumped.modseq - t.total + t.rn
        from targets t, bumped
       where u.tenant_id = $1 and u.folder = $2 and u.uid = t.uid
       returning u.message_id`,
@@ -161,6 +164,8 @@ async function reconcileFolder(db: MailQuery, tenantId: string, folder: string, 
   const known = new Set(kept.map((row) => row.message_id));
   const fresh = ids.filter((id) => !known.has(id));
   if (fresh.length) {
+    // A message back in a folder it left keeps its old UID burned and takes a new one, like a new message.
+    await retireExpunged(db, tenantId, folder, fresh);
     // Reserve the UIDs and modseqs in one locked update, then insert in snapshot order.
     await db.query(
       `with bumped as (
@@ -177,6 +182,19 @@ async function reconcileFolder(db: MailQuery, tenantId: string, folder: string, 
     );
   }
   await expungeAllBut(db, tenantId, folder, ids);
+}
+
+/**
+ * Free the (folder, message) slot of expunged rows for these messages so they can take a new UID. The row stays as
+ * a tombstone (its UID is never handed out again and a client still syncing sees the expunge); only its message id
+ * is renamed, as the unique index allows one row per message per folder.
+ */
+async function retireExpunged(db: MailQuery, tenantId: string, folder: string, ids: string[]): Promise<void> {
+  await db.query(
+    `update cumulus_mail.message_uids set message_id = message_id || '#expunged-' || uid
+     where tenant_id = $1 and folder = $2 and expunged = true and message_id = any($3::text[])`,
+    [tenantId, folder, ids],
+  );
 }
 
 /** Expunge every live row in the folder whose message is not in `ids`, each with its own modseq. */
