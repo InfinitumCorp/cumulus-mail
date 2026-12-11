@@ -240,12 +240,17 @@ export async function handleCidEvent(db: MailQuery, e: CidEvent, mailDomain: str
   if (e.type === "account.deleted") {
     if (!(await mailboxExists(db, tenantId))) return "no-mailbox";
     // Closed for good: saves, opens and domain checks never route its addresses again (publishRoutes,
-    // provisionMailbox), and Mail's own sign-in sessions for it end. Stored mail is kept.
+    // provisionMailbox), and Mail's own sign-in sessions for it end, as do its IMAP bridge app passwords
+    // (which read the mailbox without a session). Stored mail is kept.
     await withTransaction(db, async () => {
       await lockMailbox(db, tenantId);
       const settings = await readSettings(db, tenantId);
       if (!settings.closedAt) await writeSettings(db, tenantId, { ...settings, closedAt: e.at });
       await replaceRoutedAddresses(db, tenantId, []);
+      await db.query(`update cumulus_mail.bridge_tokens set revoked_at = $2 where tenant_id = $1 and revoked_at is null`, [
+        tenantId,
+        new Date().toISOString(),
+      ]);
     });
     try {
       await db.query(`delete from "session" where "userId" = $1`, [tenantId]);
