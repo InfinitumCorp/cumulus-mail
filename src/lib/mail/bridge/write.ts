@@ -83,12 +83,21 @@ export async function moveMessages(
   const moved: Array<[number, number]> = [];
   for (const row of rows) {
     // Compare-and-swap on the folder: if the app moved it meanwhile, this message is skipped.
+    // A message moved into Sent is filed there, not sent: in the same statement it is marked delivered,
+    // or deliverPending (every save and cron run) would send it to its To and Cc under its own From.
     const updated = await db.query<{ id: string }>(
-      `update cumulus_mail.messages
-          set folder = $4, due_at = case when $3 = 'drafts' then null else due_at end,
-              server_rev = server_rev + 1
-        where tenant_id = $1 and id = $2 and folder = $3
-        returning id`,
+      `with moved as (
+         update cumulus_mail.messages
+            set folder = $4, due_at = case when $3 = 'drafts' then null else due_at end,
+                server_rev = server_rev + 1
+          where tenant_id = $1 and id = $2 and folder = $3
+          returning id
+       ), filed as (
+         insert into cumulus_mail.deliveries (sender_tenant, message_id)
+         select $1, id from moved where $4 = 'sent'
+         on conflict do nothing
+       )
+       select id from moved`,
       [tenantId, row.message_id, from, to],
     );
     if (!updated.length) continue;

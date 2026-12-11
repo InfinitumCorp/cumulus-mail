@@ -247,6 +247,34 @@ test("MOVE refuses Drafts and Quarantine, unknown folders, and leaves a message 
 
 // --- APPEND --------------------------------------------------------------------------------------
 
+test("MOVE into Sent files the message there and never sends it on to its recipients", async () => {
+  const harness = await mailbox("bw-tosent");
+  try {
+    await openMailbox(harness.db, "bw-tosent-cc", profile("bw-tosent-cc", "bw-tosent-cc@cumuluscloud.app", "Cy"));
+    const inbound: MailMessage = {
+      ...message("in-tosent", "inbox"),
+      from: { name: "Stranger", email: "stranger@example.org" },
+      to: [{ name: "Ada", email: "bw-tosent@cumuluscloud.app" }],
+      cc: [{ name: "Cy", email: "bw-tosent-cc@cumuluscloud.app" }, { name: "Out", email: "someone@example.net" }],
+    };
+    await insertMessage(harness.db, "bw-tosent", inbound, null);
+    const uid = await touchMessage(harness.db, "bw-tosent", "inbox", "in-tosent");
+    const result = await moveMessages(harness.db, "bw-tosent", { from: "inbox", to: "sent", uids: [uid] });
+    assert.equal(result.moved.length, 1);
+    assert.equal(await folderOf(harness, "bw-tosent", "in-tosent"), "sent");
+    const { releaseScheduledMail } = await import("../release.ts");
+    const { deliverPending } = await import("../delivery.ts");
+    await releaseScheduledMail(harness.db, harness.storageFor);
+    await deliverPending(harness.db, harness.storageFor, "bw-tosent");
+    const copies = (await readSnapshot(harness.db, "bw-tosent-cc")).messages.filter((item) => item.subject === inbound.subject);
+    assert.equal(copies.length, 0, "a filed message is not delivered to its Cc");
+    const queued = await harness.db.query(`select 1 from cumulus_mail.outbound_queue where tenant_id = 'bw-tosent'`);
+    assert.equal(queued.length, 0, "nor queued for outside recipients");
+  } finally {
+    await harness.close();
+  }
+});
+
 test("APPEND files a sent copy, sealed, with its UID; the same bytes twice give the same UID", async () => {
   const harness = await mailbox("bw-append");
   try {
