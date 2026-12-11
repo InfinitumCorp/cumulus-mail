@@ -67,6 +67,21 @@ One `deletion_audit` row: when it was asked for, when it was done, and how many 
 removed. No content, no address, and the mailbox id only as an HMAC. That is the record that the erasure
 happened, which the operator may need to show.
 
+## 5. The other way round: a Cumulus ID is deleted
+
+When Cumulus ID deletes an account it sends the signed `account.deleted` event (`POST /api/cid-events`,
+`src/lib/mail/cid-events.ts`). Mail does not purge on it; it **closes** the mailbox for good, in one transaction:
+
+- its addresses stop routing; mail sent to them is refused with `550 5.1.1` (the sender gets a bounce), and
+  Cumulus senders see "No Cumulus mailbox for this address";
+- Mail's sign-in sessions, IMAP bridge app passwords, the calendar subscription link and attachment share
+  links stop working, and its OpenPGP key is no longer published (WKD, in-app key lookup);
+- nothing more goes out under its name: scheduled drafts are never released, sent mail not yet delivered is
+  left unsent, and queued outside mail is dropped with its sealed copy;
+- with `MAIL_DELETE_STRIPE_CUSTOMER=on`, its Stripe subscription is cancelled (section 2).
+
+Stored mail is kept. Removing it is the in-app deletion above, or an operator purge.
+
 ## Region
 
 The US and Russia copies each run their own purge against their own database and storage. A Russian
