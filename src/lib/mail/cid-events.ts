@@ -258,7 +258,8 @@ export async function handleCidEvent(db: MailQuery, e: CidEvent, mailDomain: str
       await db.query(`delete from cumulus_mail.wkd_keys where tenant_id = $1`, [tenantId]);
       // Nothing more goes out under its name: scheduled drafts are never released (due_at infinity keeps them out of
       // the release scan and its backfill), sent mail not yet delivered is marked done unsent, and queued outside
-      // mail is dropped with its sealed copy (a row already 'sending' finishes).
+      // mail is dropped with its sealed copy (a row being sent right now still records its result, but is never
+      // queued again for a retry).
       await db.query(`update cumulus_mail.messages set due_at = 'infinity' where tenant_id = $1 and folder = 'drafts'`, [tenantId]);
       await db.query(
         `insert into cumulus_mail.deliveries (sender_tenant, message_id)
@@ -268,7 +269,7 @@ export async function handleCidEvent(db: MailQuery, e: CidEvent, mailDomain: str
       );
       await db.query(
         `update cumulus_mail.outbound_queue set status = 'failed', raw = '', last_error = 'Mailbox closed.', updated_at = now()
-         where tenant_id = $1 and status = 'queued'`,
+         where tenant_id = $1 and status in ('queued', 'sending')`,
         [tenantId],
       );
     });
