@@ -54,6 +54,25 @@ export async function issueProtectedLink(
   return { token, href: `https://${mailAppHost()}/p/${token}` };
 }
 
+/**
+ * Expired links, swept by the scheduled jobs. A protected link's sealed envelope (the message itself)
+ * is blanked once the link has expired; the row stays, so an old link still answers "no longer
+ * available". A share grant is deleted: its token carries its own expiry, checked before the ledger.
+ * Both expiry columns hold toISOString() text, which compares in time order.
+ */
+export async function sweepExpiredLinks(db: MailQuery, now = Date.now()): Promise<{ shares: number; protected: number }> {
+  const at = new Date(now).toISOString();
+  const shares = await db.query<{ jti: string }>(
+    `delete from cumulus_mail.share_grants where expires_at < $1 returning jti`,
+    [at],
+  );
+  const blanked = await db.query<{ token_hash: string }>(
+    `update cumulus_mail.protected_links set envelope_enc = '' where expires_at < $1 and envelope_enc <> '' returning token_hash`,
+    [at],
+  );
+  return { shares: shares.length, protected: blanked.length };
+}
+
 export async function readProtectedLink(db: MailQuery, token: string, now = Date.now()): Promise<ProtectedLinkView> {
   const rows = await db.query<{
     tenant_id: string;

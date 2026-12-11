@@ -187,8 +187,17 @@ test("a broken admin-mailbox setup does not stop other people's inbound mail; th
     await openMailbox(harness.db, "worker-bea", profile("worker-bea", "worker.bea@cumuluscloud.app", "Bea"));
     const ingest = { db: founderBroken(harness.db), storageFor: harness.storageFor };
     const raw = new TextEncoder().encode("From: x@example.com\r\nTo: worker.bea@cumuluscloud.app\r\nSubject: Still here\r\n\r\nhi\r\n");
-    const result = await handleEmail({ from: "x@example.com", to: "worker.bea@cumuluscloud.app", raw }, { ingest });
+    let founderQueries = 0;
+    const counting = {
+      query: async <T>(text: string, params: unknown[] = []): Promise<T[]> => {
+        if (params.includes(FOUNDER_CID)) founderQueries += 1;
+        return ingest.db.query<T>(text, params);
+      },
+    };
+    const result = await handleEmail({ from: "x@example.com", to: "worker.bea@cumuluscloud.app", raw }, { ingest: { ...ingest, db: counting } });
     assert.equal(result.stored.length, 1);
+    // Someone else's mail does not run the admin-mailbox setup at all (provision + a directory scan per alias).
+    assert.equal(founderQueries, 0);
     const box = await readSnapshot(harness.db, "worker-bea");
     assert.ok(box.messages.some((message) => message.subject === "Still here"));
 

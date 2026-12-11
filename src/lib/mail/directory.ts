@@ -77,19 +77,24 @@ const ownClaims = new Map<string, number>();
 export async function keepOwnAddress(db: MailQuery, tenantId: string, address: string, now = Date.now()): Promise<void> {
   assertTenantId(tenantId);
   const email = address.trim().toLowerCase();
-  const domain = addressDomain(email);
   const key = `${tenantId}\0${email}`;
   const at = ownClaims.get(key);
-  if (domain && at !== undefined && now - at < OWN_ADDRESS_RECHECK_MS) {
-    const own = await db.query<{ tenant_id: string }>(
-      `select tenant_id from cumulus_mail.address_routes where domain = $1 and tenant_id = $2 and address_bidx = $3`,
-      [domain, tenantId, addressBlind(tenantId, email)],
-    );
-    if (own.length) return;
-  }
+  if (at !== undefined && now - at < OWN_ADDRESS_RECHECK_MS && (await hasOwnRoute(db, tenantId, email))) return;
   await claimOwnAddress(db, tenantId, email);
   if (ownClaims.size >= 10_000) ownClaims.clear();
   ownClaims.set(key, now);
+}
+
+/** Whether this mailbox's own route row for the address exists: one primary-key lookup, no domain scan. */
+export async function hasOwnRoute(db: MailQuery, tenantId: string, address: string): Promise<boolean> {
+  const email = address.trim().toLowerCase();
+  const domain = addressDomain(email);
+  if (!domain) return false;
+  const own = await db.query<{ tenant_id: string }>(
+    `select tenant_id from cumulus_mail.address_routes where domain = $1 and tenant_id = $2 and address_bidx = $3`,
+    [domain, tenantId, addressBlind(tenantId, email)],
+  );
+  return own.length > 0;
 }
 
 /** Forget recent own-address claims (tests). */

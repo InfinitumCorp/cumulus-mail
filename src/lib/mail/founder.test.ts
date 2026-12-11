@@ -121,3 +121,33 @@ test("the admin mailbox is not deleted", async () => {
     await harness.close();
   }
 });
+
+test("an admin request within 10 minutes of keeping the aliases does not scan the domain's routes again", async () => {
+  const harness = await createHarness();
+  try {
+    let scans = 0;
+    const db = {
+      ...harness.db,
+      query: async <T>(text: string, params: unknown[] = []): Promise<T[]> => {
+        if (/from cumulus_mail\.address_routes where domain = \$1$/.test(text.trim())) scans += 1;
+        return harness.db.query<T>(text, params);
+      },
+    };
+    const start = Date.now();
+    await ensureFounderMailbox(db, start);
+    assert.ok(scans > 0, "the first run checks who owns each alias");
+    scans = 0;
+    await ensureFounderMailbox(db, start + 60_000);
+    assert.equal(scans, 0);
+    assert.equal(await findTenantByAddress(harness.db, FOUNDER_UNREGISTERED_ALIAS), FOUNDER_CID);
+    // A missing route is put back at once, and after the recheck window the full check runs again.
+    await harness.db.query(`delete from cumulus_mail.address_routes where tenant_id = $1`, [FOUNDER_CID]);
+    await ensureFounderMailbox(db, start + 120_000);
+    assert.equal(await findTenantByAddress(harness.db, FOUNDER_UNREGISTERED_ALIAS), FOUNDER_CID);
+    scans = 0;
+    await ensureFounderMailbox(db, start + 11 * 60_000 + 120_000);
+    assert.ok(scans > 0);
+  } finally {
+    await harness.close();
+  }
+});

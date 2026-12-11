@@ -246,7 +246,7 @@ export function AccountPanel({
   onGeoRouting: (enabled: boolean) => void;
   onSettings: (settings: MailSettings) => void;
   onExport: () => void;
-  onImport: (text: string) => void;
+  onImport: (text: string, bytes?: Uint8Array) => void;
   onImportProvider?: (provider: "google" | "microsoft") => void;
   onCheckDomain: (domain: string) => void;
   domainNote?: string;
@@ -697,7 +697,10 @@ export function AccountPanel({
                     onChange={(event) => {
                       const file = event.target.files?.[0];
                       if (!file) return;
-                      void file.text().then(onImport);
+                      void file.arrayBuffer().then((buffer) => {
+                        const bytes = new Uint8Array(buffer);
+                        onImport(new TextDecoder().decode(bytes), bytes);
+                      });
                       event.target.value = "";
                     }}
                   />

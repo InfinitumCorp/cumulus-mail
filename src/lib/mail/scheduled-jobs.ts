@@ -5,11 +5,13 @@ import { processOutboundQueue, type QueueReport } from "./outbound/queue.ts";
 import type { MailQuery } from "./query.ts";
 import { releaseScheduledMail, type ReleaseReport } from "./release.ts";
 import { sweepExpiredMeet } from "../meet/signaling.ts";
+import { sweepExpiredLinks } from "./protect-store.ts";
 
 export type ScheduledJobsReport = ReleaseReport & {
   outbound: QueueReport | null;
   deletions: { purged: number; failed: number };
   meet: { peers: number; signals: number };
+  links: { shares: number; protected: number };
 };
 
 /**
@@ -17,7 +19,8 @@ export type ScheduledJobsReport = ReleaseReport & {
  *   1. release due scheduled drafts and expired undo holds;
  *   2. send due outbound queue rows, when SMTP is configured;
  *   3. hard-delete mailboxes whose 7-day deletion grace period has ended;
- *   4. drop expired Cumulus Meet roster rows and signals in every room.
+ *   4. drop expired Cumulus Meet roster rows and signals in every room;
+ *   5. drop expired attachment share grants and blank expired password-protected messages.
  * Safe to overlap: the queue claims rows atomically, releases skip drafts edited meanwhile, and a purge
  * that runs twice finds nothing the second time.
  *
@@ -52,7 +55,8 @@ export async function runScheduledJobsOn(
     { purged: 0, failed: 0 },
   );
   const meet = await job("meet", () => sweepExpiredMeet(db, now), { peers: 0, signals: 0 });
-  const report = { ...released, outbound: queue, deletions, meet };
+  const links = await job("links", () => sweepExpiredLinks(db, now), { shares: 0, protected: 0 });
+  const report = { ...released, outbound: queue, deletions, meet, links };
   if (failures.length > 0) throw new ScheduledJobsError(failures, report);
   return report;
 }

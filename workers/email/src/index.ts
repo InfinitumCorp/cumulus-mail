@@ -114,14 +114,10 @@ export async function handleEmail(
     const domain = (env.MAIL_DOMAIN || "cumuluscloud.app").trim().toLowerCase();
     const bracket = /<([^<>]+)>/.exec(message.to);
     const recipient = (bracket?.[1] ?? message.to).trim().toLowerCase();
-    try {
-      await ensureFounderMailbox(ingest.db);
-    } catch (error) {
-      // Mail for the admin mailbox needs it in place: fail so the sender retries rather than lose it.
-      // Everyone else's mail does not depend on it, so one broken setup step must not stop all inbound.
-      if (isFounderAddress(recipient)) throw error;
-      console.error(JSON.stringify({ event: "mail.founder.ensure_failed", error: safeError(error) }));
-    }
+    // Mail for the admin mailbox needs it in place: a failure here throws so the sender retries rather
+    // than lose it. Everyone else's mail does not depend on it, and the setup costs a provision plus a
+    // domain-wide directory scan per admin alias, so it is not run for them (the cron tick keeps it).
+    if (isFounderAddress(recipient)) await ensureFounderMailbox(ingest.db);
     // cumulusmail.app is not a live domain. The alias is accepted only when a
     // message for it actually reaches this worker. Any other domain is a customer's custom domain:
     // its addresses (and catch-all) are routed only while the domain is verified for that mailbox
@@ -209,8 +205,13 @@ export async function handleScheduled(env: EmailEnv, now = Date.now()): Promise<
     }, null);
     // Cumulus Meet rows in rooms nobody polls any more (pollRoom only cleans the room it polls).
     const meet = await stage("meet", () => sweepExpiredMeet(ingest.db, now), null);
+    // Expired share grants, and the sealed body of expired password-protected messages.
+    const links = await stage("links", async () => {
+      const { sweepExpiredLinks } = await import("../../../src/lib/mail/protect-store.ts");
+      return sweepExpiredLinks(ingest.db, now);
+    }, null);
     const report: ScheduledReport = { ...released, outbound: queue };
-    console.log(JSON.stringify({ event: "mail.schedule.ran", ...released, outbound: queue, deletions, meet }));
+    console.log(JSON.stringify({ event: "mail.schedule.ran", ...released, outbound: queue, deletions, meet, links }));
     if (failures.length > 0) {
       const first = failures[0]!;
       throw new Error(

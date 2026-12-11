@@ -1,6 +1,6 @@
 import { TenantAccessError } from "../storage/adapter.ts";
 import { mailboxAddress } from "./domain.ts";
-import { findOwnerOfAddress, publishAddress, addressBlind } from "./directory.ts";
+import { OWN_ADDRESS_RECHECK_MS, addressBlind, findOwnerOfAddress, hasOwnRoute, publishAddress } from "./directory.ts";
 import { sealText } from "./field-crypto.ts";
 import type { MailQuery } from "./query.ts";
 import { readProfile } from "./records.ts";
@@ -75,7 +75,9 @@ export function assertFounderAddressAvailable(tenantId: string, email: string): 
  * call does not reset mail, settings, or a display name the owner has chosen.
  * Does not require a Cumulus://ID login.
  */
-export async function ensureFounderMailbox(db: MailQuery): Promise<void> {
+const aliasKeptAt = new Map<string, number>();
+
+export async function ensureFounderMailbox(db: MailQuery, now = Date.now()): Promise<void> {
   const { provisionMailbox } = await import("./seed.ts");
   const profile = founderProfile();
   await provisionMailbox(db, FOUNDER_CID, profile);
@@ -103,6 +105,11 @@ export async function ensureFounderMailbox(db: MailQuery): Promise<void> {
 
   for (const alias of founderAliases()) {
     if (alias === profile.email) continue;
+    // The ownership check scans every route on the alias's domain. As with keepOwnAddress, it is a
+    // periodic repair: within OWN_ADDRESS_RECHECK_MS of this process keeping the alias, the admin
+    // mailbox's own route row (one primary-key lookup) is enough. This runs on every admin request.
+    const keptAt = aliasKeptAt.get(alias);
+    if (keptAt !== undefined && now - keptAt < OWN_ADDRESS_RECHECK_MS && (await hasOwnRoute(db, FOUNDER_CID, alias))) continue;
     const owner = await findOwnerOfAddress(db, alias);
     if (owner && owner !== FOUNDER_CID) continue;
     await db.query(
@@ -111,5 +118,6 @@ export async function ensureFounderMailbox(db: MailQuery): Promise<void> {
       [FOUNDER_CID, sealText(FOUNDER_CID, alias), addressBlind(FOUNDER_CID, alias)],
     );
     await publishAddress(db, FOUNDER_CID, alias);
+    aliasKeptAt.set(alias, now);
   }
 }
