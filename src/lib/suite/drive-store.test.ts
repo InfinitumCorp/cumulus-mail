@@ -74,6 +74,24 @@ test("names and folders are cleaned, sizes are capped", async (t) => {
   assert.ok(MAX_DRIVE_FILE_BYTES === 25 * 1024 * 1024);
 });
 
+test("an upload over 25 MB is refused before it is decoded or stored; exactly 25 MB is accepted", async (t) => {
+  const { db, storageFor, close } = await setup();
+  t.after(close);
+  const storage = storageFor(TENANT);
+  const limitChars = Math.ceil(MAX_DRIVE_FILE_BYTES / 3) * 4;
+  // Not valid base64 at all: had it been decoded first, the error would be "not valid base64".
+  await assert.rejects(
+    () => putDriveFile(db, storage, TENANT, { name: "huge.bin", dataBase64: "!".repeat(limitChars + 4) }),
+    /File is too large/,
+  );
+  // Whitespace (a wrapped base64 body) does not count against the limit.
+  const exact = bytesToBase64(new Uint8Array(MAX_DRIVE_FILE_BYTES));
+  const wrapped = exact.replace(/(.{76})/g, "$1\n");
+  const file = await putDriveFile(db, storage, TENANT, { name: "exact.bin", dataBase64: wrapped });
+  assert.equal(file.size, MAX_DRIVE_FILE_BYTES);
+  assert.equal((await listDriveFiles(db, TENANT)).length, 1);
+});
+
 test("rename, move, star and trash are metadata edits; delete removes the bytes", async (t) => {
   const { db, storageFor, driver, close } = await setup();
   t.after(close);

@@ -23,6 +23,8 @@ import {
 
 /** The same cap attachments have: a Drive file rides the same storage. */
 export const MAX_DRIVE_FILE_BYTES = 25 * 1024 * 1024;
+/** Base64 length of a MAX_DRIVE_FILE_BYTES file (padding included). */
+const MAX_DRIVE_BASE64_CHARS = Math.ceil(MAX_DRIVE_FILE_BYTES / 3) * 4;
 
 type DriveRow = {
   id: string;
@@ -103,7 +105,12 @@ export async function putDriveFile(
 ): Promise<DriveFile> {
   assertTenantId(tenantId);
   if (typeof upload.dataBase64 !== "string" || !upload.dataBase64) throw new Error("Missing file");
-  const bytes = base64ToBytes(upload.dataBase64);
+  // Refused before decoding: a 200 MB string would otherwise be decoded (and copied byte by byte) first.
+  const data = upload.dataBase64;
+  if (data.length > MAX_DRIVE_BASE64_CHARS && data.replace(/\s/g, "").length > MAX_DRIVE_BASE64_CHARS) {
+    throw new Error("File is too large");
+  }
+  const bytes = base64ToBytes(data);
   if (bytes.byteLength > MAX_DRIVE_FILE_BYTES) throw new Error("File is too large");
   if ((await activeFileCount(db, tenantId)) >= MAX_DRIVE_FILES) throw new Error(`Drive holds up to ${MAX_DRIVE_FILES} files.`);
   if (options.enforceStorage && (await overPlanQuota(db, tenantId, bytes.byteLength))) throw new Error("The mailbox is full.");
