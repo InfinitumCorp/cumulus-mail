@@ -11,6 +11,7 @@ export type MetricName =
   | "mail.outbound.result"
   /** Outside mail not queued. reason: too_many_recipients | paused | new_accounts_busy. */
   | "mail.outbound.held"
+  | "mail.inside.held"
   /** Outside sending paused for a mailbox. by: auto (spam burst) | admin (kill switch); hours. */
   | "mail.outbound.paused"
   /** Per scheduled run: queued, sending, oldestQueuedSeconds. */
@@ -26,7 +27,9 @@ export type MetricName =
   /** A bounce report about mail this mailbox did not send to that address: ignored, never suppresses. */
   | "mail.dsn.unverified"
   /** A mailbox with a key whose message could not be sealed (stored as it arrived). kind: hybrid | openpgp; error: the error class. */
-  | "mail.inbound.seal_failed";
+  | "mail.inbound.seal_failed"
+  /** An Easy Switch import (Gmail / Outlook) that failed on the provider's side or ours. provider: google | microsoft. */
+  | "mail.import.failed";
 
 export type MetricFields = Record<string, string | number | boolean | null>;
 

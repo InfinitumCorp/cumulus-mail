@@ -106,12 +106,16 @@ export async function healthReport(host: string | null, deps: HealthDeps, option
 }
 
 const CACHE_MS = 30_000;
-let cached: { at: number; host: string; deep: boolean; report: HealthReport } | undefined;
+type CacheSlot = { at: number; report: Promise<HealthReport> };
+// One slot per kind of call (plain, deep), not per Host header: the checks do not depend on the host, so
+// a caller varying Host (or flipping ?deep) on every request must not get a fresh database and storage
+// probe each time. Only `region` is per host, and it is filled in per request from the shared result.
+let cached: { plain?: CacheSlot; deep?: CacheSlot } = {};
 
 /**
- * The report for a request, reusing one from the last 30 seconds for the same host. A `?deep=1` call
- * is cached separately: its whole point is a fresh measurement, so it must not be served a cached
- * one, nor hand its timings to a plain call.
+ * The report for a request, reusing one measured in the last 30 seconds. A `?deep=1` call is cached
+ * separately: its whole point is a fresh measurement, so it must not be served a plain one, nor hand
+ * its timings to a plain call. Concurrent calls during a miss share one measurement.
  */
 export async function cachedHealth(
   host: string | null,
@@ -119,14 +123,20 @@ export async function cachedHealth(
   now = Date.now(),
   options: { deep?: boolean } = {},
 ): Promise<HealthReport> {
-  const key = host ?? "";
-  const deep = options.deep === true;
-  if (cached && cached.host === key && cached.deep === deep && now - cached.at < CACHE_MS) return cached.report;
-  const report = await healthReport(host, deps, { deep });
-  cached = { at: now, host: key, deep, report };
-  return report;
+  const kind = options.deep === true ? "deep" : "plain";
+  let slot = cached[kind];
+  if (!slot || now - slot.at >= CACHE_MS) {
+    const report = healthReport(null, deps, { deep: kind === "deep" });
+    slot = { at: now, report };
+    cached[kind] = slot;
+    // A failed measurement is not kept: the next call measures again.
+    report.catch(() => {
+      if (cached[kind] === slot) delete cached[kind];
+    });
+  }
+  return { ...(await slot.report), region: regionFor(host) };
 }
 
 export function resetHealthCache(): void {
-  cached = undefined;
+  cached = {};
 }

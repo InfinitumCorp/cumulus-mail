@@ -3,7 +3,7 @@ import { afterEach, test } from "node:test";
 import { ingestInboundEmail } from "../inbound.ts";
 import { openMailbox } from "../mailbox.ts";
 import type { MailMessage } from "../model.ts";
-import { insertAttachment, insertMessage, readSettings, writeSettings } from "../records.ts";
+import { insertAttachment, insertMessage, readSettings, readSnapshot, writeSettings } from "../records.ts";
 import { createHarness, profile } from "../test-support.ts";
 import { appendMaxBytes, bridgeWriteEnabled, idleSeconds, READ_SCOPE, WRITE_SCOPE } from "./config.ts";
 import { authorize } from "./http.ts";
@@ -247,6 +247,34 @@ test("MOVE refuses Drafts and Quarantine, unknown folders, and leaves a message 
 
 // --- APPEND --------------------------------------------------------------------------------------
 
+test("MOVE into Sent files the message there and never sends it on to its recipients", async () => {
+  const harness = await mailbox("bw-tosent");
+  try {
+    await openMailbox(harness.db, "bw-tosent-cc", profile("bw-tosent-cc", "bw-tosent-cc@cumuluscloud.app", "Cy"));
+    const inbound: MailMessage = {
+      ...message("in-tosent", "inbox"),
+      from: { name: "Stranger", email: "stranger@example.org" },
+      to: [{ name: "Ada", email: "bw-tosent@cumuluscloud.app" }],
+      cc: [{ name: "Cy", email: "bw-tosent-cc@cumuluscloud.app" }, { name: "Out", email: "someone@example.net" }],
+    };
+    await insertMessage(harness.db, "bw-tosent", inbound, null);
+    const uid = await touchMessage(harness.db, "bw-tosent", "inbox", "in-tosent");
+    const result = await moveMessages(harness.db, "bw-tosent", { from: "inbox", to: "sent", uids: [uid] });
+    assert.equal(result.moved.length, 1);
+    assert.equal(await folderOf(harness, "bw-tosent", "in-tosent"), "sent");
+    const { releaseScheduledMail } = await import("../release.ts");
+    const { deliverPending } = await import("../delivery.ts");
+    await releaseScheduledMail(harness.db, harness.storageFor);
+    await deliverPending(harness.db, harness.storageFor, "bw-tosent");
+    const copies = (await readSnapshot(harness.db, "bw-tosent-cc")).messages.filter((item) => item.subject === inbound.subject);
+    assert.equal(copies.length, 0, "a filed message is not delivered to its Cc");
+    const queued = await harness.db.query(`select 1 from cumulus_mail.outbound_queue where tenant_id = 'bw-tosent'`);
+    assert.equal(queued.length, 0, "nor queued for outside recipients");
+  } finally {
+    await harness.close();
+  }
+});
+
 test("APPEND files a sent copy, sealed, with its UID; the same bytes twice give the same UID", async () => {
   const harness = await mailbox("bw-append");
   try {
@@ -267,6 +295,33 @@ test("APPEND files a sent copy, sealed, with its UID; the same bytes twice give 
 
     const again = await appendSentCopy(harness.db, harness.storageFor, "bw-append", { folder: "sent", raw }, { env: WRITE });
     assert.deepEqual({ uid: again.uid, duplicate: again.duplicate, id: again.messageId }, { uid: 1, duplicate: true, id: first.messageId });
+  } finally {
+    await harness.close();
+  }
+});
+
+test("an APPENDed sent copy is a record of mail already sent: no save or cron run sends it again", async () => {
+  const harness = await mailbox("bw-copy");
+  try {
+    await openMailbox(harness.db, "bw-copy-to", profile("bw-copy-to", "bw-copy-to@cumuluscloud.app", "Bea"));
+    const raw = new TextEncoder().encode(
+      ["From: Ada <bw-copy@cumuluscloud.app>", "To: Bea <bw-copy-to@cumuluscloud.app>", "Subject: Already sent", "Content-Type: text/plain", "", "once"].join("\r\n"),
+    );
+    const appended = await appendSentCopy(harness.db, harness.storageFor, "bw-copy", { folder: "sent", raw }, { env: WRITE });
+    const { releaseScheduledMail } = await import("../release.ts");
+    const { deliverPending } = await import("../delivery.ts");
+    await releaseScheduledMail(harness.db, harness.storageFor);
+    await deliverPending(harness.db, harness.storageFor, "bw-copy");
+    const received = await harness.db.query(`select id from cumulus_mail.messages where tenant_id = 'bw-copy-to'`);
+    const before = (await readSnapshot(harness.db, "bw-copy-to")).messages.filter((item) => item.from.email === "bw-copy@cumuluscloud.app");
+    assert.equal(before.length, 0, `the copy was delivered again (${received.length} rows)`);
+    const recorded = await harness.db.query(
+      `select 1 from cumulus_mail.deliveries where sender_tenant = 'bw-copy' and message_id = $1`,
+      [appended.messageId],
+    );
+    assert.equal(recorded.length, 1, "the copy is marked delivered, so it is not a cron candidate every minute");
+    const queued = await harness.db.query(`select 1 from cumulus_mail.outbound_queue where tenant_id = 'bw-copy'`);
+    assert.equal(queued.length, 0);
   } finally {
     await harness.close();
   }

@@ -103,7 +103,9 @@ export async function queueDepth(
             count(*) filter (where q.status = 'queued' and p.tenant_id is not null) as paused,
             min(q.created_at) filter (where q.status in ('queued', 'sending') and p.tenant_id is null) as oldest
        from cumulus_mail.outbound_queue q
-       left join cumulus_mail.outbound_pauses p on p.tenant_id = q.tenant_id and p.paused_until > $1::timestamptz`,
+       left join cumulus_mail.outbound_pauses p on p.tenant_id = q.tenant_id and p.paused_until > $1::timestamptz
+      -- Sent and failed rows stay (the send limits count them), so without this every tick read them all.
+      where q.status in ('queued', 'sending')`,
     [now.toISOString()],
   );
   const row = rows[0];
@@ -198,10 +200,11 @@ export async function processOutboundQueue(
     report.retried += 1;
     const next = new Date(now.getTime() + backoffMs(attempts, policy));
     metric("mail.outbound.result", { outcome: "retry", status: failure.status, attempts });
+    // Only a row still claimed goes back in the queue: one dropped meanwhile (its mailbox closed) stays dropped.
     await db.query(
       `update cumulus_mail.outbound_queue
        set status = 'queued', attempts = $3, next_attempt_at = $4, last_error = $5, updated_at = now()
-       where tenant_id = $1 and id = $2`,
+       where tenant_id = $1 and id = $2 and status = 'sending'`,
       [tenantId, row.id, attempts, next.toISOString(), failure.detail.slice(0, 500)],
     );
     await updateHop(db, tenantId, row.message_id, recipient, `Retrying after ${failure.status}. Next try ${next.toISOString()}.`);
@@ -220,7 +223,7 @@ async function finish(db: MailQuery, row: Row, status: "sent" | "failed", attemp
 }
 
 async function updateHop(db: MailQuery, tenantId: string, messageId: string, email: string, detail: string): Promise<void> {
-  const message = (await readMessages(db, tenantId)).find((item) => item.id === messageId);
+  const message = (await readMessages(db, tenantId, [messageId])).find((item) => item.id === messageId);
   if (!message) return;
   const hops: DeliveryHop[] = (message.delivery ?? []).map((hop) =>
     hop.email.toLowerCase() === email ? { ...hop, detail } : hop,

@@ -175,6 +175,14 @@ test("the DoH resolver reads A answers and nothing else", async () => {
     return new Response(JSON.stringify({ Answer: [{ type: 5, data: "cname." }, { type: 1, data: "127.0.1.2" }] }));
   }) as unknown as typeof fetch;
   assert.deepEqual(await dohResolver({ MAIL_RBL_DOH_URL: "https://doh.example/q" }, fetcher)("a.example.dbl.example.org"), ["127.0.1.2"]);
+  // A malformed answer is no answer; every request carries its own deadline.
+  const odd = (async (_url: string, init?: RequestInit) => {
+    assert.ok(init?.signal instanceof AbortSignal);
+    return new Response(JSON.stringify({ Answer: { type: 1, data: "127.0.0.2" } }));
+  }) as unknown as typeof fetch;
+  assert.deepEqual(await dohResolver({}, odd)("b.example.dbl.example.org"), []);
+  const junk = (async () => new Response(JSON.stringify({ Answer: [null, { type: 1, data: 5 }, { type: 1, data: "127.0.0.3" }] }))) as unknown as typeof fetch;
+  assert.deepEqual(await dohResolver({}, junk)("c.example.dbl.example.org"), ["127.0.0.3"]);
 });
 
 test("inbound mail from a blocked sender lands in Quarantine", async () => {

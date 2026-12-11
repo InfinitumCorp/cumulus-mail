@@ -58,6 +58,29 @@ test("a broken connection rejects the waiting read and every read after it", asy
   await assert.rejects(smtp.readLine(), /ECONNRESET|socket hang up|reset/i, "the failure is remembered");
 });
 
+test("a clean hang-up rejects a waiting read instead of leaving it pending; lines sent first still read", async () => {
+  script = (peer) => peer.end("220 last words\r\n");
+  const smtp = await dialNode("127.0.0.1", port, false);
+  await new Promise((resolve) => setTimeout(resolve, 50)); // the FIN has arrived
+  assert.equal(await smtp.readLine(), "220 last words");
+  await assert.rejects(smtp.readLine(), /SMTP connection closed/);
+  script = (peer) => setTimeout(() => peer.end(), 30);
+  const quiet = await dialNode("127.0.0.1", port, false);
+  await assert.rejects(quiet.readLine(), /SMTP connection closed/, "a read already waiting is rejected");
+});
+
+test("a server that streams without ever ending its line is cut off", async () => {
+  let timer: ReturnType<typeof setInterval> | undefined;
+  script = (peer) => {
+    peer.on("error", () => undefined);
+    timer = setInterval(() => peer.write("2".repeat(4096)), 5);
+    peer.on("close", () => clearInterval(timer));
+  };
+  const smtp = await dialNode("127.0.0.1", port, false);
+  await assert.rejects(smtp.readLine(), /reply line too long/);
+  clearInterval(timer);
+});
+
 test("nothing listening: dialing rejects instead of hanging", async () => {
   const closed = createServer();
   await new Promise<void>((resolve) => closed.listen(0, "127.0.0.1", resolve));

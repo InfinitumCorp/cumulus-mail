@@ -92,7 +92,152 @@ export function decodeEntities(s) {
   });
 }
 
-const clean = (s) => decodeEntities(String(s ?? "").replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").trim();
+/* Page text is read from whatever a crawled site sends, so every scan below is linear: the regular
+   expressions they replace (`<[^>]*>`, `<!--[\s\S]*?-->`, `<script\b[\s\S]*?<\/script>` and friends)
+   rescanned the rest of the page from every unclosed "<", and a 100 KB page of "<" took 13 s. */
+
+/** Lowercases A-Z only, so every index into the result is the same index into the original. */
+const asciiLower = (s) => s.replace(/[A-Z]+/g, (m) => m.toLowerCase());
+
+/**
+ * `s.replace(/<[^>]*>/g, …)` in one pass. `pick(p, end)` gets a tag's "<" and ">" positions and returns
+ * its replacement, or null to leave it (the scan then resumes at the next "<", as the regex would).
+ */
+function replaceTags(s, pick) {
+  let out = "";
+  let pos = 0;
+  let gt = -1;
+  for (let p = s.indexOf("<"); p !== -1; ) {
+    if (gt < p) gt = s.indexOf(">", p + 1);
+    if (gt === -1) break; // no ">" after this "<", so none after any later "<" either
+    const by = pick(p, gt);
+    if (by === null) {
+      p = s.indexOf("<", p + 1);
+      continue;
+    }
+    out += s.slice(pos, p) + by;
+    pos = gt + 1;
+    p = s.indexOf("<", pos);
+  }
+  return out + s.slice(pos);
+}
+
+const stripTags = (s) => replaceTags(s, () => " ");
+
+/**
+ * The first `</name\s*>` at or after `from` in `lower`, as [start, end). Asked with a rising `from`
+ * per name, so a remembered answer is reused rather than searched for again.
+ */
+function closingTags(lower) {
+  const memo = new Map();
+  return (name, from) => {
+    const known = memo.get(name);
+    if (known && known.from <= from && (known.at === null || known.at[0] >= from)) return known.at;
+    let at = null;
+    for (let k = lower.indexOf(`</${name}`, from); k !== -1; k = lower.indexOf(`</${name}`, k + 1)) {
+      let j = k + 2 + name.length;
+      while (j < lower.length && /\s/.test(lower[j])) j++;
+      if (lower[j] === ">") {
+        at = [k, j + 1];
+        break;
+      }
+    }
+    memo.set(name, { from, at });
+    return at;
+  };
+}
+
+/** `s.replace(/<(names)\b[\s\S]*?<\/\1\s*>/gi, " ")` in linear time. */
+function removeBlocks(s, names) {
+  const lower = asciiLower(s);
+  const open = new RegExp(`(${names})(?![a-z0-9_])`, "y");
+  const closing = closingTags(lower);
+  let out = "";
+  let pos = 0;
+  for (let p = lower.indexOf("<"); p !== -1; ) {
+    open.lastIndex = p + 1;
+    const name = open.exec(lower)?.[1];
+    const close = name ? closing(name, open.lastIndex) : null;
+    if (!close) {
+      p = lower.indexOf("<", p + 1);
+      continue;
+    }
+    out += s.slice(pos, p) + " ";
+    pos = close[1];
+    p = lower.indexOf("<", pos);
+  }
+  return out + s.slice(pos);
+}
+
+/** The inside of the first `<(names)\b[^>]*>([\s\S]*?)<\/\1\s*>`, or null. Linear. */
+function firstBlock(s, names) {
+  const lower = asciiLower(s);
+  const open = new RegExp(`(${names})(?![a-z0-9_])`, "y");
+  const closing = closingTags(lower);
+  let gt = -1;
+  for (let p = lower.indexOf("<"); p !== -1; p = lower.indexOf("<", p + 1)) {
+    open.lastIndex = p + 1;
+    const name = open.exec(lower)?.[1];
+    if (!name) continue;
+    if (gt < open.lastIndex) gt = lower.indexOf(">", open.lastIndex);
+    if (gt === -1) return null;
+    const close = closing(name, gt + 1);
+    if (close) return s.slice(gt + 1, close[0]);
+  }
+  return null;
+}
+
+/** `s.replace(/<!--[\s\S]*?-->/g, " ")` in linear time. */
+function removeComments(s) {
+  let out = "";
+  let pos = 0;
+  for (let p = s.indexOf("<!--"); p !== -1; p = s.indexOf("<!--", pos)) {
+    const end = s.indexOf("-->", p + 4);
+    if (end === -1) break;
+    out += s.slice(pos, p) + " ";
+    pos = end + 3;
+  }
+  return out + s.slice(pos);
+}
+
+const META_DESCRIPTION = [
+  /^<meta[^>]+name=["']description["'][^>]*content=["']([^"']*)["']/i,
+  /^<meta[^>]+content=["']([^"']*)["'][^>]*name=["']description["']/i,
+];
+
+/**
+ * The page's meta description. Each `<meta` tag (up to its ">") is matched on its own, at most 2 KB of
+ * it and 500 tags, so the patterns never run over the whole page.
+ */
+function metaDescription(src, lower) {
+  const tags = [];
+  let gt = -1;
+  for (let i = lower.indexOf("<meta"); i !== -1 && tags.length < 500; i = lower.indexOf("<meta", i + 5)) {
+    if (i < gt) continue; // inside the tag before it, which already reaches this far
+    gt = lower.indexOf(">", i);
+    tags.push(src.slice(i, Math.min(gt === -1 ? src.length : gt, i + 2048)));
+    if (gt === -1) break;
+  }
+  for (const pattern of META_DESCRIPTION) {
+    for (const tag of tags) {
+      const found = pattern.exec(tag);
+      if (found) return found[1];
+    }
+  }
+  return "";
+}
+
+/** The inside of the first `<title …>…</title>`. */
+function titleOf(src, lower) {
+  const open = lower.indexOf("<title");
+  const gt = open === -1 ? -1 : lower.indexOf(">", open + 6);
+  const close = gt === -1 ? -1 : lower.indexOf("</title>", gt + 1);
+  return close === -1 ? "" : src.slice(gt + 1, close);
+}
+
+const NEWLINE_TAG = /(br|\/p|\/div|\/li|\/h[1-6]|\/tr|\/section|\/article)(?![a-z0-9_])/y;
+
+const clean = (s) => decodeEntities(stripTags(String(s ?? ""))).replace(/\s+/g, " ").trim();
 
 /** Normalises a URL for de-duplication: no fragment, no tracking parameters, no trailing slash. */
 function canonical(raw) {
@@ -114,7 +259,7 @@ function privateIPv4(h) {
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
   if (!m) return false;
   const [a, b] = [Number(m[1]), Number(m[2])];
-  return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+  return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || (a === 198 && (b === 18 || b === 19)) || a >= 224;
 }
 
 /**
@@ -132,11 +277,13 @@ export function isPublicUrl(raw) {
   if (u.protocol !== "https:" && u.protocol !== "http:") return false;
   if (u.username || u.password) return false;
   if (u.port && u.port !== "80" && u.port !== "443") return false;
-  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  // A trailing dot ("localhost.", "metadata.google.internal.") names the same host; drop it before checking.
+  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase().replace(/\.+$/, "");
   if (!host || PRIVATE_HOST.test(host) || privateIPv4(host)) return false;
   if (host.includes(":")) {
     // IPv6 literal: only public unicast (2000::/3), and never IPv4-mapped.
-    if (!/^[23][0-9a-f]{0,3}:/.test(host) || host.includes("::ffff:")) return false;
+    // 6to4 (2002::/16) carries an IPv4 address, which may be private.
+    if (!/^[23][0-9a-f]{0,3}:/.test(host) || host.includes("::ffff:") || /^2002:/.test(host)) return false;
   }
   if (/^\d+$/.test(host) || /^0x/i.test(host)) return false; // decimal or hex IPv4 forms
   return true;
@@ -145,19 +292,19 @@ export function isPublicUrl(raw) {
 /** Readable text from an HTML page: title, description and the main text, scripts and chrome removed. */
 export function extractText(html) {
   const src = String(html);
-  const title = clean((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(src) || [])[1] || "");
-  const description = clean((/<meta[^>]+name=["']description["'][^>]*content=["']([^"']*)["']/i.exec(src) || /<meta[^>]+content=["']([^"']*)["'][^>]*name=["']description["']/i.exec(src) || [])[1] || "");
-  let body = src
-    .replace(/<!--[\s\S]*?-->/g, " ")
-    .replace(/<(script|style|noscript|svg|template|iframe|canvas|form|select|button)\b[\s\S]*?<\/\1\s*>/gi, " ");
-  const main = /<(article|main)\b[^>]*>([\s\S]*?)<\/\1\s*>/i.exec(body);
-  if (main && clean(main[2]).length > 400) body = main[2];
-  else body = body.replace(/<(nav|header|footer|aside)\b[\s\S]*?<\/\1\s*>/gi, " ");
-  const text = decodeEntities(
-    body
-      .replace(/<(br|\/p|\/div|\/li|\/h[1-6]|\/tr|\/section|\/article)\b[^>]*>/gi, "\n")
-      .replace(/<[^>]*>/g, " "),
-  )
+  const lower = asciiLower(src);
+  const title = clean(titleOf(src, lower));
+  const description = clean(metaDescription(src, lower));
+  let body = removeBlocks(removeComments(src), "script|style|noscript|svg|template|iframe|canvas|form|select|button");
+  const main = firstBlock(body, "article|main");
+  if (main !== null && clean(main).length > 400) body = main;
+  else body = removeBlocks(body, "nav|header|footer|aside");
+  const bodyLower = asciiLower(body);
+  const lines = replaceTags(body, (p) => {
+    NEWLINE_TAG.lastIndex = p + 1;
+    return NEWLINE_TAG.test(bodyLower) ? "\n" : null;
+  });
+  const text = decodeEntities(stripTags(lines))
     .replace(/[ \t\f\v\r]+/g, " ")
     .replace(/\n\s*/g, "\n")
     .replace(/\n{2,}/g, "\n")
@@ -278,22 +425,25 @@ export function parseRobots(txt, agents = ["InfinitumSearch"]) {
 
 /** Google's RobotsMatchStrategy::Matches: "*" is a wildcard, a final "$" anchors the end. Linear in path length. */
 export function robotsPatternMatches(path, pattern) {
-  let pos = [0];
-  for (let i = 0; i < pattern.length; i++) {
-    const ch = pattern[i];
-    if (ch === "$" && i === pattern.length - 1) return pos[pos.length - 1] === path.length;
-    if (ch === "*") {
-      const from = pos[0];
-      pos = [];
-      for (let p = from; p <= path.length; p++) pos.push(p);
-    } else {
-      const next = [];
-      for (const p of pos) if (p < path.length && path[p] === ch) next.push(p + 1);
-      if (!next.length) return false;
-      pos = next;
-    }
+  // The pattern is literal segments between "*"s: the first is a prefix of the path, each later one is
+  // found at its earliest place after the one before (the earliest never rules out a match), and with
+  // a final "$" the last one must end the path. This is O(pattern + path) per rule, where tracking every
+  // reachable position was O(pattern x path): 5,000 wildcard rules against a 2,000-character path took 3 s.
+  const anchored = pattern.endsWith("$");
+  const parts = (anchored ? pattern.slice(0, -1) : pattern).split("*");
+  if (!path.startsWith(parts[0])) return false;
+  if (parts.length === 1) return !anchored || path.length === parts[0].length;
+  let at = parts[0].length;
+  const last = parts.length - 1;
+  for (let i = 1; i < last; i++) {
+    if (!parts[i]) continue;
+    const found = path.indexOf(parts[i], at);
+    if (found < 0) return false;
+    at = found + parts[i].length;
   }
-  return true;
+  const tail = parts[last];
+  if (!anchored) return !tail || path.indexOf(tail, at) >= 0;
+  return path.length - tail.length >= at && path.endsWith(tail);
 }
 
 /** Google's GetPathParamsQuery: the path, params and query of a URL (no fragment), always starting with "/". */
@@ -336,8 +486,23 @@ export function createCrawler({ fetch: fetchImpl, timeoutMs = 7_000, robots = tr
     if (robotsCache.has(origin)) return robotsCache.get(origin);
     let rules = { allow: [], disallow: [] };
     try {
-      const r = await timed(doFetch, `${origin}/robots.txt`, { headers: { "user-agent": userAgent }, redirect: "follow" }, 2_500, signal);
-      if (r.ok && /text\/plain/i.test(r.headers.get("content-type") || "text/plain")) rules = parseRobots((await r.text()).slice(0, 200_000));
+      // Redirects are followed by hand so each hop is re-checked: "follow" let a public site bounce
+      // this request to a private address (169.254.169.254, localhost, the LAN).
+      let at = `${origin}/robots.txt`;
+      for (let hop = 0; hop < 4; hop++) {
+        if (!isPublicUrl(at)) break;
+        const r = await timed(doFetch, at, { headers: { "user-agent": userAgent }, redirect: "manual" }, 2_500, signal);
+        if (r.status >= 300 && r.status < 400) {
+          const next = r.headers.get("location");
+          await r.body?.cancel?.().catch(() => {});
+          if (!next) break;
+          at = new URL(next, at).toString();
+          continue;
+        }
+        if (r.ok && /text\/plain/i.test(r.headers.get("content-type") || "text/plain")) rules = parseRobots((await readCapped(r)).slice(0, 200_000));
+        else await r.body?.cancel?.().catch(() => {});
+        break;
+      }
     } catch { /* robots.txt unreachable: no rules, as if it were absent */ }
     if (robotsCache.size > 500) robotsCache.clear();
     robotsCache.set(origin, rules);
@@ -385,7 +550,12 @@ export function createCrawler({ fetch: fetchImpl, timeoutMs = 7_000, robots = tr
       if (!res.ok) return null;
       const type = res.headers.get("content-type") || "";
       if (!/text\/html|application\/xhtml|text\/plain/i.test(type)) { await res.body?.cancel?.().catch(() => {}); return null; }
-      const raw = await readCapped(res);
+      let raw;
+      try {
+        raw = await readCapped(res);
+      } catch {
+        return null; // the connection dropped mid-body
+      }
       const page = /text\/plain/i.test(type) ? { title: "", description: "", text: raw.replace(/\s+\n/g, "\n").trim() } : extractText(raw);
       return { url: current, title: page.title, description: page.description, text: page.text.slice(0, MAX_PAGE_TEXT) };
     }

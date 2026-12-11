@@ -1,8 +1,9 @@
-import { describe, it } from "node:test";
+import { beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import { SignJWT, exportJWK, type JWK } from "jose";
 import {
+  clearGateJwksCache,
   gateIdentityEnabled,
   gateIdentityFromHeaders,
   gateIdentityUserInfo,
@@ -210,7 +211,28 @@ describe("verifyGateIdentityToken", () => {
   });
 });
 
+describe("gateKeyResolver forced refresh", () => {
+  it("tokens naming unknown key ids cannot force a key fetch per request", async () => {
+    const real = await makeKey("k-real");
+    const forged = await makeKey("k-forged");
+    const { fetchImpl, calls } = staticJwks([real.jwk]);
+    const getKey = gateKeyResolver(uniqueUrl(), fetchImpl);
+    assert.equal(
+      (await verifyGateIdentityToken(await signToken(real, { sub: "user-1" }), { issuer: ISSUER, audience: AUDIENCE, getKey }))?.sub,
+      "user-1",
+    );
+    assert.equal(calls(), 1);
+    for (let i = 0; i < 20; i += 1) {
+      const out = await verifyGateIdentityToken(await signToken(forged, { sub: "x" }), { issuer: ISSUER, audience: AUDIENCE, getKey });
+      assert.equal(out, null);
+    }
+    assert.equal(calls(), 2, "one forced refresh for the first unknown kid, none for the next 19");
+  });
+});
+
 describe("gateIdentityFromHeaders", () => {
+  // These tests share the gate's real JWKS URL with a new key each: start each from an empty cache.
+  beforeEach(() => clearGateJwksCache());
   it("verifies the header token end to end and fails closed without it", async () => {
     const key = await makeKey("k1");
     const { fetchImpl } = staticJwks([key.jwk]);

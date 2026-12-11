@@ -28,6 +28,8 @@ version; the new tables just sit unused. Undo a migration itself only if the mig
 
 | File | Adds | What is lost on undo | Undo |
 |---|---|---|---|
+| `0027_outbound_queue_tenant_created.sql` | index `outbound_queue_tenant_created` | Nothing: each outside send's daily-limit and burst counts read the mailbox's whole queue history again | below |
+| `0026_suite.sql` | `drive_files`, `rtc_peers`, `rtc_signals` | **Every Drive file record** (the sealed bytes stay in blob storage with nothing pointing at them; `npm run blobs:sweep` reads `drive_files`, so it fails until 0026 is applied again) and live Meet rooms | below |
 | `0025_geo_routing.sql` (#21) | `mailboxes.geo_routing` (default off), `messages.geo_json` | Each mailbox's geo-routing setting and the stored annotations; nothing else reads them | below |
 | `0024_save_sequences.sql` | `save_sequences` | Nothing that matters: the newest save number per open tab. Without it, a full save still on the wire when a tab closed can undo that tab's last change again (the code falls back) | below |
 | `0023_outbound_queue_created.sql` | index `outbound_queue_created` | Nothing: the sign-up wave cap's count reads the whole queue again | below |
@@ -45,6 +47,20 @@ version; the new tables just sit unused. Undo a migration itself only if the mig
 | `0011_message_words.sql` | `message_words` | The server-side search index; search falls back until `scripts/reindex-words.mjs` runs again | below |
 
 ```sql
+begin;
+-- 0027
+drop index if exists cumulus_mail.outbound_queue_tenant_created;
+delete from public._migrations where name = '0027_outbound_queue_tenant_created.sql';
+commit;
+
+begin;
+-- 0026 (loses every Drive file record; export first if anyone uses Drive)
+drop table if exists cumulus_mail.rtc_signals;
+drop table if exists cumulus_mail.rtc_peers;
+drop table if exists cumulus_mail.drive_files;
+delete from public._migrations where name = '0026_suite.sql';
+commit;
+
 begin;
 -- 0025 (geo routing is off by default; undo loses the per-mailbox setting and stored annotations)
 alter table cumulus_mail.messages drop column if exists geo_json;

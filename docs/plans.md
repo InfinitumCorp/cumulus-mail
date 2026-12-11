@@ -139,8 +139,9 @@ Server functions (in `src/lib/mail/api.ts`, same `authMiddleware` pattern as the
 7. Switch new sign-ups to Free, turn on enforcement (§4), then go live in Stripe. *(Switches ready, both
    off: `MAIL_DEFAULT_PLAN=free` starts new mailboxes on Free (existing mailboxes are not moved), and
    `MAIL_ENFORCE_STORAGE=1` on the inbound worker answers mail that would take a mailbox over its plan's
-   storage with `552 5.2.2 Mailbox full` instead of storing it. Addresses, domains, folders and messages are
-   already enforced from the plan.)*
+   storage with `552 5.2.2 Mailbox full` instead of storing it. Set on the app server too, it refuses Drive
+   uploads and bridge APPENDs that would go over ("The mailbox is full."). Backup import and the mailbox
+   save do not check it yet. Addresses, domains, folders and messages are already enforced from the plan.)*
 
 ### Turning billing on (owner)
 

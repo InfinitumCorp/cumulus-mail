@@ -1,6 +1,6 @@
 import { applyGeoHook, domainOf } from "../geo/hook.ts";
 import { sha256Hex, type TenantBlobs } from "../storage/index.ts";
-import { authenticateInbound, emptyResolver, type DNSResolver } from "./authenticate.ts";
+import { authenticateInbound, emptyResolver, parseTrustedAuthResults, type DNSResolver } from "./authenticate.ts";
 import { metric } from "../observability/metrics.ts";
 import { inboundVerdict, type ResolveA } from "./spam.ts";
 import type { TenantStorage } from "./delivery.ts";
@@ -24,6 +24,12 @@ export type InboundEmail = {
   from: string;
   to: string;
   raw: Uint8Array;
+  /**
+   * The Authentication-Results value the receiving MTA handed over out of band (the Email Worker's
+   * `message.headers`). Trusted only when it is Cloudflare's (parseTrustedAuthResults). Never read
+   * from the raw message, where a sender can write anything.
+   */
+  authResults?: string | null;
 };
 
 /**
@@ -41,12 +47,14 @@ export async function ingestInboundEmail(
     /** Opt-in geo annotation switch (INFINITUM_GEO_ENABLED). Unset leaves mail unchanged. */
     geoEnabled?: string;
   } = {},
-): Promise<{ stored: string[]; rejected?: "mailbox_full" }> {
+): Promise<{ stored: string[]; rejected?: "mailbox_full" | "no_mailbox" }> {
   const recipient = message.to.trim().toLowerCase();
   const tenantId = await findTenantByAddress(db, recipient);
   if (!tenantId) {
     metric("mail.inbound.result", { outcome: "no_mailbox" });
-    return { stored: [] };
+    // No mailbox has this address (never made, or closed by account deletion): answered as a refusal so
+    // the sender gets a bounce, rather than accepted and lost without a word.
+    return { stored: [], rejected: "no_mailbox" };
   }
 
   const digest = await sha256Hex(message.raw);
@@ -109,6 +117,7 @@ export async function ingestInboundEmail(
     message.raw,
     { sender: message.from, ip: senderIp, helo: "inbound.example.test" },
     resolver,
+    parseTrustedAuthResults(message.authResults),
   );
   metric("mail.inbound.auth", { spf: auth.spf, dkim: auth.dkim, dmarc: auth.dmarc, disposition: auth.disposition });
   // Lists, shared reputation, RBL (off unless configured) and the sender's own DMARC policy.

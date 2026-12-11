@@ -118,6 +118,9 @@ No secret values belong in git. From each worker directory, `npx wrangler secret
 | `MAIL_APP_HOST`                 | var, already set       | `mail.cumuluscloud.app` (not a route)                          |
 
 Leave `MAIL_AUTH_DNS` unset until SPF, DKIM, and DMARC are published. Unset means the handler does not query DNS.
+SPF, DKIM and DMARC verdicts come from the `Authentication-Results: mx.cloudflare.net` header Email Routing
+adds (the worker never sees the connecting IP, so it cannot check SPF itself); `MAIL_AUTH_DNS=live` adds
+the sender domain's published DMARC policy, which decides Quarantine.
 
 ### `cumulus-mail-api` (only if you deploy the API worker)
 

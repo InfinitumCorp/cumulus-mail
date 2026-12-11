@@ -16,25 +16,9 @@ const MAX_BODY = 128 * 1024;
 async function readBody(request: Request): Promise<string | null> {
   const declared = Number(request.headers.get("content-length") ?? "0");
   if (declared > MAX_BODY) return null;
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  const reader = request.body?.getReader();
-  while (reader) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > MAX_BODY) {
-      await reader.cancel().catch(() => undefined);
-      return null;
-    }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
+  const { readCappedBytes } = await import("@/lib/csp-report");
+  const bytes = await readCappedBytes(request, MAX_BODY);
+  if (bytes === null) return null;
   return new TextDecoder().decode(bytes);
 }
 
@@ -65,9 +49,17 @@ async function errorResponse(error: unknown): Promise<Response> {
   if (message === FACTOR_REQUIRED) return new Response(message, { status: 403 });
   if (error instanceof TenantAccessError) return new Response("Forbidden", { status: 403 });
   if (error instanceof Error && error.name === "RoomFullError") return new Response(message, { status: 409 });
+  if (error instanceof Error && error.name === "PeerNotYoursError") return new Response(message, { status: 403 });
   if (error instanceof Error && error.name === "RateLimitedError") return new Response(message, { status: 429 });
-  return new Response(message || "Bad request", { status: 400 });
+  if (error instanceof Error && error.name === "UnauthorizedError") return new Response("Unauthorized", { status: 401 });
+  if (BAD_REQUEST.has(message)) return new Response(message, { status: 400 });
+  // A failure on our side (database, storage): its message may name internals, so it is logged, not sent.
+  console.error(JSON.stringify({ event: "meet.rtc.failed", error: error instanceof Error ? error.name : "unknown" }));
+  return new Response("Server error", { status: 500 });
 }
+
+/** The request-shape errors the meeting functions throw (src/lib/mail/mailbox.server.ts meet*ForSession). */
+const BAD_REQUEST = new Set(["Bad meeting request", "Bad signal"]);
 
 export const Route = createFileRoute("/api/rtc")({
   server: {
@@ -100,7 +92,9 @@ export const Route = createFileRoute("/api/rtc")({
         if (text === null) return new Response("Too large", { status: 413 });
         let body: Record<string, unknown>;
         try {
-          body = JSON.parse(text) as Record<string, unknown>;
+          const parsed: unknown = JSON.parse(text);
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
+          body = parsed as Record<string, unknown>;
         } catch {
           return new Response("Bad request", { status: 400 });
         }

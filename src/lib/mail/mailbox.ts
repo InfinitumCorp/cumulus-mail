@@ -33,11 +33,42 @@ export const MAX_ATTACHMENT = 25 * 1024 * 1024;
 export const MAX_FILES = 8;
 export const MAX_BODY = 1_000_000;
 
+/**
+ * Rows a save may hold besides messages. The client sends these lists whole and every save rewrites
+ * them in one transaction, so without a bound one request could insert any number of rows.
+ */
+export const MAX_CONTACTS = 10_000;
+export const MAX_TASKS = 5_000;
+export const MAX_RULES = 500;
+export const MAX_BRIEFS = 1_000;
 
-export async function openMailbox(db: MailQuery, tenantId: string, profile: MailProfile): Promise<MailboxSnapshot> {
+function listSize(value: unknown): number {
+  if (Array.isArray(value)) return value.length;
+  return value && typeof value === "object" ? Object.keys(value).length : 0;
+}
+
+/** A save over these is refused, like the domain and folder limits; nothing is silently dropped. */
+export function assertListSizes(snapshot: Pick<MailboxSnapshot, "contacts" | "tasks" | "rules" | "briefs">): void {
+  if (listSize(snapshot.contacts) > MAX_CONTACTS) throw new Error(`You can have up to ${MAX_CONTACTS} contacts.`);
+  if (listSize(snapshot.tasks) > MAX_TASKS) throw new Error(`You can have up to ${MAX_TASKS} tasks.`);
+  if (listSize(snapshot.rules) > MAX_RULES) throw new Error(`You can have up to ${MAX_RULES} rules.`);
+  if (listSize(snapshot.briefs) > MAX_BRIEFS) throw new Error(`You can keep up to ${MAX_BRIEFS} briefs.`);
+}
+
+
+/**
+ * Makes sure the mailbox exists (provisioned, the admin mailbox set up), without reading it. For requests
+ * that only need the mailbox to be there: openMailbox also decrypts every message, which a poll or a Drive
+ * call then threw away.
+ */
+export async function ensureMailbox(db: MailQuery, tenantId: string, profile: MailProfile): Promise<void> {
   assertTenantId(tenantId);
   await provisionMailbox(db, tenantId, profile);
   if (isFounderTenant(tenantId)) await ensureFounderMailbox(db);
+}
+
+export async function openMailbox(db: MailQuery, tenantId: string, profile: MailProfile): Promise<MailboxSnapshot> {
+  await ensureMailbox(db, tenantId, profile);
   return readSnapshot(db, tenantId);
 }
 
@@ -106,11 +137,36 @@ export async function checkedAliases(
   ownedByOther: "refuse" | "skip" = "refuse",
 ): Promise<string[]> {
   const limits = current.me.limits ?? limitsFor(DEFAULT_PLAN);
+  const sticky = isFounderTenant(tenantId)
+    ? founderAliases().filter((alias) => alias !== current.me.email.toLowerCase())
+    : [];
+  const stickySet = new Set(sticky);
+  const already = current.aliases.filter((alias) => !stickySet.has(alias.toLowerCase())).length;
+  const allowed = Math.max(limits.aliases, already);
+  const own = current.me.email.toLowerCase();
+  // Each candidate costs directory lookups (every route on its domain), so a save asking for far more
+  // addresses than the plan allows is refused before any lookup. The margin covers held addresses that
+  // are dropped below because another mailbox now has them.
+  if (ownedByOther === "refuse") {
+    const candidates = new Set<string>();
+    for (const alias of requested) {
+      if (typeof alias !== "string") continue;
+      const email = alias.trim().toLowerCase();
+      if (validEmail(email) && email !== own && !stickySet.has(email)) candidates.add(email);
+    }
+    if (candidates.size > allowed + current.aliases.length) {
+      throw new Error(`You can have up to ${limits.aliases} addresses.`);
+    }
+  }
   const aliases: string[] = [];
+  const seen = new Set<string>();
+  let countedSoFar = 0;
   for (const alias of requested) {
+    // An import keeps only the first `allowed` addresses, so it stops looking once it has them.
+    if (ownedByOther === "skip" && countedSoFar >= allowed) break;
     if (typeof alias !== "string") continue;
     const email = alias.trim().toLowerCase();
-    if (!validEmail(email) || email === current.me.email.toLowerCase() || aliases.includes(email)) continue;
+    if (!validEmail(email) || email === own || seen.has(email)) continue;
     const refused = aliasRefusal(email, current);
     if (refused) {
       if (ownedByOther === "skip") continue;
@@ -124,22 +180,20 @@ export async function checkedAliases(
       throw new TenantAccessError("That address belongs to another mailbox");
     }
     aliases.push(email);
+    seen.add(email);
+    if (!stickySet.has(email)) countedSoFar += 1;
   }
-  const sticky = isFounderTenant(tenantId)
-    ? founderAliases().filter((alias) => alias !== current.me.email.toLowerCase())
-    : [];
   for (const alias of sticky) {
-    if (aliases.includes(alias)) continue;
+    if (seen.has(alias)) continue;
     if (await addressOwnedByOther(db, alias, tenantId)) continue;
     aliases.push(alias);
+    seen.add(alias);
   }
-  const counted = aliases.filter((alias) => !sticky.includes(alias));
-  const already = current.aliases.filter((alias) => !sticky.includes(alias.toLowerCase())).length;
-  const allowed = Math.max(limits.aliases, already);
+  const counted = aliases.filter((alias) => !stickySet.has(alias));
   // An import restores what the plan allows and leaves the rest out; a save says no.
   // The admin aliases stay either way: they are how this mailbox receives its other addresses.
   if (counted.length > allowed && ownedByOther === "skip") {
-    return [...counted.slice(0, allowed), ...aliases.filter((alias) => sticky.includes(alias))];
+    return [...counted.slice(0, allowed), ...aliases.filter((alias) => stickySet.has(alias))];
   }
   if (counted.length > allowed) {
     throw new Error(`You can have up to ${limits.aliases} addresses.`);
@@ -154,11 +208,24 @@ export async function writeDelta(
   tenantId: string,
   delta: MailboxDelta,
 ): Promise<MailboxSnapshot> {
+  await storeDelta(db, storageFor, tenantId, delta);
+  return readSnapshot(db, tenantId);
+}
+
+/**
+ * writeDelta without reading the mailbox back: for callers that do not use the result (a closing tab's
+ * keepalive save, an Easy Switch import), which otherwise decrypted every message once more for nothing.
+ */
+export async function storeDelta(
+  db: MailQuery,
+  storageFor: TenantStorage,
+  tenantId: string,
+  delta: MailboxDelta,
+): Promise<void> {
   assertTenantId(tenantId);
   const tag = asSaveTag(delta.tab, delta.seq);
-  if (tag && !(await claimSave(db, tenantId, tag))) return readSnapshot(db, tenantId);
-  // The mailbox this delta is applied to is also what the write checks against, so it is read once; the
-  // write's own result is not needed either, since the snapshot is read again below.
+  if (tag && !(await claimSave(db, tenantId, tag))) return;
+  // The mailbox this delta is applied to is also what the write checks against, so it is read once.
   const current = await readSnapshot(db, tenantId);
   await storeSnapshot(db, storageFor, tenantId, applyDelta(current, delta), current, tag);
   // The full save this delta stands in for may still be on the wire, carrying an older copy of these
@@ -168,7 +235,6 @@ export async function writeDelta(
   if (ids.length) {
     await db.query(`update cumulus_mail.messages set server_rev = server_rev + 1 where tenant_id = $1 and id = any($2::text[])`, [tenantId, ids]);
   }
-  return readSnapshot(db, tenantId);
 }
 
 export async function writeSnapshot(
@@ -305,6 +371,7 @@ async function storeSnapshot(
   if (sanitizeSettings(snapshot.settings).folders.length > limits.folders) {
     throw new Error(`You can have up to ${limits.folders} folders.`);
   }
+  assertListSizes(snapshot);
 
   const aliases = await checkedAliases(db, tenantId, current, snapshot.aliases);
 

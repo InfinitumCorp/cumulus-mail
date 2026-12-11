@@ -21,7 +21,11 @@ function textOf(bytes: ArrayBuffer): string {
 /**
  * Pass the mailbox's second factor with a security key on this device (the locked screen's other way
  * in, beside a code). Resolves once the server has checked the key.
+ *
+ * It stays in this component file on purpose: the i18n extractor takes UI text (this function's error
+ * message) from components, so moving it to lib/ would drop the string from the catalogs.
  */
+// eslint-disable-next-line react-refresh/only-export-components
 export async function unlockWithSecurityKey(): Promise<void> {
   const options = (await secondFactor({ data: { action: "webauthn-assert-options" } })) as {
     challenge: string;

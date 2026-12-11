@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { dialWith } from "./cf-socket.ts";
+import { dialWith, type CfConnect } from "./cf-socket.ts";
 import { fakeConnect } from "./cf-fake.ts";
 import { createSmtpTransport } from "./smtp.ts";
 
@@ -30,4 +30,41 @@ test("implicit TLS asks Workers for a TLS socket from the start", async () => {
   const [result] = await transport.send({ from: "ada@cumuluscloud.app", to: ["bea@example.org"], raw: "x" });
   assert.equal(result?.ok, true);
   assert.equal(log.connects[0]?.secure, "on");
+});
+
+test("a relay that stops answering is closed after the timeout instead of hanging the run", async () => {
+  let closed = 0;
+  const silent: CfConnect = () => ({
+    readable: new ReadableStream<Uint8Array>(),
+    writable: new WritableStream<Uint8Array>(),
+    opened: Promise.resolve(),
+    startTls() {
+      return this;
+    },
+    async close() {
+      closed += 1;
+    },
+  });
+  const socket = await dialWith(silent, 20)("smtp.example.org", 587, false);
+  await assert.rejects(() => socket.readLine(), /SMTP timeout/);
+  assert.equal(closed, 1);
+});
+
+test("a reply line that never ends is refused, not buffered forever", async () => {
+  const chunk = new TextEncoder().encode("2".repeat(4096));
+  const flood: CfConnect = () => ({
+    readable: new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(chunk);
+      },
+    }),
+    writable: new WritableStream<Uint8Array>(),
+    opened: Promise.resolve(),
+    startTls() {
+      return this;
+    },
+    async close() {},
+  });
+  const socket = await dialWith(flood, 1000)("smtp.example.org", 587, false);
+  await assert.rejects(() => socket.readLine(), /too long/);
 });

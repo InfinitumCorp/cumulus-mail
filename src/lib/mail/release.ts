@@ -73,7 +73,7 @@ async function releaseTenant(db: MailQuery, tenantId: string, now: number): Prom
   );
   if (sealed.length === 0) return 0;
   const before = new Map(sealed.map((row) => [row.id, row.extras_enc]));
-  const drafts = (await readMessages(db, tenantId)).filter((message) => before.has(message.id));
+  const drafts = (await readMessages(db, tenantId, [...before.keys()])).filter((message) => before.has(message.id));
   // One-time backfill for drafts saved before the due column existed (same row-unchanged guard).
   for (const draft of drafts) {
     if (sealed.find((row) => row.id === draft.id)?.due_at !== null) continue;

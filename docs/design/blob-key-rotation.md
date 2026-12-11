@@ -10,7 +10,7 @@ page says what rotation would take, so it can be planned and estimated.
 
 | Use | Derivation | Stored as |
 |---|---|---|
-| Blobs (raw mail, attachments) | `tenantKey(master, tenant, "blob")`, AES-256-GCM | `[0x01][iv 12][ciphertext][tag 16]` in the bucket |
+| Blobs (raw mail, attachments, shared blobs, Drive files) | `tenantKey(master, tenant, "blob")`, AES-256-GCM | `[0x01][iv 12][ciphertext][tag 16]` in the bucket |
 | Sealed fields (subjects, names, settings…) | `tenantKey(master, tenant, "meta")`, AES-256-GCM | `cm1.` + base64url of the same layout, in Postgres |
 | **Blind indexes** (address routing, aliases, the outbound suppression list, scheduled-send lookups; and with open PRs the spam lists #106 and the search index #84) | HMAC under `tenantKey(master, tenant, "blind")` | hex, in Postgres, **used for lookups** |
 | Export links, deletion audit (#100, #101) | HMAC keys derived from the master | not stored / an HMAC in `deletion_audit` |

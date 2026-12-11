@@ -423,14 +423,16 @@ export async function insertMessage(
   await indexMessageWords(db, tenantId, message, wordMemo);
 }
 
-export async function readMessages(db: MailQuery, tenantId: string): Promise<MailMessage[]> {
+/** Every message of a mailbox, or only those with the given ids (decrypting just what is asked for). */
+export async function readMessages(db: MailQuery, tenantId: string, ids?: readonly string[]): Promise<MailMessage[]> {
   assertTenantId(tenantId);
+  if (ids && ids.length === 0) return [];
   const messages = await db.query<MessageRow>(
     `select id, thread_id, folder, from_name, from_email, to_json, cc_json, subject, body, sent_at,
             unread, starred, labels_json, snooze_until, delivery_json, raw_key, auth_json,
             snippet_enc, headers_enc, extras_enc, geo_json
-     from cumulus_mail.messages where tenant_id = $1`,
-    [tenantId],
+     from cumulus_mail.messages where tenant_id = $1${ids ? " and id = any($2::text[])" : ""}`,
+    ids ? [tenantId, [...ids]] : [tenantId],
   );
   return messages.map((row) => rowToMessage(row, [], tenantId));
 }
@@ -484,6 +486,37 @@ export async function insertAttachment(
   );
 }
 
+/** A text field from the client, cut to its column's size; anything that isn't a string is stored empty. */
+function cut(value: unknown, max: number): string {
+  return typeof value === "string" ? value.slice(0, max) : "";
+}
+
+const INSERT_BATCH = 1000;
+
+/**
+ * Inserts `items` with `sql` (`$1` = tenant id, `$2…` = one array per column, in `columns` order),
+ * INSERT_BATCH rows per statement.
+ */
+async function insertBatched<T>(
+  db: MailQuery,
+  sql: string,
+  tenantId: string,
+  items: readonly T[],
+  columns: (item: T) => unknown[],
+): Promise<void> {
+  for (let start = 0; start < items.length; start += INSERT_BATCH) {
+    const rows = items.slice(start, start + INSERT_BATCH).map(columns);
+    const width = rows[0]!.length;
+    const arrays = Array.from({ length: width }, (_, column) => rows.map((row) => row[column]));
+    await db.query(sql, [tenantId, ...arrays]);
+  }
+}
+
+/** One row per id, the last copy winning (as for messages): a client that sent an id twice must not fail every save on the primary key. */
+function lastById<T extends { id: string }>(items: readonly T[]): T[] {
+  return [...new Map(items.map((item) => [item.id, item])).values()];
+}
+
 export async function replaceMailboxContents(
   db: MailQuery,
   tenantId: string,
@@ -513,7 +546,8 @@ export async function replaceMailboxContents(
     if (guard) await assertStillNewest(db, tenantId, guard);
     const previous = await readSettings(db, tenantId);
     const settings = await acceptMailboxKey(keepServerNotes(previous, keepVerified(previous, withOwnershipTxt(tenantId, sanitizeSettings(snapshot.settings, mailDomain())))));
-    await publishMailboxKey(db, tenantId, [snapshot.me?.email ?? "", ...snapshot.aliases], settings.mailboxKey?.publicKey ?? null);
+    // A closed mailbox (account.deleted) publishes no key: its addresses no longer receive mail.
+    await publishMailboxKey(db, tenantId, [snapshot.me?.email ?? "", ...snapshot.aliases], settings.closedAt ? null : (settings.mailboxKey?.publicKey ?? null));
     await db.query(`delete from cumulus_mail.attachments where tenant_id = $1`, [tenantId]);
     if (untouched.size) {
       // Only a row that is current is kept: every text field sealed, a snippet, and a search row. A full
@@ -577,44 +611,48 @@ export async function replaceMailboxContents(
         [tenantId, sealText(tenantId, alias), addressBlind(tenantId, alias)],
       );
     }
-    for (const contact of snapshot.contacts) {
-      assertId(contact.id, "contact id");
-      await db.query(
-        `insert into cumulus_mail.contacts (tenant_id, id, name, email, org, note, private_enc) values ($1,$2,$3,$4,$5,$6,$7)`,
-        [
-          tenantId,
-          contact.id,
-          contact.name.slice(0, 200),
-          contact.email.slice(0, 320),
-          contact.org.slice(0, 200),
-          contact.note.slice(0, 2000),
-          sealPrivate(tenantId, contact),
-        ],
-      );
-    }
-    for (const task of snapshot.tasks) {
-      assertId(task.id, "task id");
-      await db.query(
-        `insert into cumulus_mail.tasks (tenant_id, id, title, detail, done, message_id) values ($1,$2,$3,$4,$5,$6)`,
-        [tenantId, task.id, task.title.slice(0, 300), task.detail.slice(0, 2000), task.done, task.messageId ?? null],
-      );
-    }
-    for (const rule of snapshot.rules) {
-      assertId(rule.id, "rule id");
-      await db.query(
-        `insert into cumulus_mail.rules (tenant_id, id, from_match, action, label) values ($1,$2,$3,$4,$5)`,
-        [tenantId, rule.id, rule.from.slice(0, 320), rule.action, rule.label?.slice(0, 80) ?? null],
-      );
-    }
+    // One insert per INSERT_BATCH rows (unnest of column arrays), not one per row: a save writes every
+    // contact, task and rule again, and 10,000 contacts were 10,000 round trips on each save.
+    const contacts = lastById(snapshot.contacts);
+    for (const contact of contacts) assertId(contact.id, "contact id");
+    await insertBatched(
+      db,
+      `insert into cumulus_mail.contacts (tenant_id, id, name, email, org, note, private_enc)
+       select $1::text, * from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[])`,
+      tenantId,
+      contacts,
+      (contact) => [contact.id, cut(contact.name, 200), cut(contact.email, 320), cut(contact.org, 200), cut(contact.note, 2000), sealPrivate(tenantId, contact)],
+    );
+    const tasks = lastById(snapshot.tasks);
+    for (const task of tasks) assertId(task.id, "task id");
+    await insertBatched(
+      db,
+      `insert into cumulus_mail.tasks (tenant_id, id, title, detail, done, message_id)
+       select $1::text, * from unnest($2::text[], $3::text[], $4::text[], $5::boolean[], $6::text[])`,
+      tenantId,
+      tasks,
+      (task) => [task.id, cut(task.title, 300), cut(task.detail, 2000), task.done === true, typeof task.messageId === "string" ? task.messageId : null],
+    );
+    const rules = lastById(snapshot.rules);
+    for (const rule of rules) assertId(rule.id, "rule id");
+    await insertBatched(
+      db,
+      `insert into cumulus_mail.rules (tenant_id, id, from_match, action, label)
+       select $1::text, * from unnest($2::text[], $3::text[], $4::text[], $5::text[])`,
+      tenantId,
+      rules,
+      (rule) => [rule.id, cut(rule.from, 320), rule.action, typeof rule.label === "string" ? rule.label.slice(0, 80) : null],
+    );
     await publishRoutes(db, tenantId, { ...snapshot, settings });
     // IMAP UID bookkeeping for the read-only bridge. A no-op unless MAIL_BRIDGE=on.
     await syncUidsForMailbox(db, tenantId, snapshot.messages.map((m) => ({ id: m.id, folder: asFolder(m.folder) })));
-    for (const [key, text] of Object.entries(snapshot.briefs)) {
-      await db.query(
-        `insert into cumulus_mail.briefs (tenant_id, brief_key, body) values ($1,$2,$3)`,
-        [tenantId, key.slice(0, 2000), text.slice(0, 8000)],
-      );
-    }
+    await insertBatched(
+      db,
+      `insert into cumulus_mail.briefs (tenant_id, brief_key, body) select $1::text, * from unnest($2::text[], $3::text[])`,
+      tenantId,
+      [...new Map(Object.entries(snapshot.briefs).map(([key, text]) => [key.slice(0, 2000), text.slice(0, 8000)]))],
+      ([key, text]) => [key, text],
+    );
   });
 }
 
@@ -670,9 +708,9 @@ export function dueHour(message: Pick<MailMessage, "folder" | "extra">): string 
 }
 
 function sealPrivate(tenantId: string, contact: Contact): string | null {
-  const phone = contact.phone?.trim().slice(0, 40) ?? "";
-  const address = contact.address?.trim().slice(0, 300) ?? "";
-  const publicKey = contact.publicKey?.trim().slice(0, 20_000) ?? "";
+  const phone = cut(contact.phone, 1_000).trim().slice(0, 40);
+  const address = cut(contact.address, 10_000).trim().slice(0, 300);
+  const publicKey = cut(contact.publicKey, 100_000).trim().slice(0, 20_000);
   const groups = cleanGroups(contact.groups);
   if (!phone && !address && !publicKey && groups.length === 0) return null;
   return sealText(tenantId, JSON.stringify({ phone, address, publicKey, groups }));
@@ -786,6 +824,6 @@ export async function writeSettings(db: MailQuery, tenantId: string, settings: M
   ]);
   const profile = await readProfile(db, tenantId);
   if (profile) {
-    await publishMailboxKey(db, tenantId, await mailboxAddresses(db, tenantId, profile.email), clean.mailboxKey?.publicKey ?? null);
+    await publishMailboxKey(db, tenantId, await mailboxAddresses(db, tenantId, profile.email), clean.closedAt ? null : (clean.mailboxKey?.publicKey ?? null));
   }
 }

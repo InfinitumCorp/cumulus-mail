@@ -25,7 +25,7 @@ this repository.
       with the public anon key (session tokens); `0020` closes that.
 - [ ] Vercel auto-deploy off: merge #75 (`git.deploymentEnabled: false`).
 - [ ] Dedicated Mail database: apply the migrations on `main` that it does not have yet, **before** deploying
-      code that uses them: `0022_factor_sessions.sql`, `0023_outbound_queue_created.sql`, `0024_save_sequences.sql` and `0025_geo_routing.sql`. `npm run db:status`
+      code that uses them: `0022_factor_sessions.sql`, `0023_outbound_queue_created.sql`, `0024_save_sequences.sql`, `0025_geo_routing.sql`, `0026_suite.sql` and `0027_outbound_queue_tenant_created.sql`. `npm run db:status`
       lists what is pending and exits 3 if anything is. Point `DATABASE_URL` at `percackrrhhreusasspr` only
       (session pooler `aws-1-us-east-1.pooler.supabase.com`, port 5432, `sslmode=require`). Files apply by name,
       so applying them out of number order is fine; each is recorded in `public._migrations`.
@@ -123,7 +123,7 @@ Routing catch-all** from `cumulus-mail` until the handoff's section 6 test has p
 - [ ] **Grandfathering decision** (docs/plans.md §6): keep existing mailboxes on Plus for free, or tell them
       ahead and move them to Free. Existing mailboxes are on Plus today and nothing moves them.
 - [ ] `MAIL_DEFAULT_PLAN=free` when new sign-ups should start on Free. Unset keeps Plus.
-- [ ] `MAIL_ENFORCE_STORAGE=1` on the inbound worker (US) / the RU container when full mailboxes should bounce new mail
+- [ ] `MAIL_ENFORCE_STORAGE=1` on the inbound worker (US) / the RU container when full mailboxes should bounce new mail (and on the app server, so Drive uploads and bridge APPENDs stop at the quota too)
       (`552 5.2.2 Mailbox full`). Unset accepts mail as before. The sidebar already warns at 90% and 100%.
 
 ## 6. Outbound mail to the internet (PR #40, #47, #56, #57, #61, #45, #49)

@@ -62,18 +62,21 @@ function unfold(value: string): string {
 }
 
 export function parseHeaders(headerText: string): Record<string, string> {
-  const headers: Record<string, string> = {};
-  let name = "";
+  // Pieces are joined once at the end: re-trimming the whole value per stray line was quadratic.
+  const pieces = new Map<string, string[]>();
+  let current: string[] | null = null;
   for (const line of unfold(headerText).split("\n")) {
     if (!line) continue;
     const match = /^([A-Za-z0-9-]+):\s*(.*)$/.exec(line);
     if (match?.[1]) {
-      name = match[1].toLowerCase();
-      headers[name] = (match[2] ?? "").trim();
-    } else if (name) {
-      headers[name] = `${headers[name]} ${line.trim()}`.trim();
+      current = [(match[2] ?? "").trim()];
+      pieces.set(match[1].toLowerCase(), current);
+    } else if (current) {
+      current.push(line.trim());
     }
   }
+  const headers: Record<string, string> = {};
+  for (const [name, parts] of pieces) headers[name] = parts.filter(Boolean).join(" ");
   return headers;
 }
 
@@ -124,17 +127,60 @@ function mediaType(value: string | undefined): string {
   return (value ?? "text/plain").split(";")[0]?.trim().toLowerCase() || "text/plain";
 }
 
+/**
+ * Split on the commas followed by an even number of quotes (outside a quoted display name). Counted
+ * right to left in one pass: the old lookahead `/,(?=(?:[^"]*"[^"]*")*[^"]*$)/` rescanned to the end
+ * at every comma, so a long To/Cc header took quadratic time (a 240 KB header: ~17 s).
+ */
+function splitOutsideQuotes(value: string): string[] {
+  const parts: string[] = [];
+  let quotesAfter = 0;
+  let end = value.length;
+  for (let index = value.length - 1; index >= 0; index -= 1) {
+    const char = value[index];
+    if (char === '"') quotesAfter += 1;
+    else if (char === "," && quotesAfter % 2 === 0) {
+      parts.push(value.slice(index + 1, end));
+      end = index;
+    }
+  }
+  parts.push(value.slice(0, end));
+  return parts.reverse();
+}
+
+function firstLineBreak(text: string): number {
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code === 10 || code === 13 || code === 0x2028 || code === 0x2029) return index;
+  }
+  return text.length;
+}
+
+/**
+ * `Name <address>`: what `/^(.*)<([^>]+)>$/` matched (the last `<` before the first line break with
+ * no `>` after it), found by index instead. The regex retried every `<` against the rest of the part,
+ * so a header of `<<<<…` took quadratic time.
+ */
+function angleAddress(part: string): { name: string; address: string } | null {
+  if (!part.endsWith(">") || part.length < 3) return null;
+  const inner = part.slice(0, -1);
+  const limit = Math.min(inner.length - 2, firstLineBreak(inner) - 1);
+  if (limit < 0) return null;
+  const lt = inner.lastIndexOf("<", limit);
+  if (lt < 0 || lt < inner.lastIndexOf(">")) return null;
+  return { name: inner.slice(0, lt), address: inner.slice(lt + 1) };
+}
+
 export function parseAddressList(value: string | undefined): Person[] {
   if (!value) return [];
-  return value
-    .split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/)
+  return splitOutsideQuotes(value)
     .map((part) => part.trim())
     .filter(Boolean)
     .map((part) => {
-      const match = /^(.*)<([^>]+)>$/.exec(part);
-      if (match?.[2]) {
-        const name = decodeWords(match[1]?.trim().replace(/^"|"$/g, "") ?? "").trim() || match[2].trim();
-        return { name, email: match[2].trim() };
+      const match = angleAddress(part);
+      if (match) {
+        const name = decodeWords(match.name.trim().replace(/^"|"$/g, "")).trim() || match.address.trim();
+        return { name, email: match.address.trim() };
       }
       return { name: part.split("@")[0] || part, email: part };
     });
@@ -190,14 +236,59 @@ function headerText(binary: string | undefined): string {
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", mdash: "—", ndash: "–", hellip: "…", laquo: "«", raquo: "»", copy: "©", reg: "®", euro: "€", rsquo: "’", lsquo: "‘", rdquo: "”", ldquo: "“" };
 
+/**
+ * Drops comments and head/style/script/title/template elements, each with its content, in one forward
+ * pass. A kind whose closer is missing is remembered, so an HTML body full of unclosed `<!--` or `<style`
+ * costs linear time, not one scan to the end per opener (ReDoS).
+ */
+function stripRawBlocks(html: string): string {
+  const open = /<!--|<(head|style|script|title|template)\b/gi;
+  const unclosed = new Set<string>();
+  let out = "";
+  let at = 0;
+  for (let match = open.exec(html); match; match = open.exec(html)) {
+    const kind = match[1]?.toLowerCase() ?? "!--";
+    if (unclosed.has(kind)) continue;
+    const close = kind === "!--" ? /-->/g : new RegExp(`</${kind}\\s*>`, "gi");
+    close.lastIndex = match.index + match[0].length;
+    const end = close.exec(html);
+    if (!end) {
+      unclosed.add(kind);
+      continue;
+    }
+    out += `${html.slice(at, match.index)} `;
+    at = end.index + end[0].length;
+    open.lastIndex = at;
+  }
+  return out + html.slice(at);
+}
+
+/** Every `<...>` (from a `<` to the next `>`) as a space, in linear time; a `<` with no `>` after it stays. */
+function stripTags(html: string): string {
+  let out = "";
+  let at = 0;
+  for (;;) {
+    const start = html.indexOf("<", at);
+    if (start < 0) break;
+    const end = html.indexOf(">", start + 1);
+    if (end < 0) break;
+    if (end === start + 1) {
+      out += html.slice(at, end + 1);
+    } else {
+      out += `${html.slice(at, start)} `;
+    }
+    at = end + 1;
+  }
+  return out + html.slice(at);
+}
+
 /** Readable text from an HTML body: no head, styles or scripts; blocks become lines; entities decoded. */
 export function htmlToText(html: string): string {
-  return html
-    .replace(/<(head|style|script|title|template)\b[\s\S]*?<\/\1\s*>/gi, " ")
-    .replace(/<!--[\s\S]*?-->/g, " ")
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/(p|div|li|tr|h[1-6]|blockquote|table)\s*>/gi, "\n")
-    .replace(/<[^>]+>/g, " ")
+  return stripTags(
+    stripRawBlocks(html)
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<\/(p|div|li|tr|h[1-6]|blockquote|table)\s*>/gi, "\n"),
+  )
     .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (all, entity: string) => {
       if (entity[0] === "#") {
         const code = entity[1]?.toLowerCase() === "x" ? Number.parseInt(entity.slice(2), 16) : Number(entity.slice(1));

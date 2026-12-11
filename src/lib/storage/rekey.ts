@@ -9,7 +9,8 @@
  *   envelopes; re-keyed onto the then-current entry of the ring). A table added later is covered
  *   without editing this file. Each value is rewritten with a compare-and-swap on its old ciphertext,
  *   so a concurrent write wins.
- * - **Blobs** are found through the rows that point at them (raw messages, attachments, shared blobs)
+ * - **Blobs** are found through the rows that point at them (raw messages, attachments, shared blobs,
+ *   Drive files)
  *   and rewritten in place under the same id; the drivers replace objects atomically.
  * - **Resumable and idempotent:** mailboxes are processed in id order, in batches; `fromTenant` starts
  *   after a given mailbox, and a value already under the current key is skipped, so re-running after a
@@ -119,7 +120,8 @@ async function blobIds(db: Query, tenantId: string): Promise<string[]> {
   const rows = await db.query<{ key: string | null }>(
     `select raw_key as key from cumulus_mail.messages where tenant_id = $1 and raw_key is not null
      union select object_key from cumulus_mail.attachments where tenant_id = $1
-     union select blob_id from cumulus_mail.share_grants where tenant_id = $1`,
+     union select blob_id from cumulus_mail.share_grants where tenant_id = $1
+     union select object_key from cumulus_mail.drive_files where tenant_id = $1`,
     [tenantId],
   );
   return [...new Set(rows.map((r) => r.key).filter((k): k is string => Boolean(k)))];

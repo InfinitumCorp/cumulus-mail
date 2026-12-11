@@ -81,7 +81,7 @@ export function unsubscribeOptions(headers: Record<string, string> | undefined):
   const raw = headers?.["list-unsubscribe"] ?? "";
   const oneClick = /^\s*List-Unsubscribe=One-Click\s*$/i.test(headers?.["list-unsubscribe-post"] ?? "");
   const options: Unsubscribe[] = [];
-  for (const match of raw.matchAll(/<([^>]+)>/g)) {
+  for (const match of raw.matchAll(/<([^<>]+)>/g)) {
     const target = (match[1] ?? "").trim();
     if (/^https:\/\//i.test(target)) {
       let url: URL;
@@ -124,7 +124,7 @@ export type Subscription = {
 
 function listKey(message: MailMessage): string {
   const listId = header(message, "list-id");
-  const inner = /<([^>]+)>/.exec(listId)?.[1] ?? listId;
+  const inner = /<([^<>]+)>/.exec(listId)?.[1] ?? listId;
   return (inner || message.from.email).trim().toLowerCase();
 }
 

@@ -256,10 +256,19 @@ function tokenMatches(message: MailMessage, token: string): boolean {
   return haystack(message).includes(token);
 }
 
-function threadMatches(messages: MailMessage[], row: MailMessage, query: string): boolean {
+function groupByThread(messages: MailMessage[]): Map<string, MailMessage[]> {
+  const threads = new Map<string, MailMessage[]>();
+  for (const message of messages) {
+    const thread = threads.get(message.threadId);
+    if (thread) thread.push(message);
+    else threads.set(message.threadId, [message]);
+  }
+  return threads;
+}
+
+function threadMatches(thread: MailMessage[], query: string): boolean {
   const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (tokens.length === 0) return true;
-  const thread = messages.filter((message) => message.threadId === row.threadId);
   return tokens.every((token) => thread.some((message) => tokenMatches(message, token)));
 }
 
@@ -279,11 +288,15 @@ export function listThreads(
     if (!prev || prev.at < message.at) latest.set(message.threadId, message);
   }
   let rows = [...latest.values()];
-  if (query.trim()) rows = rows.filter((row) => threadMatches(messages, row, query));
+  // Both filters below look at whole threads: group once, so a mailbox of n messages costs O(n), not
+  // O(threads × messages) (20,000 messages took 8-12 s per render before).
+  if (query.trim()) {
+    const threads = groupByThread(messages);
+    rows = rows.filter((row) => threadMatches(threads.get(row.threadId) ?? [], query));
+  }
   if (unreadOnly) {
-    rows = rows.filter((row) =>
-      messages.some((m) => m.threadId === row.threadId && m.unread && inBox(m, box, now)),
-    );
+    const unreadThreads = new Set(inView.filter((m) => m.unread).map((m) => m.threadId));
+    rows = rows.filter((row) => unreadThreads.has(row.threadId));
   }
   rows.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
   return rows;
@@ -367,7 +380,7 @@ export function parsePeople(value: string): Person[] {
     .map((part) => part.trim())
     .filter(Boolean)
     .map((part) => {
-      const match = part.match(/^(.*)<([^>]+)>$/);
+      const match = part.match(/^(.*)<([^<>]+)>$/);
       if (match) {
         return { name: match[1].trim().replace(/^"|"$/g, "") || match[2].trim(), email: match[2].trim() };
       }

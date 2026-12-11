@@ -38,13 +38,14 @@ export function cleanPeer(value: unknown): string | null {
 /** A roster display name: one line, 60 characters. Never an address by construction (room.ts). */
 export function cleanPeerName(value: unknown): string {
   if (typeof value !== "string") return "";
-  let out = "";
+  const chars: string[] = [];
   for (const char of value.replace(/[\r\n\t]/g, " ")) {
     const code = char.codePointAt(0)!;
-    if (code < 0x20 || code === 0x7f) continue;
-    out += char;
+    if (code < 0x20 || code === 0x7f || (code >= 0xd800 && code <= 0xdfff)) continue;
+    chars.push(char);
   }
-  return out.trim().slice(0, 60);
+  // Cut by code point, so a name never ends in half of an emoji's surrogate pair.
+  return [...chars.join("").trim()].slice(0, 60).join("").trim();
 }
 
 export type CleanSignal = {
@@ -70,7 +71,8 @@ export function cleanSignal(body: unknown): CleanSignal | null {
   } catch {
     return null;
   }
-  if (payload.length > MAX_SIGNAL_BYTES) return null;
+  // Measured in UTF-8 bytes as stored, not UTF-16 units: 64K non-ASCII characters are up to 192 KB.
+  if (new TextEncoder().encode(payload).byteLength > MAX_SIGNAL_BYTES) return null;
   return { room, from, to, kind, payload };
 }
 
@@ -96,17 +98,28 @@ export async function pollRoom(
     room,
     SIGNAL_TTL_MS / 1000,
   ]);
+  // Signals queued for a device whose roster row expired go too: nobody may claim its id and read them.
+  await db.query(
+    `delete from cumulus_mail.rtc_signals s where s.room = $1 and s.recipient <> $2 and not exists (
+       select 1 from cumulus_mail.rtc_peers p where p.room = s.room and p.peer = s.recipient)`,
+    [room, peer],
+  );
   const roster = await db.query<{ peer: string; name: string }>(
     `select peer, name from cumulus_mail.rtc_peers where room = $1 and peer <> $2`,
     [room, peer],
   );
   if (roster.length >= MAX_MEET_PEERS) throw new RoomFullError();
-  await db.query(
+  // A live device id belongs to the mailbox that first took it: another mailbox that read the id off
+  // the roster can't refresh the row as its own, nor read the signals queued for it.
+  const mine = await db.query<{ peer: string }>(
     `insert into cumulus_mail.rtc_peers (room, peer, tenant_id, name, last_seen)
      values ($1, $2, $3, $4, $5)
-     on conflict (room, peer) do update set name = excluded.name, last_seen = excluded.last_seen, tenant_id = excluded.tenant_id`,
+     on conflict (room, peer) do update set name = excluded.name, last_seen = excluded.last_seen
+       where cumulus_mail.rtc_peers.tenant_id = excluded.tenant_id
+     returning peer`,
     [room, peer, tenantId, cleanPeerName(name), now],
   );
+  if (!mine[0]) throw new PeerNotYoursError();
   const peers = roster.map((row) => ({ id: row.peer, name: row.name }));
   const rows = await db.query<{ id: string | number; sender: string; kind: string; payload: string }>(
     `select id, sender, kind, payload from cumulus_mail.rtc_signals
@@ -138,16 +151,56 @@ export class RoomFullError extends Error {
   }
 }
 
-/** Forward one validated signal. */
-export async function postSignal(db: MailQuery, signal: CleanSignal): Promise<void> {
-  await db.query(
-    `insert into cumulus_mail.rtc_signals (room, sender, recipient, kind, payload) values ($1,$2,$3,$4,$5)`,
-    [signal.room, signal.from, signal.to, signal.kind, signal.payload],
-  );
+/** The device id is live in the room for another mailbox, or the caller has no live device there. */
+export class PeerNotYoursError extends Error {
+  readonly status = 403;
+  constructor() {
+    super("That device is not yours in this meeting.");
+    this.name = "PeerNotYoursError";
+  }
 }
 
-/** Leaving: the roster row goes at once, and nothing more is queued for the device. */
-export async function leaveRoom(db: MailQuery, room: string, peer: string): Promise<void> {
-  await db.query(`delete from cumulus_mail.rtc_peers where room = $1 and peer = $2`, [room, peer]);
-  await db.query(`delete from cumulus_mail.rtc_signals where room = $1 and recipient = $2`, [room, peer]);
+/**
+ * Forward one validated signal. The sender must be one of the caller's own live devices in the room
+ * (a signal "from" someone else's device would let a stranger offer itself as that participant), and
+ * the recipient must be live there too.
+ */
+export async function postSignal(db: MailQuery, tenantId: string, signal: CleanSignal): Promise<void> {
+  const rows = await db.query<{ id: string | number }>(
+    `insert into cumulus_mail.rtc_signals (room, sender, recipient, kind, payload)
+     select $1, $2, $3, $4, $5
+     where exists (select 1 from cumulus_mail.rtc_peers where room = $1 and peer = $2 and tenant_id = $6)
+       and exists (select 1 from cumulus_mail.rtc_peers where room = $1 and peer = $3)
+     returning id`,
+    [signal.room, signal.from, signal.to, signal.kind, signal.payload, tenantId],
+  );
+  if (!rows[0]) throw new PeerNotYoursError();
+}
+
+/** Leaving: the caller's roster row goes at once, and nothing more is queued for the device. */
+export async function leaveRoom(db: MailQuery, tenantId: string, room: string, peer: string): Promise<void> {
+  const left = await db.query<{ peer: string }>(
+    `delete from cumulus_mail.rtc_peers where room = $1 and peer = $2 and tenant_id = $3 returning peer`,
+    [room, peer, tenantId],
+  );
+  if (left[0]) await db.query(`delete from cumulus_mail.rtc_signals where room = $1 and recipient = $2`, [room, peer]);
+}
+
+/**
+ * The scheduled sweep: expired roster rows and signals in every room. pollRoom cleans only the room it
+ * polls, so a meeting nobody opens again would otherwise keep its last roster (codes, display names) and
+ * its undelivered signals forever. Signals for a device that is no longer live go too.
+ */
+export async function sweepExpiredMeet(db: MailQuery, now = Date.now()): Promise<{ peers: number; signals: number }> {
+  const peers = await db.query<{ peer: string }>(`delete from cumulus_mail.rtc_peers where last_seen < $1 returning peer`, [
+    now - PEER_TTL_MS,
+  ]);
+  const signals = await db.query<{ id: string | number }>(
+    `delete from cumulus_mail.rtc_signals s
+     where s.created_at < $1::timestamptz
+        or not exists (select 1 from cumulus_mail.rtc_peers p where p.room = s.room and p.peer = s.recipient)
+     returning id`,
+    [new Date(now - SIGNAL_TTL_MS).toISOString()],
+  );
+  return { peers: peers.length, signals: signals.length };
 }

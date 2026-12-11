@@ -1426,10 +1426,10 @@ export function MailApp() {
               })
               .catch((error: unknown) => setDomainNote(error instanceof Error ? error.message : "Could not export."));
           }}
-          onImport={(text) => {
+          onImport={(text, bytes) => {
             const trimmed = text.trim();
             if (!trimmed.startsWith("{")) {
-              void messagesFromMailFile(text)
+              void messagesFromMailFile(bytes ?? text)
                 .then((imported) => {
                   if (!imported.length) {
                     setDomainNote("Nothing in that file could be read.");

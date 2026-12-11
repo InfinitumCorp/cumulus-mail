@@ -33,25 +33,9 @@ export const Route = createFileRoute("/api/mailbox/delta")({
         const declared = Number(request.headers.get("content-length") ?? "0");
         if (declared > MAX_BODY) return new Response("Too large", { status: 413 });
         // Counted in bytes as it arrives, so a body with no length (chunked) is not read past the cap.
-        const chunks: Uint8Array[] = [];
-        let size = 0;
-        const reader = request.body?.getReader();
-        while (reader) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          size += value.byteLength;
-          if (size > MAX_BODY) {
-            await reader.cancel().catch(() => undefined);
-            return new Response("Too large", { status: 413 });
-          }
-          chunks.push(value);
-        }
-        const bytes = new Uint8Array(size);
-        let offset = 0;
-        for (const chunk of chunks) {
-          bytes.set(chunk, offset);
-          offset += chunk.byteLength;
-        }
+        const { readCappedBytes } = await import("@/lib/csp-report");
+        const bytes = await readCappedBytes(request, MAX_BODY);
+        if (bytes === null) return new Response("Too large", { status: 413 });
         const text = new TextDecoder().decode(bytes);
         const { asDelta } = await import("@/lib/mail/delta-check");
         let delta;

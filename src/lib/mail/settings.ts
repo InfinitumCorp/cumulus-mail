@@ -212,6 +212,32 @@ function asEvent(value: unknown): CalEvent | null {
   };
 }
 
+/** Calendar events a mailbox keeps. */
+export const MAX_EVENTS = 50;
+
+/**
+ * At most `max` events, in their stored order. New invites are appended, so cutting the tail would drop
+ * the newest one on every save once the calendar is full. Over the cap, events that are over (a one-off
+ * whose time has passed, with no repeat and no later extra date) go first, oldest first; then the
+ * events added earliest.
+ */
+export function capEvents(events: CalEvent[], max = MAX_EVENTS, now = Date.now()): CalEvent[] {
+  if (events.length <= max) return events;
+  const at = (iso: string | undefined) => {
+    const ms = Date.parse(iso ?? "");
+    return Number.isFinite(ms) ? ms : Number.NaN;
+  };
+  const over = (event: CalEvent) =>
+    !event.rrule && at(event.sort) < now && !(event.rdates ?? []).some((iso) => at(iso) >= now);
+  const past = events
+    .map((event, index) => ({ event, index }))
+    .filter(({ event }) => over(event))
+    .sort((a, b) => at(a.event.sort) - at(b.event.sort) || a.index - b.index);
+  const drop = new Set<number>(past.slice(0, events.length - max).map(({ index }) => index));
+  const kept = events.filter((_, index) => !drop.has(index));
+  return kept.length > max ? kept.slice(kept.length - max) : kept;
+}
+
 /** Drop anything the client is not allowed to invent. Verified stays as given here; the mailbox writer keeps the stored flag. */
 export function sanitizeSettings(value: unknown, platformDomain = "cumuluscloud.app"): MailSettings {
   const base = defaultSettings();
@@ -243,7 +269,7 @@ export function sanitizeSettings(value: unknown, platformDomain = "cumuluscloud.
     }),
     sieve: text(row.sieve, 8000),
     folders: sanitizeFolders(row.folders),
-    events: Array.isArray(row.events) ? row.events.map(asEvent).filter((event): event is CalEvent => Boolean(event)).slice(0, 50) : [],
+    events: Array.isArray(row.events) ? capEvents(row.events.map(asEvent).filter((event): event is CalEvent => Boolean(event))) : [],
     docs: sanitizeDocs(row.docs),
     sheets: sanitizeSheets(row.sheets),
     audit: Array.isArray(row.audit)

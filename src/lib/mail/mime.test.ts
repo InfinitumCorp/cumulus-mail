@@ -4,7 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseMime } from "./mime.ts";
+import { htmlToText, parseAddressList, parseMime } from "./mime.ts";
 
 const CRLF = "\r\n";
 const latin1 = (text: string) => Uint8Array.from(text, (c) => c.charCodeAt(0));
@@ -236,4 +236,46 @@ test("windows-1251 and KOI8-R decode from the built-in tables when the runtime's
   } finally {
     globalThis.TextDecoder = Native;
   }
+});
+
+test("address lists split outside quotes, and a huge To header parses in linear time", () => {
+  assert.deepEqual(
+    parseAddressList('"Doe, Jane" <jane@example.org>, bob@example.org').map((person) => person.email),
+    ["jane@example.org", "bob@example.org"],
+  );
+  const huge = "a@example.org,".repeat(100_000);
+  const started = Date.now();
+  assert.equal(parseAddressList(huge).length, 100_000);
+  assert.ok(Date.now() - started < 2000, "parsed quickly");
+});
+
+test("an address part of repeated angle brackets parses in linear time", () => {
+  assert.deepEqual(parseAddressList("Jane Doe <jane@example.org>"), [{ name: "Jane Doe", email: "jane@example.org" }]);
+  const started = Date.now();
+  parseAddressList("<".repeat(60_000));
+  parseAddressList(`${"<".repeat(60_000)}a>`);
+  assert.ok(Date.now() - started < 1000, "parsed quickly");
+});
+
+test("htmlToText drops comments and raw-text elements and keeps the text around them", () => {
+  const html = "<html><head><title>T</title><style><!-- p{} --></style></head><body><!-- hi --><p>One</p>a <b>b</b> <> c<br>Two<script>x()</script></body>";
+  assert.equal(htmlToText(html), "One\na b <> c\nTwo");
+  assert.equal(htmlToText("1 < 2 and <i>3</i>"), "1 3");
+  assert.equal(htmlToText("x <style>never closed"), "x never closed", "an unclosed element loses only its tag, as before");
+});
+
+test("htmlToText runs in linear time on unclosed tags, comments and elements", () => {
+  for (const html of ["<".repeat(300_000), "<head ".repeat(60_000), "<!--".repeat(80_000), "<style><!--".repeat(30_000), "</p ".repeat(80_000)]) {
+    const started = performance.now();
+    htmlToText(html);
+    assert.ok(performance.now() - started < 1500, `took ${Math.round(performance.now() - started)} ms`);
+  }
+});
+
+test("header parsing stays linear on a header with many stray lines", () => {
+  const stray = "=\r\n".repeat(150_000);
+  const started = performance.now();
+  const parsed = parseMime(`Subject: hi\r\n${stray}From: a@b.test\r\n\r\nbody`);
+  assert.ok(performance.now() - started < 1500, `took ${Math.round(performance.now() - started)} ms`);
+  assert.equal(parsed.subject.length > 0, true);
 });

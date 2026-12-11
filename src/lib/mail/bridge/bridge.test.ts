@@ -217,3 +217,58 @@ test("limits come from the environment, within bounds", () => {
   assert.deepEqual(bridgeLimits({ MAIL_BRIDGE_MAX_TOKENS: "0", MAIL_BRIDGE_PAGE_SIZE: "-5" }), DEFAULT_LIMITS);
   assert.equal(bridgeLimits({ MAIL_BRIDGE_PAGE_SIZE: "99999" }).pageSize, 1_000);
 });
+
+test("syncUidsForMailbox at scale: set-based, distinct modseqs, UIDs never reused, a small-page sync misses nothing", async () => {
+  const harness = await harnessWithMailbox();
+  try {
+    const ids = (from: number, to: number, folder: string) =>
+      Array.from({ length: to - from }, (_, i) => ({ id: `m${from + i}`, folder }));
+    let queries = 0;
+    const counted = { query: <T,>(text: string, params?: unknown[]) => ((queries += 1), harness.db.query<T>(text, params)) };
+
+    // 3,000 messages arrive at once: a handful of statements, not four per message.
+    await syncUidsForMailbox(counted, TENANT, [...ids(0, 2000, "inbox"), ...ids(2000, 3000, "archive")], { env: ON });
+    assert.ok(queries < 20, `expected a few queries per folder, got ${queries}`);
+
+    const before = new Map((await changesSince(harness.db, TENANT, "inbox", 0, 5000)).map((r) => [r.messageId, r.uid]));
+    assert.equal(before.size, 2000);
+    assert.deepEqual([...before.values()].sort((a, b) => a - b), Array.from({ length: 2000 }, (_, i) => i + 1));
+
+    // Next save: m0..m9 moved to archive, m3000..m3004 new in the inbox, archive emptied of m2000.
+    await syncUidsForMailbox(counted, TENANT, [...ids(10, 2000, "inbox"), ...ids(3000, 3005, "inbox"), ...ids(0, 10, "archive"), ...ids(2001, 3000, "archive")], { env: ON });
+    // Then every archive message leaves: a folder with no messages left is expunged too.
+    await syncUidsForMailbox(counted, TENANT, [...ids(10, 2000, "inbox"), ...ids(3000, 3005, "inbox")], { env: ON });
+
+    for (const folder of ["inbox", "archive"]) {
+      const rows = await changesSince(harness.db, TENANT, folder, 0, 10_000);
+      const state = await folderState(harness.db, TENANT, folder);
+      const modseqs = rows.map((r) => r.modseq);
+      assert.equal(new Set(modseqs).size, rows.length, `${folder}: every row has its own modseq`);
+      assert.equal(Math.max(...modseqs), state.modseq, `${folder}: the folder modseq is the newest row's`);
+      assert.equal(new Set(rows.map((r) => r.uid)).size, rows.length, `${folder}: no UID is used twice`);
+      assert.ok(state.uidNext > Math.max(...rows.map((r) => r.uid)), `${folder}: uid_next is past every UID`);
+
+      // Paging 37 rows at a time from 0 reads every row exactly once.
+      const seen: number[] = [];
+      let since = 0;
+      for (let guard = 0; guard < 2000; guard += 1) {
+        const page = await syncFolder(harness.db, TENANT, { folder, sinceModseq: since, limit: 37 }, { limits: { ...DEFAULT_LIMITS, pageSize: 37 } });
+        seen.push(...page.changes.map((r) => r.uid));
+        since = page.modseq;
+        if (!page.more) break;
+      }
+      assert.deepEqual(seen.sort((a, b) => a - b), rows.map((r) => r.uid).sort((a, b) => a - b));
+    }
+
+    const inbox = await changesSince(harness.db, TENANT, "inbox", 0, 10_000);
+    const live = inbox.filter((r) => !r.expunged);
+    assert.equal(live.length, 1995);
+    assert.deepEqual(inbox.filter((r) => r.expunged).map((r) => r.messageId).sort(), ids(0, 10, "").map((m) => m.id).sort());
+    for (const row of live.filter((r) => before.has(r.messageId))) assert.equal(row.uid, before.get(row.messageId), "a kept message keeps its UID");
+    assert.deepEqual(live.filter((r) => !before.has(r.messageId)).map((r) => r.uid).sort((a, b) => a - b), [2001, 2002, 2003, 2004, 2005]);
+    const archive = await changesSince(harness.db, TENANT, "archive", 0, 10_000);
+    assert.equal(archive.filter((r) => !r.expunged).length, 0, "an emptied folder lists nothing live");
+  } finally {
+    await harness.close();
+  }
+});

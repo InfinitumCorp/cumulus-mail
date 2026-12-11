@@ -16,6 +16,10 @@ export const askScalvs = createServerFn({ method: "POST" })
     return { text, context: String(value?.context ?? "").slice(0, 20000) };
   })
   .handler(async ({ data, context }) => {
+    // Each call is an agent run the operator pays for: limited per user, like briefs.
+    const { actionRefusal } = await import("@/lib/rate-limit");
+    const refused = actionRefusal(context.userId, "scalvs");
+    if (refused) return { error: refused };
     const { askScalvsFor } = await import("./scalvs-core");
     return askScalvsFor(process.env, { text: data.text, context: data.context, user: context.userId });
   });

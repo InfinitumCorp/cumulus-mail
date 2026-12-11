@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildCsp, CSP_REPORTING_ENDPOINTS } from "./csp.ts";
-import { createReportBudget, MAX_REPORT_BYTES, MAX_REPORTS_PER_REQUEST, parseCspReports, readCappedText, scrubPath } from "./csp-report.ts";
+import { createReportBudget, MAX_REPORT_BYTES, MAX_REPORTS_PER_REQUEST, parseCspReports, readCappedBytes, readCappedText, scrubPath } from "./csp-report.ts";
 import { metricLine } from "./observability/metrics.ts";
 
 test("the policy reports violations to this origin, both ways browsers do it", () => {
@@ -78,4 +78,12 @@ test("a chunked body with no Content-Length is read only up to the cap, never bu
   const small = new Request("http://localhost/", { method: "POST", body: '{"csp-report":{}}' });
   assert.equal(await readCappedText(small), '{"csp-report":{}}');
   assert.equal(await readCappedText(new Request("http://localhost/", { method: "POST" })), "");
+});
+
+test("readCappedBytes returns the exact bytes up to the cap, and null past it", async () => {
+  const bytes = new Uint8Array([0, 1, 2, 250, 255]);
+  const got = await readCappedBytes(new Request("http://localhost/", { method: "POST", body: bytes }), 5);
+  assert.deepEqual(got && Array.from(got), [0, 1, 2, 250, 255]);
+  assert.equal(await readCappedBytes(new Request("http://localhost/", { method: "POST", body: bytes }), 4), null);
+  assert.equal((await readCappedBytes(new Request("http://localhost/", { method: "POST" }), 4))?.byteLength, 0);
 });

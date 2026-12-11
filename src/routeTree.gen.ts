@@ -28,6 +28,7 @@ import { Route as ApiCalendarTokenRouteImport } from './routes/api/calendar/$tok
 import { Route as ApiCronTickRouteImport } from './routes/api/cron/tick'
 import { Route as ApiMailboxDeltaRouteImport } from './routes/api/mailbox/delta'
 import { Route as ApiAccountExportTokenRouteImport } from './routes/api/account/export/$token'
+import { Route as ApiImportProviderCallbackRouteImport } from './routes/api/import/$provider/callback'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -124,6 +125,12 @@ const ApiAccountExportTokenRoute = ApiAccountExportTokenRouteImport.update({
   path: '/api/account/export/$token',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiImportProviderCallbackRoute =
+  ApiImportProviderCallbackRouteImport.update({
+    id: '/api/import/$provider/callback',
+    path: '/api/import/$provider/callback',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -145,6 +152,7 @@ export interface FileRoutesByFullPath {
   '/api/cron/tick': typeof ApiCronTickRoute
   '/api/mailbox/delta': typeof ApiMailboxDeltaRoute
   '/api/account/export/$token': typeof ApiAccountExportTokenRoute
+  '/api/import/$provider/callback': typeof ApiImportProviderCallbackRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -166,6 +174,7 @@ export interface FileRoutesByTo {
   '/api/cron/tick': typeof ApiCronTickRoute
   '/api/mailbox/delta': typeof ApiMailboxDeltaRoute
   '/api/account/export/$token': typeof ApiAccountExportTokenRoute
+  '/api/import/$provider/callback': typeof ApiImportProviderCallbackRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -188,6 +197,7 @@ export interface FileRoutesById {
   '/api/cron/tick': typeof ApiCronTickRoute
   '/api/mailbox/delta': typeof ApiMailboxDeltaRoute
   '/api/account/export/$token': typeof ApiAccountExportTokenRoute
+  '/api/import/$provider/callback': typeof ApiImportProviderCallbackRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -211,6 +221,7 @@ export interface FileRouteTypes {
     | '/api/cron/tick'
     | '/api/mailbox/delta'
     | '/api/account/export/$token'
+    | '/api/import/$provider/callback'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -232,6 +243,7 @@ export interface FileRouteTypes {
     | '/api/cron/tick'
     | '/api/mailbox/delta'
     | '/api/account/export/$token'
+    | '/api/import/$provider/callback'
   id:
     | '__root__'
     | '/'
@@ -253,6 +265,7 @@ export interface FileRouteTypes {
     | '/api/cron/tick'
     | '/api/mailbox/delta'
     | '/api/account/export/$token'
+    | '/api/import/$provider/callback'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -275,6 +288,7 @@ export interface RootRouteChildren {
   ApiCronTickRoute: typeof ApiCronTickRoute
   ApiMailboxDeltaRoute: typeof ApiMailboxDeltaRoute
   ApiAccountExportTokenRoute: typeof ApiAccountExportTokenRoute
+  ApiImportProviderCallbackRoute: typeof ApiImportProviderCallbackRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -412,6 +426,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiAccountExportTokenRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/import/$provider/callback': {
+      id: '/api/import/$provider/callback'
+      path: '/api/import/$provider/callback'
+      fullPath: '/api/import/$provider/callback'
+      preLoaderRoute: typeof ApiImportProviderCallbackRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -435,6 +456,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiCronTickRoute: ApiCronTickRoute,
   ApiMailboxDeltaRoute: ApiMailboxDeltaRoute,
   ApiAccountExportTokenRoute: ApiAccountExportTokenRoute,
+  ApiImportProviderCallbackRoute: ApiImportProviderCallbackRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

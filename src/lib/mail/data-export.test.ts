@@ -12,6 +12,7 @@ import {
   mboxStream,
   nextExportAt,
   rebuildMessage,
+  releaseExportClaim,
   TOKEN_TTL_MS,
   verifyExportToken,
 } from "./data-export.ts";
@@ -110,6 +111,19 @@ test("once a day per part: the first claim wins, a second within 24h does not, t
   assert.equal(await claimExport(db, "export-limit", "mbox", new Date(start.getTime() + DAY_MS)), true);
 });
 
+test("a failed build gives the claim back; a newer claim is not touched", async () => {
+  const { db } = harness;
+  await openMailbox(db, "export-release", profile("export-release", "release@cumuluscloud.app"));
+  const at = new Date("2026-11-20T10:00:00Z");
+  assert.equal(await claimExport(db, "export-release", "json", at), true);
+  await releaseExportClaim(db, "export-release", "json", at);
+  assert.equal(await nextExportAt(db, "export-release", "json", at), null, "the day is not used up");
+  assert.equal(await claimExport(db, "export-release", "json", new Date(at.getTime() + 1000)), true);
+  // Releasing the older timestamp leaves the newer claim alone.
+  await releaseExportClaim(db, "export-release", "json", at);
+  assert.equal(await claimExport(db, "export-release", "json", new Date(at.getTime() + 2000)), false);
+});
+
 test("two simultaneous claims: exactly one wins", async () => {
   const { db } = harness;
   await openMailbox(db, "export-race", profile("export-race", "race@cumuluscloud.app"));
@@ -181,4 +195,26 @@ test("one mailbox's export never contains another's mail", async () => {
   assert.ok(ann.includes("Ann's secret"));
   assert.equal(ann.includes("Ben's note"), false);
   assert.equal(JSON.stringify(dataJson({ me: profile("x", "x@cumuluscloud.app"), messages: [], aliases: [], briefs: {}, tasks: [], contacts: [], signature: "", rules: [] })).includes("Ben"), false);
+});
+
+test("a stored original in an 8-bit charset is exported byte for byte (it was decoded as UTF-8: every byte became U+FFFD)", async () => {
+  const { mboxEntryBytes } = await import("./data-export.ts");
+  // "Привет" in windows-1251, sent as 8bit.
+  const cp1251 = [0xcf, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2];
+  const raw = new Uint8Array([
+    ...Buffer.from("Subject: x\r\nContent-Type: text/plain; charset=windows-1251\r\nContent-Transfer-Encoding: 8bit\r\n\r\n", "latin1"),
+    ...cp1251,
+    ...Buffer.from("\r\nFrom here\r\n", "latin1"),
+  ]);
+  const entry = Buffer.from(mboxEntryBytes(message(), raw));
+  assert.ok(entry.includes(Buffer.from(cp1251)), "the 8-bit body bytes are unchanged");
+  assert.equal(entry.includes(Buffer.from([0xef, 0xbf, 0xbd])), false, "no replacement characters");
+  const text = entry.toString("latin1");
+  assert.ok(text.startsWith("From "), "separator line first");
+  assert.ok(text.includes("\n>From here\n"), "From-escaped, CRLF as LF");
+  assert.equal(text.includes("\r"), false);
+  assert.ok(text.endsWith("\n\n"));
+  // Same text as the string form for ASCII mail.
+  const ascii = "Subject: y\r\n\r\nFrom the start\r\n";
+  assert.equal(Buffer.from(mboxEntryBytes(message(), new TextEncoder().encode(ascii))).toString("utf8"), mboxEntry(message(), ascii));
 });

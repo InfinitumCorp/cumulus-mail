@@ -19,9 +19,11 @@ import { assertTenantId } from "../storage/adapter.ts";
 import { sha256Hex } from "../storage/index.ts";
 import type { MailMessage } from "./model.ts";
 import type { MailQuery } from "./query.ts";
+import type { StripeClient } from "./billing.ts";
 import { insertMessage, lockMailbox, readSettings, writeSettings } from "./records.ts";
 import { withTransaction } from "./query.ts";
 import { replaceRoutedAddresses } from "./directory.ts";
+import { disableFeed } from "./calendar-feed.ts";
 import { provisionMailbox } from "./seed.ts";
 import { cleanDisplayName } from "./mailbox.ts";
 import { openText, sealText } from "./field-crypto.ts";
@@ -52,6 +54,21 @@ export async function verifyCidEventSignature(secret: string, body: string, head
   let diff = 0;
   for (let i = 0; i < 32; i++) diff |= want[i]! ^ given[i]!;
   return diff === 0;
+}
+
+/**
+ * Bytes read from a `/api/cid-events` body before giving up. receiveCidEvent refuses more than 16,384
+ * characters, which is at most 4 bytes each in UTF-8; past that the body is refused unread, so an
+ * anonymous POST cannot make the server buffer a large upload before the signature is checked.
+ */
+export const MAX_CID_EVENT_BYTES = 65_536;
+
+/** The event body as text, or null when it is larger than MAX_CID_EVENT_BYTES (answer 413). */
+export async function readCidEventBody(request: Request, max: number = MAX_CID_EVENT_BYTES): Promise<string | null> {
+  const declared = Number(request.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > max) return null;
+  const { readCappedText } = await import("../csp-report.ts");
+  return readCappedText(request, max);
 }
 
 export function parseCidEvent(body: string): CidEvent | null {
@@ -196,8 +213,33 @@ async function mailboxExists(db: MailQuery, tenantId: string): Promise<boolean> 
 
 export type HandleResult = "provisioned" | "unrouted" | "renamed" | "notified" | "duplicate" | "no-mailbox" | "ignored";
 
+/**
+ * Cancel the closed mailbox's Stripe subscription, so a deleted Cumulus ID is not billed for a mailbox nobody can
+ * sign in to (or reach the billing portal of) any more. One that is already gone counts as done. The plan row
+ * follows from Stripe's customer.subscription.deleted webhook, as for any cancellation.
+ */
+async function cancelClosedSubscription(db: MailQuery, tenantId: string, stripe: StripeClient): Promise<void> {
+  const rows = await db.query<{ stripe_subscription_id: string | null; plan_status: string | null }>(
+    `select stripe_subscription_id, plan_status from cumulus_mail.mailboxes where tenant_id = $1`,
+    [tenantId],
+  );
+  const id = rows[0]?.stripe_subscription_id;
+  if (!id || rows[0]?.plan_status === "canceled" || !/^sub_[A-Za-z0-9]+$/.test(id)) return;
+  try {
+    await stripe("DELETE", `/v1/subscriptions/${id}`, {}, { idempotencyKey: `closed-${tenantId}-${id}` });
+  } catch (error) {
+    if (/no such subscription|resource_missing|HTTP 404|canceled subscription/i.test(String((error as Error)?.message))) return;
+    throw error;
+  }
+}
+
 /** Apply one verified event to the Mail tenant of that Cumulus://ID (see tenantForCid). */
-export async function handleCidEvent(db: MailQuery, e: CidEvent, mailDomain: string): Promise<HandleResult> {
+export async function handleCidEvent(
+  db: MailQuery,
+  e: CidEvent,
+  mailDomain: string,
+  options: { stripe?: StripeClient | null } = {},
+): Promise<HandleResult> {
   if (e.type === "account.created") {
     const email = s(e.detail.mailAddress).toLowerCase();
     if (!email.endsWith(`@${mailDomain}`)) return "ignored";
@@ -225,13 +267,41 @@ export async function handleCidEvent(db: MailQuery, e: CidEvent, mailDomain: str
   if (e.type === "account.deleted") {
     if (!(await mailboxExists(db, tenantId))) return "no-mailbox";
     // Closed for good: saves, opens and domain checks never route its addresses again (publishRoutes,
-    // provisionMailbox), and Mail's own sign-in sessions for it end. Stored mail is kept.
+    // provisionMailbox), and Mail's own sign-in sessions for it end, as do the credentials that read it
+    // without a session: IMAP bridge app passwords, the calendar subscription link and attachment share links. Stored mail is kept.
     await withTransaction(db, async () => {
       await lockMailbox(db, tenantId);
       const settings = await readSettings(db, tenantId);
       if (!settings.closedAt) await writeSettings(db, tenantId, { ...settings, closedAt: e.at });
       await replaceRoutedAddresses(db, tenantId, []);
+      await db.query(`update cumulus_mail.bridge_tokens set revoked_at = $2 where tenant_id = $1 and revoked_at is null`, [
+        tenantId,
+        new Date().toISOString(),
+      ]);
+      await disableFeed(db, tenantId);
+      await db.query(`update cumulus_mail.share_grants set revoked = true where tenant_id = $1 and not revoked`, [tenantId]);
+      // Its OpenPGP key is no longer published (WKD, in-app key lookup) for addresses that no longer receive mail.
+      await db.query(`delete from cumulus_mail.wkd_keys where tenant_id = $1`, [tenantId]);
+      // Nothing more goes out under its name: scheduled drafts are never released (due_at infinity keeps them out of
+      // the release scan and its backfill), sent mail not yet delivered is marked done unsent, and queued outside
+      // mail is dropped with its sealed copy (a row being sent right now still records its result, but is never
+      // queued again for a retry).
+      await db.query(`update cumulus_mail.messages set due_at = 'infinity' where tenant_id = $1 and folder = 'drafts'`, [tenantId]);
+      await db.query(
+        `insert into cumulus_mail.deliveries (sender_tenant, message_id)
+         select m.tenant_id, m.id from cumulus_mail.messages m where m.tenant_id = $1 and m.folder = 'sent'
+         on conflict do nothing`,
+        [tenantId],
+      );
+      await db.query(
+        `update cumulus_mail.outbound_queue set status = 'failed', raw = '', last_error = 'Mailbox closed.', updated_at = now()
+         where tenant_id = $1 and status in ('queued', 'sending')`,
+        [tenantId],
+      );
     });
+    // With the operator's Stripe switch on (MAIL_DELETE_STRIPE_CUSTOMER, as for the purge), billing stops too. A
+    // Stripe failure throws after the mailbox is closed: Cumulus ID retries the event and this runs again.
+    if (options.stripe) await cancelClosedSubscription(db, tenantId, options.stripe);
     try {
       await db.query(`delete from "session" where "userId" = $1`, [tenantId]);
     } catch {

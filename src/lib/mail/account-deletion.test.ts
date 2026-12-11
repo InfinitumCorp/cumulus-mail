@@ -11,7 +11,8 @@ import {
   tenantTables,
 } from "./account-deletion.ts";
 import { openMailbox } from "./mailbox.ts";
-import { runScheduledJobsOn } from "./scheduled-jobs.ts";
+import { runScheduledJobsOn, ScheduledJobsError } from "./scheduled-jobs.ts";
+import type { OutboundConfig } from "./outbound/config.ts";
 import type { MailMessage } from "./model.ts";
 import { insertAttachment, insertMessage } from "./records.ts";
 import { createSuppressionList } from "./suppression.ts";
@@ -220,4 +221,80 @@ test("the shared scheduled jobs (also run by POST /api/cron/tick on the Russia c
   assert.ok(report.deletions.purged >= 1, JSON.stringify(report.deletions));
   assert.equal(report.outbound, null);
   assert.deepEqual(await leftovers("del-via-cron"), {});
+});
+
+test("the scheduler tick emits the queue-depth metric after an outbound run, as the US worker cron does", async () => {
+  const { db, storageFor } = harness;
+  const { createMemoryTransport } = await import("./outbound/transport.ts");
+  const lines: string[] = [];
+  const original = console.log;
+  console.log = (line: unknown) => lines.push(String(line));
+  try {
+    await runScheduledJobsOn(db, storageFor, Date.now(), { outbound: { transport: createMemoryTransport(), dkim: null } });
+  } finally {
+    console.log = original;
+  }
+  const depth = lines.map((line) => { try { return JSON.parse(line) as Record<string, unknown>; } catch { return null; } }).find((row) => row?.metric === "mail.queue.depth" || row?.name === "mail.queue.depth");
+  assert.ok(depth, lines.join("\n"));
+  assert.equal(typeof depth.queued, "number");
+});
+
+test("a failing scheduled job does not stop the others; the run still fails, with the report", async () => {
+  const { db, storageFor } = harness;
+  await populate("del-after-broken-queue");
+  const now = new Date("2032-01-01T00:00:00Z");
+  await requestDeletion(db, "del-after-broken-queue", now);
+  const brokenQueueDb: typeof db = {
+    ...db,
+    query: (text, params) =>
+      /set status = 'sending'/.test(text) ? Promise.reject(new Error("queue table is locked")) : db.query(text, params),
+  };
+  const errors: string[] = [];
+  const original = console.error;
+  console.error = (line: unknown) => errors.push(String(line));
+  let caught: unknown;
+  try {
+    await runScheduledJobsOn(brokenQueueDb, storageFor, now.getTime() + GRACE_MS, { outbound: {} as OutboundConfig });
+  } catch (error) {
+    caught = error;
+  } finally {
+    console.error = original;
+  }
+  assert.ok(caught instanceof ScheduledJobsError, String(caught));
+  assert.deepEqual(caught.failures.map((item) => item.job), ["outbound"]);
+  assert.ok(caught.report.deletions.purged >= 1, JSON.stringify(caught.report));
+  assert.equal(caught.report.outbound, null);
+  assert.deepEqual(await leftovers("del-after-broken-queue"), {}, "the deletion still ran");
+  assert.ok(errors.some((line) => line.includes("mail.schedule.stage_failed") && line.includes("outbound")));
+});
+
+test("the person's sign-in rows (user, sessions, linked accounts with tokens) go with the mailbox", async () => {
+  const { db, storageFor } = harness;
+  const authRows = async (id: string) => {
+    const [row] = await db.query<{ users: number | string; sessions: number | string; accounts: number | string }>(
+      `select (select count(*) from public."user" where id = $1) as users,
+              (select count(*) from public."session" where "userId" = $1) as sessions,
+              (select count(*) from public."account" where "userId" = $1) as accounts`,
+      [id],
+    );
+    return { users: Number(row!.users), sessions: Number(row!.sessions), accounts: Number(row!.accounts) };
+  };
+  for (const id of ["del-auth", "del-auth-neighbour"]) {
+    await populate(id);
+    await db.query(
+      `insert into public."user" (id, name, email, "emailVerified", "updatedAt") values ($1, $1, $2, true, now())`,
+      [id, `${id}@cumuluscloud.app`],
+    );
+    await db.query(
+      `insert into public."session" (id, "expiresAt", token, "updatedAt", "userId") values ($1, now() + interval '1 day', $2, now(), $3)`,
+      [`${id}-s`, `${id}-token`, id],
+    );
+    await db.query(
+      `insert into public."account" (id, "accountId", "providerId", "userId", "refreshToken", "updatedAt") values ($1, $2, 'cumulus-id', $3, 'rt', now())`,
+      [`${id}-a`, `cid-${id}`, id],
+    );
+  }
+  await purgeMailbox(db, storageFor("del-auth"), "del-auth");
+  assert.deepEqual(await authRows("del-auth"), { users: 0, sessions: 0, accounts: 0 });
+  assert.deepEqual(await authRows("del-auth-neighbour"), { users: 1, sessions: 1, accounts: 1 });
 });

@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { htmlToText } from "./mime.ts";
 import type { MailMessage } from "./model.ts";
 
 export type ImportProvider = "google" | "microsoft";
@@ -9,12 +10,13 @@ const GOOGLE_LIST = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
 const MS_AUTH = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize";
 const MS_TOKEN = "https://login.microsoftonline.com/common/oauth2/v2.0/token";
 const MS_LIST = "https://graph.microsoft.com/v1.0/me/messages";
+/** Each call to Google or Microsoft during an import; a stalled provider must not hold the request open. */
+const PROVIDER_TIMEOUT_MS = 20_000;
 
 /**
- * Off unless MAIL_PROVIDER_IMPORT=on as well as the provider's client: the provider sends the person
- * back to /api/import/<provider>/callback, and that route does not exist yet (nothing calls
- * readImportState, exchangeCode or listProviderMessages). Until it does, starting an import would only
- * end on a 404 after the person granted access to their mail.
+ * Off unless MAIL_PROVIDER_IMPORT=on as well as the provider's client. The provider sends the person
+ * back to /api/import/<provider>/callback (src/routes/api/import/$provider/callback.ts), which runs
+ * `importFromProvider` for the signed-in mailbox the state was issued to.
  */
 export function importConfigured(provider: ImportProvider, env: Record<string, string | undefined> = process.env): boolean {
   if (env.MAIL_PROVIDER_IMPORT?.trim().toLowerCase() !== "on") return false;
@@ -91,6 +93,7 @@ export async function exchangeCode(
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body,
+    signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
   });
   if (!response.ok) throw new Error("The provider refused the code");
   const json = (await response.json()) as TokenResponse;
@@ -99,9 +102,11 @@ export async function exchangeCode(
 }
 
 function messageFrom(id: string, from: string, to: string, subject: string, body: string, at: string): MailMessage {
-  const person = (value: string) => {
+  const person = (raw: string) => {
+    // Header values come from whoever sent the mail: bounded before the regexes below.
+    const value = raw.slice(0, 2_000);
     const email = /[\w.+-]+@[\w.-]+/.exec(value)?.[0]?.toLowerCase() ?? "imported@localhost";
-    const name = value.replace(/<[^>]+>/, "").replace(/"/g, "").trim() || email;
+    const name = value.replace(/<[^<>]+>/, "").replace(/"/g, "").trim() || email;
     return { name: name.slice(0, 200), email };
   };
   return {
@@ -120,40 +125,114 @@ function messageFrom(id: string, from: string, to: string, subject: string, body
   };
 }
 
-export function messagesFromGmail(pages: Array<{ id?: string; payload?: { headers?: Array<{ name: string; value: string }>; body?: { data?: string } } }>): MailMessage[] {
+/** One MIME part of a Gmail `format=full` message (users.messages.get). */
+type GmailPart = { mimeType?: string; body?: { data?: string }; parts?: GmailPart[] };
+
+/**
+ * The readable text of a Gmail message. A single-part message has its text in `payload.body.data`; a
+ * multipart one (almost all real mail: text plus HTML, attachments) has an empty body there and the text
+ * in `payload.parts`, nested for multipart/mixed around multipart/alternative. The first text/plain part
+ * wins; failing that the first text/html part, as plain text. Depth and part count are bounded.
+ */
+export function gmailBodyText(payload: GmailPart | undefined): string {
+  if (!payload) return "";
+  const decode = (data: string) => Buffer.from(data, "base64url").toString("utf8");
+  let html: string | null = null;
+  let visited = 0;
+  const walk = (part: GmailPart, depth: number): string | null => {
+    if (++visited > 200 || depth > 12) return null;
+    const type = (part.mimeType ?? "").toLowerCase();
+    const data = typeof part.body?.data === "string" ? part.body.data : "";
+    if (data && (type === "" || type === "text/plain")) return decode(data);
+    if (data && type === "text/html" && html === null) html = decode(data);
+    for (const child of Array.isArray(part.parts) ? part.parts : []) {
+      const found = child && typeof child === "object" ? walk(child, depth + 1) : null;
+      if (found !== null) return found;
+    }
+    return null;
+  };
+  const text = walk(payload, 0);
+  if (text !== null) return text;
+  return html === null ? "" : htmlToText(html);
+}
+
+export function messagesFromGmail(pages: Array<{ id?: string; payload?: GmailPart & { headers?: Array<{ name: string; value: string }> } }>): MailMessage[] {
   return pages.flatMap((page) => {
     if (!page.id) return [];
     const headers = new Map((page.payload?.headers ?? []).map((header) => [header.name.toLowerCase(), header.value]));
-    const data = page.payload?.body?.data;
-    const body = data ? Buffer.from(data, "base64url").toString("utf8") : "";
+    const body = gmailBodyText(page.payload);
     return [messageFrom(page.id, headers.get("from") ?? "", headers.get("to") ?? "", headers.get("subject") ?? "", body, headers.get("date") ?? "")];
   });
 }
 
-export function messagesFromGraph(rows: Array<{ id?: string; from?: { emailAddress?: { name?: string; address?: string } }; subject?: string; bodyPreview?: string; receivedDateTime?: string }>): MailMessage[] {
+export function messagesFromGraph(rows: Array<{ id?: string; from?: { emailAddress?: { name?: string; address?: string } }; subject?: string; bodyPreview?: string; body?: { contentType?: string; content?: string }; receivedDateTime?: string }>): MailMessage[] {
   return rows.flatMap((row) => {
     if (!row.id) return [];
     const from = row.from?.emailAddress;
-    return [messageFrom(row.id, `${from?.name ?? ""} <${from?.address ?? ""}>`, "", row.subject ?? "", row.bodyPreview ?? "", row.receivedDateTime ?? "")];
+    // The whole body (asked for as text); bodyPreview is only its first 255 characters.
+    const content = typeof row.body?.content === "string" ? row.body.content : "";
+    const body = content ? (row.body?.contentType?.toLowerCase() === "html" ? htmlToText(content) : content) : (row.bodyPreview ?? "");
+    return [messageFrom(row.id, `${from?.name ?? ""} <${from?.address ?? ""}>`, "", row.subject ?? "", body, row.receivedDateTime ?? "")];
   });
 }
 
 export async function listProviderMessages(provider: ImportProvider, accessToken: string, fetcher: typeof fetch): Promise<MailMessage[]> {
   if (provider === "google") {
-    const list = await fetcher(`${GOOGLE_LIST}?maxResults=20`, { headers: { authorization: `Bearer ${accessToken}` } });
+    const list = await fetcher(`${GOOGLE_LIST}?maxResults=20`, { headers: { authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS) });
     if (!list.ok) throw new Error("Gmail refused the mailbox read");
     const ids = ((await list.json()) as { messages?: Array<{ id: string }> }).messages ?? [];
     const pages = [];
     for (const item of ids.slice(0, 20)) {
-      const one = await fetcher(`${GOOGLE_LIST}/${item.id}?format=full`, { headers: { authorization: `Bearer ${accessToken}` } });
+      const one = await fetcher(`${GOOGLE_LIST}/${item.id}?format=full`, { headers: { authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS) });
       if (one.ok) pages.push((await one.json()) as Parameters<typeof messagesFromGmail>[0][number]);
     }
     return messagesFromGmail(pages);
   }
-  const list = await fetcher(`${MS_LIST}?$top=20&$select=id,subject,bodyPreview,from,receivedDateTime`, {
-    headers: { authorization: `Bearer ${accessToken}` },
+  const list = await fetcher(`${MS_LIST}?$top=20&$select=id,subject,bodyPreview,body,from,receivedDateTime`, {
+    headers: { authorization: `Bearer ${accessToken}`, prefer: 'outlook.body-content-type="text"' },
+    signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
   });
   if (!list.ok) throw new Error("Outlook refused the mailbox read");
   const rows = ((await list.json()) as { value?: Parameters<typeof messagesFromGraph>[0] }).value ?? [];
   return messagesFromGraph(rows);
+}
+
+/** Why an import callback was refused (the route answers every one the same way). */
+export class ImportRefusedError extends Error {
+  readonly reason: "state" | "provider" | "code";
+  constructor(reason: "state" | "provider" | "code") {
+    super(`Import refused: ${reason}`);
+    this.reason = reason;
+    this.name = "ImportRefusedError";
+  }
+}
+
+/**
+ * The callback's work, without the database: check the state was issued for this provider AND for the
+ * mailbox that is signed in now (so a link started by someone else cannot pull this person's mail into
+ * their mailbox, nor the other way round), trade the code for a token and read the newest messages.
+ * The token is used for this one read and never stored.
+ */
+export async function importFromProvider(input: {
+  provider: string;
+  code: string | null;
+  state: string | null;
+  sessionTenantId: string;
+  secret: string;
+  appHost: string;
+  env?: Record<string, string | undefined>;
+  fetcher?: typeof fetch;
+  now?: number;
+}): Promise<{ provider: ImportProvider; messages: MailMessage[] }> {
+  const env = input.env ?? process.env;
+  const provider = input.provider;
+  if (provider !== "google" && provider !== "microsoft") throw new ImportRefusedError("provider");
+  if (!importConfigured(provider, env)) throw new ImportRefusedError("provider");
+  const state = input.state && input.state.length <= 1_000 ? readImportState(input.state, input.secret, input.now) : null;
+  if (!state || state.provider !== provider || state.tenantId !== input.sessionTenantId) throw new ImportRefusedError("state");
+  const code = input.code ?? "";
+  if (!code || code.length > 4_096) throw new ImportRefusedError("code");
+  const fetcher = input.fetcher ?? fetch;
+  const token = await exchangeCode(provider, code, input.appHost, env, fetcher);
+  return { provider, messages: await listProviderMessages(provider, token, fetcher) };
 }

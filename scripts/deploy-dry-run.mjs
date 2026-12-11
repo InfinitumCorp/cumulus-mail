@@ -15,8 +15,10 @@ import { readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { gzipSync } from "node:zlib";
 import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { main as guard } from "./deploy-guard.mjs";
 import { projectRoot } from "./nitro-preset.mjs";
+import { spawnPlan } from "./with-app-env.mjs";
 
 /** Workers' compressed script limit on paid plans (free is 3 MiB). */
 export const MAX_GZIP_BYTES = 10 * 1024 * 1024;
@@ -36,8 +38,14 @@ export function missingModules(serverFiles, uploadedFiles) {
   return serverFiles.filter((file) => /\.(mjs|js)$/.test(file) && !uploaded.has(file));
 }
 
+/** execFileSync for npm/npx: on Windows they are .cmd shims, which need cmd.exe (see spawnPlan). */
+function exec(command, args, options) {
+  const plan = spawnPlan(command, args);
+  return execFileSync(plan.file, plan.args, { ...options, ...plan.options });
+}
+
 function dryRun(cwd, outdir) {
-  execFileSync("npx", [...WRANGLER, "deploy", "--dry-run", "--outdir", outdir, "--config", "wrangler.deploy.json"], {
+  exec("npx", [...WRANGLER, "deploy", "--dry-run", "--outdir", outdir, "--config", "wrangler.deploy.json"], {
     cwd,
     stdio: ["ignore", "inherit", "inherit"],
   });
@@ -57,7 +65,7 @@ export function run(targets = ["inbound", "api"]) {
     report.push({ worker: "inbound", modules: files.length, gzip: gzipSize(files, dir), missing: [] });
   }
   if (targets.includes("api")) {
-    execFileSync("npm", ["run", "build:workers"], { cwd: root, stdio: "inherit" });
+    exec("npm", ["run", "build:workers"], { cwd: root, stdio: "inherit" });
     guard(["api", "--hyperdrive-id", DUMMY_HYPERDRIVE]);
     const dir = join(out, "api");
     dryRun(join(root, ".output/server"), dir);
@@ -79,7 +87,10 @@ export function run(targets = ["inbound", "api"]) {
   return ok;
 }
 
-if (process.argv[1] && import.meta.url.endsWith("deploy-dry-run.mjs")) {
+// Run the CLI only when this very script (not a test or another importer) is the
+// entrypoint. A suffix check on import.meta.url would match the module's own URL on
+// every import, so compare the invoked path directly (as with-app-env.mjs does).
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const asked = process.argv.slice(2).filter((a) => a === "api" || a === "inbound");
   process.exit(run(asked.length ? asked : undefined) ? 0 : 1);
 }

@@ -16,6 +16,10 @@ export const askSearch = createServerFn({ method: "POST" })
     return { text, context: String(value?.context ?? "").slice(0, 8000) };
   })
   .handler(async ({ data, context }) => {
+    // Each call reaches a search engine, some of them paid per query: limited per user.
+    const { actionRefusal } = await import("@/lib/rate-limit");
+    const refused = actionRefusal(context.userId, "search");
+    if (refused) return { error: refused };
     const { searchFor } = await import("./search-core");
     return searchFor(process.env, { text: data.text, context: data.context, user: context.userId });
   });

@@ -44,6 +44,19 @@ export async function claimExport(db: MailQuery, tenantId: string, part: ExportP
   return rows.length > 0;
 }
 
+/**
+ * Give back a claim made at `claimedAt` when the file could not be built, so a failed download does
+ * not use up the day. Only that exact claim is removed; a newer one is left alone.
+ */
+export async function releaseExportClaim(db: MailQuery, tenantId: string, part: ExportPart, claimedAt: Date): Promise<void> {
+  assertTenantId(tenantId);
+  await db.query(`delete from cumulus_mail.data_exports where tenant_id = $1 and part = $2 and last_at = $3`, [
+    tenantId,
+    part,
+    claimedAt.toISOString(),
+  ]);
+}
+
 /** When `part` can next be downloaded, or null when it can be now. */
 export async function nextExportAt(db: MailQuery, tenantId: string, part: ExportPart, now = new Date()): Promise<Date | null> {
   assertTenantId(tenantId);
@@ -199,6 +212,18 @@ export function mboxEntry(message: MailMessage, rfc822: string): string {
 }
 
 /**
+ * One mbox entry for a stored original, byte for byte. The original is not UTF-8 in general (8-bit
+ * KOI8-R or windows-1251 bodies, raw 8-bit headers): decoding it as UTF-8 replaced every such byte
+ * with U+FFFD. Read as latin1 (one char per byte) only CR and the `From ` escape are touched, both ASCII.
+ */
+export function mboxEntryBytes(message: Pick<MailMessage, "from" | "at">, raw: Uint8Array): Uint8Array {
+  const body = escapeFromLines(Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString("latin1").replace(/\r\n/g, "\n"));
+  return new Uint8Array(
+    Buffer.concat([encoder.encode(`${fromLine(message)}\n`), Buffer.from(body.endsWith("\n") ? body : `${body}\n`, "latin1"), encoder.encode("\n")]),
+  );
+}
+
+/**
  * The whole mailbox as an mbox stream. Messages are loaded from the database once (decrypted for this
  * tenant only); each message's blobs are read just before it is written, so attachments are never all
  * in memory at once.
@@ -218,20 +243,19 @@ export async function mboxStream(db: MailQuery, storage: TenantBlobs, tenantId: 
       }
       const message = messages[index++]!;
       const rawKey = raws.get(message.id);
-      let rfc822: string | null = null;
       if (rawKey) {
         const stored = await storage.get(rawKey).catch(() => null);
-        if (stored) rfc822 = new TextDecoder().decode(stored.body);
-      }
-      if (rfc822 === null) {
-        const files: Array<{ file: StoredAttachment; body: Uint8Array }> = [];
-        for (const file of attachments.get(message.id) ?? []) {
-          const stored = await storage.get(file.objectKey).catch(() => null);
-          if (stored) files.push({ file, body: stored.body });
+        if (stored) {
+          controller.enqueue(mboxEntryBytes(message, stored.body));
+          return;
         }
-        rfc822 = rebuildMessage(message, files);
       }
-      controller.enqueue(encoder.encode(mboxEntry(message, rfc822)));
+      const files: Array<{ file: StoredAttachment; body: Uint8Array }> = [];
+      for (const file of attachments.get(message.id) ?? []) {
+        const stored = await storage.get(file.objectKey).catch(() => null);
+        if (stored) files.push({ file, body: stored.body });
+      }
+      controller.enqueue(encoder.encode(mboxEntry(message, rebuildMessage(message, files))));
     },
   });
 }

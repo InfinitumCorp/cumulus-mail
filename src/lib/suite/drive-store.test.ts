@@ -74,6 +74,24 @@ test("names and folders are cleaned, sizes are capped", async (t) => {
   assert.ok(MAX_DRIVE_FILE_BYTES === 25 * 1024 * 1024);
 });
 
+test("an upload over 25 MB is refused before it is decoded or stored; exactly 25 MB is accepted", async (t) => {
+  const { db, storageFor, close } = await setup();
+  t.after(close);
+  const storage = storageFor(TENANT);
+  const limitChars = Math.ceil(MAX_DRIVE_FILE_BYTES / 3) * 4;
+  // Not valid base64 at all: had it been decoded first, the error would be "not valid base64".
+  await assert.rejects(
+    () => putDriveFile(db, storage, TENANT, { name: "huge.bin", dataBase64: "!".repeat(limitChars + 4) }),
+    /File is too large/,
+  );
+  // Whitespace (a wrapped base64 body) does not count against the limit.
+  const exact = bytesToBase64(new Uint8Array(MAX_DRIVE_FILE_BYTES));
+  const wrapped = exact.replace(/(.{76})/g, "$1\n");
+  const file = await putDriveFile(db, storage, TENANT, { name: "exact.bin", dataBase64: wrapped });
+  assert.equal(file.size, MAX_DRIVE_FILE_BYTES);
+  assert.equal((await listDriveFiles(db, TENANT)).length, 1);
+});
+
 test("rename, move, star and trash are metadata edits; delete removes the bytes", async (t) => {
   const { db, storageFor, driver, close } = await setup();
   t.after(close);
@@ -148,4 +166,44 @@ test("drive bytes count toward the mailbox's used storage and are never swept as
   const referenced = await referencedBlobs(db);
   const ours = [...referenced].filter((key) => key.startsWith(`${TENANT}/`));
   assert.equal(ours.length, 1);
+});
+
+test("with storage enforcement, an upload that would pass the plan quota is refused and nothing is stored", async (t) => {
+  const { db, storageFor, close } = await setup();
+  t.after(close);
+  const storage = storageFor(TENANT);
+  // A metadata-only row that already fills the free plan's quota.
+  await db.query(
+    `insert into cumulus_mail.drive_files (tenant_id, id, name_enc, folder_enc, size, content_type, sha256, object_key)
+     values ($1,'drv-${"f".repeat(24)}','','',100000000000,'text/plain','x','missing')`,
+    [TENANT],
+  );
+  await assert.rejects(
+    () => putDriveFile(db, storage, TENANT, { name: "full.txt", dataBase64: enc("x") }, { enforceStorage: true }),
+    /mailbox is full/,
+  );
+  assert.equal((await listDriveFiles(db, TENANT)).length, 1);
+  // Enforcement off (the default) keeps the old behaviour.
+  await putDriveFile(db, storage, TENANT, { name: "ok.txt", dataBase64: enc("x") });
+  assert.equal((await listDriveFiles(db, TENANT)).length, 2);
+});
+
+test("restoring a file from the trash meets the same row cap as an upload", async (t) => {
+  const { db, storageFor, close } = await setup();
+  t.after(close);
+  const storage = storageFor(TENANT);
+  const trashed = await putDriveFile(db, storage, TENANT, { name: "old.txt", dataBase64: enc("x") });
+  await updateDriveFile(db, TENANT, trashed.id, { trashed: true });
+  for (let index = 0; index < MAX_DRIVE_FILES; index += 1) {
+    const id = `drv-${index.toString(16).padStart(24, "0")}`;
+    await db.query(
+      `insert into cumulus_mail.drive_files (tenant_id, id, name_enc, folder_enc, size, content_type, sha256, object_key)
+       values ($1,$2,'','' ,0,'text/plain','x','missing')`,
+      [TENANT, id],
+    );
+  }
+  await assert.rejects(() => updateDriveFile(db, TENANT, trashed.id, { trashed: false }), /up to 500 files/);
+  // Other edits on a trashed file still work at the cap.
+  const renamed = await updateDriveFile(db, TENANT, trashed.id, { name: "renamed.txt" });
+  assert.equal(renamed.trashed, true);
 });
