@@ -56,3 +56,28 @@ test("a directory key lookup reads at most 256 KB of the answer", async () => {
   assert.equal(await lookupDirectoryKey("ada@example.com", endless, env), null);
   assert.ok(pulled < 400_000, `read ${pulled} bytes`);
 });
+
+test("messages arriving during the hourly refresh share one download of the feeds", async () => {
+  resetFeedCache();
+  let calls = 0;
+  const fetcher: typeof fetch = async () => {
+    calls += 1;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    return new Response("listed.example\n");
+  };
+  const lists = await Promise.all(Array.from({ length: 20 }, () => loadFeeds(fetcher, env, 1_000)));
+  assert.equal(calls, 2, "one fetch per feed, not one per message");
+  for (const list of lists) assert.ok(list.has("listed.example"));
+  resetFeedCache();
+});
+
+test("when every feed fails at the next refresh, the last loaded list stays in use", async () => {
+  resetFeedCache();
+  let up = true;
+  const fetcher: typeof fetch = async () => (up ? new Response("listed.example\n") : new Response(null, { status: 503 }));
+  assert.ok((await loadFeeds(fetcher, env, 1_000)).has("listed.example"));
+  up = false;
+  const hourLater = 1_000 + 60 * 60 * 1000;
+  assert.ok((await loadFeeds(fetcher, env, hourLater)).has("listed.example"));
+  resetFeedCache();
+});
