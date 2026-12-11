@@ -51,3 +51,23 @@ test("an mbox exported by data-export imports back with every From-like line int
   assert.equal(back.length, 2);
   assert.equal(back[0]!.body.trim(), body);
 });
+
+test("messagesFromMailFile: an 8-bit KOI8-R mbox read as bytes keeps its text (no U+FFFD)", async () => {
+  // "Привет" in KOI8-R; not valid UTF-8.
+  const koi = [0xf0, 0xd2, 0xc9, 0xd7, 0xc5, 0xd4];
+  const head = new TextEncoder().encode(
+    "From ada@example.com Thu Jan  1 00:00:00 2024\r\nFrom: Ada <ada@example.com>\r\nSubject: KOI\r\nContent-Type: text/plain; charset=koi8-r\r\nContent-Transfer-Encoding: 8bit\r\n\r\n",
+  );
+  const bytes = new Uint8Array([...head, ...koi, 0x0d, 0x0a]);
+  const [message] = await messagesFromMailFile(bytes, "2024-01-01T00:00:00.000Z");
+  assert.ok(message);
+  assert.equal(message.subject, "KOI");
+  assert.match(message.body, /Привет/);
+  assert.doesNotMatch(message.body, /\uFFFD/);
+});
+
+test("messagesFromMailFile: a UTF-8 file gives the same ids whether passed as text or bytes", async () => {
+  const fromText = await messagesFromMailFile(MBOX, "2024-01-01T00:00:00.000Z");
+  const fromBytes = await messagesFromMailFile(new TextEncoder().encode(MBOX), "2024-01-01T00:00:00.000Z");
+  assert.deepEqual(fromBytes.map((m) => m.id), fromText.map((m) => m.id));
+});
