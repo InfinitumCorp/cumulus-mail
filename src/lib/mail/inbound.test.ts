@@ -4,7 +4,7 @@ import { readAttachment } from "./mailbox.ts";
 import { parseMime } from "./mime.ts";
 import { ingestInboundEmail } from "./inbound.ts";
 import { openMailbox } from "./mailbox.ts";
-import { readSnapshot } from "./records.ts";
+import { readSnapshot, updateSettings } from "./records.ts";
 import { createHarness, profile } from "./test-support.ts";
 
 let harness: Awaited<ReturnType<typeof createHarness>>;
@@ -128,4 +128,27 @@ test("inbound attachment names and types are cleaned like the app's own: no path
   const names = message?.attachments?.map((a) => a.name) ?? [];
   assert.equal(names[0], "passwd.txt");
   assert.ok(names[1]!.length <= 180, `capped at 180 (${names[1]!.length})`);
+});
+
+test("the person's Sieve filters run on mail from outside, on the subject as it arrived", async () => {
+  const { db, storageFor } = harness;
+  await openMailbox(db, "tenant-sieve-in", profile("tenant-sieve-in", "sieve.in@cumuluscloud.app", "Sieve"));
+  await updateSettings(db, "tenant-sieve-in", (settings) => ({
+    ...settings,
+    sieve: 'if header :contains "Subject" "invoice" {\n  fileinto "archive";\n  addflag "\\\\Flagged";\n}',
+  }));
+  const raw = (subject: string) =>
+    new TextEncoder().encode(
+      [`From: Shop <shop@example.org>`, `To: sieve.in@cumuluscloud.app`, `Subject: ${subject}`, "", "Thanks.", ""].join("\r\n"),
+    );
+  await ingestInboundEmail(db, storageFor, { from: "shop@example.org", to: "sieve.in@cumuluscloud.app", raw: raw("Invoice 42") });
+  await ingestInboundEmail(db, storageFor, { from: "shop@example.org", to: "sieve.in@cumuluscloud.app", raw: raw("Hello") });
+  const { messages } = await readSnapshot(db, "tenant-sieve-in");
+  const invoice = messages.find((message) => message.subject === "Invoice 42");
+  const hello = messages.find((message) => message.subject === "Hello");
+  assert.equal(invoice?.folder, "archive");
+  assert.equal(invoice?.starred, true);
+  assert.equal(invoice?.unread, false);
+  assert.equal(hello?.folder, "inbox");
+  assert.equal(hello?.starred, false);
 });
