@@ -16,7 +16,7 @@
  *
  * Blind indexes are not touched: they stay on the stable key (keyring.ts, `blindKeyFromEnv`).
  */
-import type { StorageDriver } from "./driver.ts";
+import { BlobNotFoundError, type StorageDriver } from "./driver.ts";
 import { resealed, sealedKeyId, type Keyring } from "./keyring.ts";
 
 type Query = { query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<T[]> };
@@ -32,7 +32,8 @@ export type RekeyReport = {
   mailboxes: number;
   lastTenant: string | null;
   fields: Tally;
-  blobs: Tally & { missing: number };
+  /** missing: the object is gone (nothing to re-seal). unread: a read failed (timeout, throttle): its key is unknown. */
+  blobs: Tally & { missing: number; unread: number };
 };
 
 const tally = (): Tally => ({ scanned: 0, byKey: {}, resealed: 0, failed: 0 });
@@ -99,7 +100,7 @@ export async function rekey(
     mailboxes: 0,
     lastTenant: null,
     fields: tally(),
-    blobs: { ...tally(), missing: 0 },
+    blobs: { ...tally(), missing: 0, unread: 0 },
   };
   const tables = await sealedColumns(db);
   let after = options.fromTenant ?? "";
@@ -146,8 +147,11 @@ export async function rekey(
         let sealed: Uint8Array;
         try {
           sealed = await driver.get(tenantId, blobId);
-        } catch {
-          report.blobs.missing += 1;
+        } catch (error) {
+          // Only a blob that is really gone is "missing". Any other read failure leaves a blob that may still be under
+          // an old key: it counts as not yet current, so the run does not say old keys can be retired.
+          if (error instanceof BlobNotFoundError || (error as { code?: unknown } | null)?.code === "ENOENT") report.blobs.missing += 1;
+          else report.blobs.unread += 1;
           continue;
         }
         count(report.blobs, sealedKeyId(sealed));
@@ -173,5 +177,5 @@ export async function rekey(
 export function notYetCurrent(report: RekeyReport): number {
   const remaining = (t: Tally) =>
     Object.entries(t.byKey).reduce((n, [key, v]) => (key === String(report.currentKey) ? n : n + v), 0) - t.resealed;
-  return remaining(report.fields) + remaining(report.blobs);
+  return remaining(report.fields) + remaining(report.blobs) + report.blobs.unread;
 }
