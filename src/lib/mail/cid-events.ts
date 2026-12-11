@@ -254,6 +254,8 @@ export async function handleCidEvent(db: MailQuery, e: CidEvent, mailDomain: str
       ]);
       await disableFeed(db, tenantId);
       await db.query(`update cumulus_mail.share_grants set revoked = true where tenant_id = $1 and not revoked`, [tenantId]);
+      // Its OpenPGP key is no longer published (WKD, in-app key lookup) for addresses that no longer receive mail.
+      await db.query(`delete from cumulus_mail.wkd_keys where tenant_id = $1`, [tenantId]);
     });
     try {
       await db.query(`delete from "session" where "userId" = $1`, [tenantId]);

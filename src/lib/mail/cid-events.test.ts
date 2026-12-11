@@ -194,6 +194,26 @@ test("account.deleted revokes the mailbox's IMAP bridge app passwords, calendar 
   assert.equal(await sqlShareLedger(harness.db).status(grant.jti), "revoked", "attachment links stop");
 });
 
+test("account.deleted stops publishing the mailbox's OpenPGP key (WKD), and a later settings write doesn't put it back", async () => {
+  const { generateMailKey } = await import("./openpgp.ts");
+  const { readSettings, writeSettings } = await import("./records.ts");
+  const { wkdLocalHash } = await import("./pgp-keys.ts");
+  const { wkdResponse } = await import("./wkd.ts");
+  const cid = "cid_77777777-7777-4777-8777-777777777777";
+  assert.equal(await handleCidEvent(harness.db, { cid, type: "account.created", detail: { username: "keygone", displayName: "Key", mailAddress: "keygone@cumuluscloud.app" }, at }, "cumuluscloud.app"), "provisioned");
+  const tenant = (await tenantForCid(harness.db, cid))!;
+  const key = await generateMailKey("Key", "keygone@cumuluscloud.app", "passphrase-keygone");
+  await writeSettings(harness.db, tenant, { ...(await readSettings(harness.db, tenant)), mailboxKey: { publicKey: key.publicKey, privateKey: key.privateKey, fingerprint: "" } });
+  const path = `/.well-known/openpgpkey/hu/${await wkdLocalHash("keygone")}`;
+  assert.equal((await wkdResponse(harness.db, path, "cumuluscloud.app"))?.status, 200);
+  assert.equal(await handleCidEvent(harness.db, { cid, type: "account.deleted", detail: {}, at }, "cumuluscloud.app"), "unrouted");
+  assert.equal((await wkdResponse(harness.db, path, "cumuluscloud.app"))?.status, 404, "no key for a closed address");
+  const closed = await readSettings(harness.db, tenant);
+  assert.ok(closed.mailboxKey, "the stored key itself is kept with the mail");
+  await writeSettings(harness.db, tenant, closed);
+  assert.equal((await wkdResponse(harness.db, path, "cumuluscloud.app"))?.status, 404, "a server-side settings write publishes nothing");
+});
+
 test("a bearer token's tenant is the person's linked Mail user, the same one account events use", async () => {
   const cid = "cid_66666666-6666-4666-8666-666666666666";
   assert.equal(await handleCidEvent(harness.db, { cid, type: "account.created", detail: { username: "bear", displayName: "Bear", mailAddress: "bear@cumuluscloud.app" }, at }, "cumuluscloud.app"), "provisioned");
