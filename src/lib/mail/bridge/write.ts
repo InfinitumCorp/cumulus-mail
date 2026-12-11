@@ -10,7 +10,7 @@
  * - APPEND only files into Sent, and only a message whose From is one of this mailbox's own addresses. It is
  *   for the copy a client keeps after sending through SMTP; it cannot be used to plant "received" mail.
  */
-import { fileName } from "../snapshot.ts";
+import { fileName, storableTime } from "../snapshot.ts";
 import { sanitizeContentType } from "../../storage/adapter.ts";
 import { createHash } from "node:crypto";
 import { assertTenantId } from "../../storage/adapter.ts";
@@ -151,6 +151,7 @@ export async function appendSentCopy(
     throw new BridgeWriteError("mailbox_full", "The mailbox is full.");
   }
 
+  const at = storableTime(parsed.headers.date, options.now ?? new Date());
   const storage = storageFor(tenantId);
   const rawSaved = await storage.put(request.raw);
   const attachments = [];
@@ -165,7 +166,6 @@ export async function appendSentCopy(
       objectKey: saved.blobId,
     });
   }
-  const dated = Date.parse(parsed.headers.date ?? "");
   const message: MailMessage = {
     id,
     threadId: id,
@@ -175,7 +175,7 @@ export async function appendSentCopy(
     cc: parsed.cc,
     subject: parsed.subject || "(no subject)",
     body: parsed.text.slice(0, 1_000_000),
-    at: new Date(Number.isFinite(dated) ? dated : (options.now ?? new Date()).getTime()).toISOString(),
+    at,
     unread: request.seen === false,
     starred: request.flagged === true,
     labels: [],

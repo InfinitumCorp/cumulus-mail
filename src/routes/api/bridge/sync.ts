@@ -22,11 +22,16 @@ export const Route = createFileRoute("/api/bridge/sync")({
         const body = read as { folder?: unknown; sinceModseq?: unknown; limit?: unknown };
         const folder = typeof body.folder === "string" ? body.folder : "";
         if (!FOLDER_NAME.test(folder)) return json({ error: "bad_folder" }, 400);
+        // Only whole numbers a bigint column can compare: 1e999 or 2^63 made the query fail with a 500.
+        const whole = (value: unknown) => {
+          const number = Number(value);
+          return Number.isSafeInteger(number) && number > 0 ? number : undefined;
+        };
         const { syncFolder } = await import("@/lib/mail/bridge/sync");
         const report = await syncFolder(db, who.tenantId, {
           folder,
-          sinceModseq: Number(body.sinceModseq) || 0,
-          limit: Number(body.limit) || undefined,
+          sinceModseq: whole(body.sinceModseq) ?? 0,
+          limit: whole(body.limit),
         });
         return json(report, 200, { "x-ratelimit-remaining": String(who.remaining) });
       },

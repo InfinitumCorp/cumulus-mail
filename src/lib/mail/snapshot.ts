@@ -98,3 +98,15 @@ export function fileName(value: string): string {
   const base = value.split(/[/\\]/).pop()?.replace(/[\r\n]/g, "").trim() ?? "";
   return (base || "file").slice(0, 180);
 }
+
+/** Year 10000 and later print as `+010000-…`, which Postgres reads as a time zone and refuses. */
+const LAST_STORABLE_MS = Date.UTC(10_000, 0, 1) - 1;
+
+/**
+ * `value` as an ISO time a message row can hold, or `fallback` when it is not a date or lies outside
+ * 1970–9999 (a sender's `Date:` header or a hand-edited backup can say anything).
+ */
+export function storableTime(value: unknown, fallback: Date): string {
+  const time = typeof value === "string" ? Date.parse(value) : Number.NaN;
+  return new Date(Number.isFinite(time) && time >= 0 && time <= LAST_STORABLE_MS ? time : fallback.getTime()).toISOString();
+}

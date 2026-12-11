@@ -12,7 +12,7 @@ import { checkedAliases, MAX_ATTACHMENT, MAX_BODY, MAX_BRIEFS, MAX_CONTACTS, MAX
 import { mailDomain } from "./domain.ts";
 import { reconcileFolders } from "./folders.ts";
 import { sanitizeSettings } from "./settings.ts";
-import { assertId, asFolder, fileName } from "./snapshot.ts";
+import { assertId, asFolder, fileName, storableTime } from "./snapshot.ts";
 import { limitsFor, DEFAULT_PLAN } from "./plans.ts";
 import { openText, sealText } from "./field-crypto.ts";
 import { sanitizeDriveFile, MAX_DRIVE_FILES } from "../suite/drive.ts";
@@ -167,7 +167,7 @@ const peopleOf = (value: unknown): Person[] =>
  */
 function importedMessage(message: MailMessage): MailMessage {
   const raw = message as unknown as Record<string, unknown>;
-  const at = typeof raw.at === "string" && Number.isFinite(Date.parse(raw.at)) ? raw.at : new Date(0).toISOString();
+  const at = storableTime(raw.at, new Date(0));
   return {
     ...message,
     threadId: typeof raw.threadId === "string" && raw.threadId ? raw.threadId : message.id,
