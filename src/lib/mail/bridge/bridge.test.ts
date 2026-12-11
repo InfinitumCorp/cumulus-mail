@@ -316,3 +316,18 @@ test("sync with a read token creates numbering only for system folders, never fo
     await harness.close();
   }
 });
+
+test("a save that writes messages back unchanged moves no modseq; a changed one moves only its own", async () => {
+  const harness = await harnessWithMailbox();
+  try {
+    await syncUidsForMailbox(harness.db, TENANT, [{ id: "a", folder: "inbox" }, { id: "b", folder: "inbox" }], { env: ON });
+    const before = await syncFolder(harness.db, TENANT, { folder: "inbox" }, { env: ON });
+    await syncUidsForMailbox(harness.db, TENANT, [{ id: "a", folder: "inbox", unchanged: true }, { id: "b", folder: "inbox", unchanged: true }], { env: ON });
+    assert.deepEqual((await syncFolder(harness.db, TENANT, { folder: "inbox", sinceModseq: before.modseq }, { env: ON })).changes, []);
+    await syncUidsForMailbox(harness.db, TENANT, [{ id: "a", folder: "inbox", unchanged: true }, { id: "b", folder: "inbox" }], { env: ON });
+    const after = await syncFolder(harness.db, TENANT, { folder: "inbox", sinceModseq: before.modseq }, { env: ON });
+    assert.deepEqual(after.changes.map((c) => c.messageId), ["b"]);
+  } finally {
+    await harness.close();
+  }
+});

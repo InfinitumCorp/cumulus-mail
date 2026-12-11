@@ -131,30 +131,48 @@ export async function changesSince(
 export async function syncUidsForMailbox(
   db: MailQuery,
   tenantId: string,
-  messages: Array<{ id: string; folder: string }>,
+  messages: Array<{ id: string; folder: string; unchanged?: boolean }>,
   options: { env?: Record<string, string | undefined>; now?: Date } = {},
 ): Promise<void> {
   const { bridgeEnabled } = await import("./config.ts");
   if (!bridgeEnabled(options.env ?? process.env)) return;
   assertTenantId(tenantId);
   const byFolder = new Map<string, Set<string>>();
+  const unchanged = new Set<string>();
   for (const message of messages) {
     if (!byFolder.has(message.folder)) byFolder.set(message.folder, new Set());
     byFolder.get(message.folder)!.add(message.id);
+    if (message.unchanged) unchanged.add(message.id);
   }
   const live = await db.query<{ folder: string }>(
     `select distinct folder from cumulus_mail.message_uids where tenant_id = $1 and expunged = false`,
     [tenantId],
   );
-  for (const [folder, ids] of byFolder) await reconcileFolder(db, tenantId, folder, [...ids], options.now);
+  for (const [folder, ids] of byFolder) await reconcileFolder(db, tenantId, folder, [...ids], unchanged, options.now);
   // A folder the snapshot no longer has any message in: everything still listed there is gone.
   for (const { folder } of live) if (!byFolder.has(folder)) await expungeAllBut(db, tenantId, folder, []);
 }
 
 /** Present messages keep their UID with a fresh modseq; new ones (and ones back from elsewhere) take the next UIDs; the rest are expunged. */
-async function reconcileFolder(db: MailQuery, tenantId: string, folder: string, ids: string[], now = new Date()): Promise<void> {
+async function reconcileFolder(
+  db: MailQuery,
+  tenantId: string,
+  folder: string,
+  ids: string[],
+  unchanged: Set<string> = new Set(),
+  now = new Date(),
+): Promise<void> {
   await folderState(db, tenantId, folder, now);
-  const kept = await db.query<{ message_id: string }>(
+  // Live here already. Of those, only messages the save actually changed get a new modseq (flags a client must
+  // re-fetch); one written back exactly as stored is left alone, so a client does not re-read the whole folder.
+  const live = await db.query<{ message_id: string }>(
+    `select message_id from cumulus_mail.message_uids
+      where tenant_id = $1 and folder = $2 and expunged = false and message_id = any($3::text[])`,
+    [tenantId, folder, ids],
+  );
+  const known = new Set(live.map((row) => row.message_id));
+  const changed = [...known].filter((id) => !unchanged.has(id));
+  if (changed.length) await db.query(
     `with targets as (
        select u.uid, row_number() over (order by u.uid) as rn, count(*) over () as total
          from cumulus_mail.message_uids u
@@ -168,11 +186,9 @@ async function reconcileFolder(db: MailQuery, tenantId: string, folder: string, 
      update cumulus_mail.message_uids u
         set modseq = bumped.modseq - t.total + t.rn
        from targets t, bumped
-      where u.tenant_id = $1 and u.folder = $2 and u.uid = t.uid
-      returning u.message_id`,
-    [tenantId, folder, ids],
+      where u.tenant_id = $1 and u.folder = $2 and u.uid = t.uid`,
+    [tenantId, folder, changed],
   );
-  const known = new Set(kept.map((row) => row.message_id));
   const fresh = ids.filter((id) => !known.has(id));
   if (fresh.length) {
     // A message back in a folder it left keeps its old UID burned and takes a new one, like a new message.

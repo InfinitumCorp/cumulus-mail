@@ -645,7 +645,8 @@ export async function replaceMailboxContents(
     );
     await publishRoutes(db, tenantId, { ...snapshot, settings });
     // IMAP UID bookkeeping for the read-only bridge. A no-op unless MAIL_BRIDGE=on.
-    await syncUidsForMailbox(db, tenantId, snapshot.messages.map((m) => ({ id: m.id, folder: asFolder(m.folder) })));
+    // A message written back exactly as stored keeps its modseq, so a client syncing after the save sees only what changed.
+    await syncUidsForMailbox(db, tenantId, snapshot.messages.map((m) => ({ id: m.id, folder: asFolder(m.folder), unchanged: untouched.has(m.id) })));
     await insertBatched(
       db,
       `insert into cumulus_mail.briefs (tenant_id, brief_key, body) select $1::text, * from unnest($2::text[], $3::text[])`,
