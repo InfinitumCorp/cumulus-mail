@@ -23,6 +23,29 @@ async function currentModseq(db: MailQuery, tenantId: string, folder: string): P
   return Number(rows[0]?.modseq ?? 0);
 }
 
+/** Open IDLE calls a token may hold at once in this process: one per folder a client watches is a few. */
+export const MAX_IDLE_PER_TOKEN = 4;
+const holding = new Map<string, number>();
+
+/**
+ * A place for one more open IDLE call of `tokenId`, or null when it already holds `max`. Without it a
+ * token within its rate limit (60 calls a minute) could keep about 25 polling loops open at once, each
+ * reading the database every second. Call the returned function when the call ends.
+ */
+export function holdIdleSlot(tokenId: string, max = MAX_IDLE_PER_TOKEN): (() => void) | null {
+  const held = holding.get(tokenId) ?? 0;
+  if (held >= max) return null;
+  holding.set(tokenId, held + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const left = (holding.get(tokenId) ?? 1) - 1;
+    if (left > 0) holding.set(tokenId, left);
+    else holding.delete(tokenId);
+  };
+}
+
 export async function waitForChange(
   db: MailQuery,
   tenantId: string,

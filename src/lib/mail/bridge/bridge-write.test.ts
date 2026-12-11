@@ -7,7 +7,7 @@ import { insertAttachment, insertMessage, readSettings, readSnapshot, writeSetti
 import { createHarness, profile } from "../test-support.ts";
 import { appendMaxBytes, bridgeWriteEnabled, idleSeconds, READ_SCOPE, WRITE_SCOPE } from "./config.ts";
 import { authorize } from "./http.ts";
-import { waitForChange } from "./idle.ts";
+import { holdIdleSlot, waitForChange } from "./idle.ts";
 import { resetRateLimits } from "./sync.ts";
 import { BridgeWriteOffError, checkToken, createToken } from "./tokens.ts";
 import { changesSince, folderState, noteNewMessage, touchMessage } from "./uids.ts";
@@ -381,4 +381,16 @@ test("APPEND with a Date header Postgres cannot hold (year 12000) files the copy
   } finally {
     await harness.close();
   }
+});
+
+test("a token holds at most a few open IDLE calls; a finished call frees its place once", () => {
+  const held = [holdIdleSlot("tok-idle", 2), holdIdleSlot("tok-idle", 2)];
+  assert.ok(held.every(Boolean));
+  assert.equal(holdIdleSlot("tok-idle", 2), null, "a third open call is refused");
+  assert.ok(holdIdleSlot("tok-other", 2), "another token is not affected");
+  held[0]!();
+  held[0]!();
+  const again = holdIdleSlot("tok-idle", 2);
+  assert.ok(again, "the freed place is free again");
+  assert.equal(holdIdleSlot("tok-idle", 2), null, "releasing twice did not free two places");
 });
