@@ -256,6 +256,21 @@ export async function handleCidEvent(db: MailQuery, e: CidEvent, mailDomain: str
       await db.query(`update cumulus_mail.share_grants set revoked = true where tenant_id = $1 and not revoked`, [tenantId]);
       // Its OpenPGP key is no longer published (WKD, in-app key lookup) for addresses that no longer receive mail.
       await db.query(`delete from cumulus_mail.wkd_keys where tenant_id = $1`, [tenantId]);
+      // Nothing more goes out under its name: scheduled drafts are never released (due_at infinity keeps them out of
+      // the release scan and its backfill), sent mail not yet delivered is marked done unsent, and queued outside
+      // mail is dropped with its sealed copy (a row already 'sending' finishes).
+      await db.query(`update cumulus_mail.messages set due_at = 'infinity' where tenant_id = $1 and folder = 'drafts'`, [tenantId]);
+      await db.query(
+        `insert into cumulus_mail.deliveries (sender_tenant, message_id)
+         select m.tenant_id, m.id from cumulus_mail.messages m where m.tenant_id = $1 and m.folder = 'sent'
+         on conflict do nothing`,
+        [tenantId],
+      );
+      await db.query(
+        `update cumulus_mail.outbound_queue set status = 'failed', raw = '', last_error = 'Mailbox closed.', updated_at = now()
+         where tenant_id = $1 and status = 'queued'`,
+        [tenantId],
+      );
     });
     try {
       await db.query(`delete from "session" where "userId" = $1`, [tenantId]);
