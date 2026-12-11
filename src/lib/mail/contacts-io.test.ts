@@ -115,3 +115,25 @@ test("export: a note with CRLF or lone CR line breaks becomes escaped \\n, never
   assert.equal(back[0]?.note, "line one\nline two\nline three");
 });
 
+
+test("vCard: the lowest PREF=n is the preferred email and phone; TYPE=PREF counts as most preferred", () => {
+  const [four] = parseVCards(["BEGIN:VCARD", "VERSION:4.0", "FN:Ada", "EMAIL;PREF=2:a@b.co", "EMAIL;PREF=1:p@b.co", "TEL;PREF=3:+1", "TEL;PREF=1:+2", "END:VCARD"].join("\r\n"));
+  assert.equal(four?.email, "p@b.co");
+  assert.equal(four?.phone, "+2");
+  const [three] = parseVCards(["BEGIN:VCARD", "VERSION:3.0", "FN:Bea", "EMAIL:x@b.co", "EMAIL;TYPE=INTERNET,PREF:y@b.co", "END:VCARD"].join("\r\n"));
+  assert.equal(three?.email, "y@b.co");
+  const [plain] = parseVCards(["BEGIN:VCARD", "FN:Cy", "EMAIL:first@b.co", "EMAIL:second@b.co", "END:VCARD"].join("\r\n"));
+  assert.equal(plain?.email, "first@b.co");
+});
+
+test("CSV: Excel's sep= first line names the separator and is not the header", () => {
+  assert.deepEqual(parseCsv("sep=,\nName,Email\nA,a@b.co"), [["Name", "Email"], ["A", "a@b.co"]]);
+  assert.deepEqual(parseCsv("sep=;\r\nName;Email\r\n\"B, C\";b@c.co"), [["Name", "Email"], ["B, C", "b@c.co"]]);
+  const contacts = parseContactsFile("contacts.csv", "sep=,\nName,Email\nA,a@b.co");
+  assert.equal(contacts[0]?.email, "a@b.co");
+});
+
+test("CSV: an empty first email column falls back to the next email column", () => {
+  const contacts = parseContactsFile("contacts.csv", "First Name,Last Name,E-mail 1 - Value,E-mail 2 - Value\nAda,L,,b@c.de\nBea,M,first@c.de,second@c.de");
+  assert.deepEqual(contacts.map((c) => c.email), ["b@c.de", "first@c.de"]);
+});

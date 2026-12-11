@@ -108,8 +108,23 @@ function parseLine(line: string): Property | null {
   return { name, params, value };
 }
 
-const preferred = (props: Property[]) =>
-  props.find((p) => (p.params.TYPE ?? []).includes("PREF") || (p.params.PREF ?? []).length > 0) ?? props[0];
+/**
+ * The preferred one of several EMAIL or TEL properties: the lowest PREF=n (vCard 4, RFC 6350 §5.3: 1 is the
+ * most preferred), with TYPE=PREF (vCard 2.1/3) counted as 1; else the first.
+ */
+const preferred = (props: Property[]) => {
+  let best: Property | undefined;
+  let bestRank = Infinity;
+  for (const p of props) {
+    const numbers = (p.params.PREF ?? []).map(Number).filter((n) => Number.isInteger(n) && n >= 1);
+    const rank = numbers.length ? Math.min(...numbers) : (p.params.TYPE ?? []).includes("PREF") || (p.params.PREF ?? []).length ? 1 : Infinity;
+    if (rank < bestRank) {
+      best = p;
+      bestRank = rank;
+    }
+  }
+  return best ?? props[0];
+};
 
 export function parseVCards(text: string): ImportedContact[] {
   const contacts: ImportedContact[] = [];
@@ -154,9 +169,12 @@ export function parseVCards(text: string): ImportedContact[] {
 
 /** RFC 4180: quoted fields, doubled quotes, commas and line breaks inside quotes. Also `;` files. */
 export function parseCsv(text: string): string[][] {
-  const source = text.replace(/^\uFEFF/, "");
+  let source = text.replace(/^\uFEFF/, "");
+  // Excel's "sep=," (or "sep=;") first line names the separator; it is not the header row.
+  const declared = /^sep=([,;\t|])[ \t]*(?:\r?\n|$)/i.exec(source);
+  if (declared) source = source.slice(declared[0].length);
   const firstLine = source.split(/\r?\n/, 1)[0] ?? "";
-  const separator = (firstLine.match(/;/g)?.length ?? 0) > (firstLine.match(/,/g)?.length ?? 0) ? ";" : ",";
+  const separator = declared ? declared[1]! : (firstLine.match(/;/g)?.length ?? 0) > (firstLine.match(/,/g)?.length ?? 0) ? ";" : ",";
   const rows: string[][] = [];
   let row: string[] = [];
   let field = "";
@@ -217,10 +235,16 @@ export function parseContactsCsv(text: string): ImportedContact[] {
   };
   const at = Object.fromEntries((Object.keys(COLUMNS) as Array<keyof typeof COLUMNS>).map((key) => [key, column(key)])) as Record<keyof typeof COLUMNS, number>;
   const get = (row: string[], index: number) => (index >= 0 ? (row[index] ?? "").trim() : "");
+  const emailColumns = [
+    ...COLUMNS.email.map((candidate) => names.indexOf(candidate)),
+    ...names.map((name, index) => (/^e-?mail \d+ - value$/.test(name) ? index : -1)),
+  ].filter((index, i, all) => index >= 0 && all.indexOf(index) === i);
   return rows.map((row) => {
     const name = get(row, at.name) || [get(row, at.first), get(row, at.last)].filter(Boolean).join(" ");
     // Google puts several addresses in one cell: "a@x.com ::: b@y.com". The first is the primary.
-    const email = get(row, at.email).split(/\s*:::\s*/)[0] ?? "";
+    // Outlook and Google have several email columns ("E-mail 1 - Value", "E-mail 2 - Value"); an empty first one
+    // falls back to the next that has an address.
+    const email = emailColumns.map((index) => get(row, index)).find(Boolean)?.split(/\s*:::\s*/)[0] ?? "";
     const phone = (get(row, at.phone).split(/\s*:::\s*/)[0] ?? "").trim();
     const address = get(row, at.address).replace(/\s*\n\s*/g, ", ");
     return {
