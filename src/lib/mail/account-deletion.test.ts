@@ -223,6 +223,22 @@ test("the shared scheduled jobs (also run by POST /api/cron/tick on the Russia c
   assert.deepEqual(await leftovers("del-via-cron"), {});
 });
 
+test("the scheduler tick emits the queue-depth metric after an outbound run, as the US worker cron does", async () => {
+  const { db, storageFor } = harness;
+  const { createMemoryTransport } = await import("./outbound/transport.ts");
+  const lines: string[] = [];
+  const original = console.log;
+  console.log = (line: unknown) => lines.push(String(line));
+  try {
+    await runScheduledJobsOn(db, storageFor, Date.now(), { outbound: { transport: createMemoryTransport(), dkim: null } });
+  } finally {
+    console.log = original;
+  }
+  const depth = lines.map((line) => { try { return JSON.parse(line) as Record<string, unknown>; } catch { return null; } }).find((row) => row?.metric === "mail.queue.depth" || row?.name === "mail.queue.depth");
+  assert.ok(depth, lines.join("\n"));
+  assert.equal(typeof depth.queued, "number");
+});
+
 test("a failing scheduled job does not stop the others; the run still fails, with the report", async () => {
   const { db, storageFor } = harness;
   await populate("del-after-broken-queue");

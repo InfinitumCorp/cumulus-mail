@@ -1,7 +1,8 @@
 import { purgeDueDeletions } from "./account-deletion.ts";
 import type { StripeClient } from "./billing.ts";
 import type { OutboundConfig } from "./outbound/config.ts";
-import { processOutboundQueue, type QueueReport } from "./outbound/queue.ts";
+import { processOutboundQueue, queueDepth, type QueueReport } from "./outbound/queue.ts";
+import { metric } from "../observability/metrics.ts";
 import type { MailQuery } from "./query.ts";
 import { releaseScheduledMail, type ReleaseReport } from "./release.ts";
 import { sweepExpiredMeet } from "../meet/signaling.ts";
@@ -48,7 +49,15 @@ export async function runScheduledJobsOn(
   }
   const released = await job("release", () => releaseScheduledMail(db, storageFor, now), { tenants: 0, released: 0, failed: 0 });
   const outbound = options.outbound;
-  const queue = outbound ? await job("outbound", () => processOutboundQueue(db, outbound, { now: new Date(now) }), null) : null;
+  // The queue-depth metric after each send run, as the US worker's cron emits it: the "Outbound stuck" alert
+  // (docs/ops/alerts.md) reads it on both copies.
+  const queue = outbound
+    ? await job("outbound", async () => {
+        const report = await processOutboundQueue(db, outbound, { now: new Date(now) });
+        metric("mail.queue.depth", await queueDepth(db, new Date(now)));
+        return report;
+      }, null)
+    : null;
   const deletions = await job(
     "deletions",
     () => purgeDueDeletions(db, storageFor, new Date(now), { stripe: options.stripe }),
