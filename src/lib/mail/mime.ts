@@ -182,13 +182,18 @@ export function parseAddressList(value: string | undefined): Person[] {
         const name = decodeWords(match.name.trim().replace(/^"|"$/g, "")).trim() || match.address.trim();
         return { name, email: match.address.trim() };
       }
-      return { name: part.split("@")[0] || part, email: part };
+      // A bare address may carry an RFC 5322 comment: `x@y.z (Bob)`. The comment is the name, never part of the address.
+      const comment = /\(([^()]*)\)/.exec(part)?.[1];
+      const email = part.replace(/\([^()]*\)/g, " ").trim() || part;
+      const name = comment ? decodeWords(comment.trim().replace(/^"|"$/g, "")).trim() : "";
+      return { name: name || email.split("@")[0] || email, email };
     });
 }
 
 /** Quoted-printable to the bytes it stands for (as a binary string). */
 function quotedPrintableBinary(value: string): string {
-  return value.replace(/=\r?\n/g, "").replace(/=([0-9A-Fa-f]{2})/g, (_all, hex) => String.fromCharCode(Number.parseInt(hex, 16)));
+  // A soft line break may carry transport padding (spaces or tabs) before the line break (RFC 2045 §6.7).
+  return value.replace(/=[ \t]*\r?\n/g, "").replace(/=([0-9A-Fa-f]{2})/g, (_all, hex) => String.fromCharCode(Number.parseInt(hex, 16)));
 }
 
 /** Base64 to bytes, ignoring anything that is not base64 (line breaks, stray characters) instead of throwing. */
@@ -216,14 +221,35 @@ function decodeBody(body: string, encoding: string | undefined, charset: string)
 
 /** RFC 2047 encoded words, each in its own charset. */
 function decodeWords(value: string): string {
-  // RFC 2047 §6.2: whitespace between two adjacent encoded words is not part of the text.
-  return value.replace(/(\?=)\s+(?==\?)/g, "$1").replace(/=\?([^?]+)\?([BbQq])\?([^?]*)\?=/g, (_all, charset, encoding, data) => {
-    const label = String(charset).split("*")[0]!; // RFC 2231 §5 language suffix: utf-8*ru
-    const bytes =
-      String(encoding).toLowerCase() === "b"
-        ? decodeBase64(String(data))
-        : binaryToBytes(quotedPrintableBinary(String(data).replace(/_/g, " ")));
-    return decodeCharset(bytes, label);
+  // RFC 2047 §6.2: whitespace between two adjacent encoded words is not part of the text. Adjacent words in
+  // one charset are decoded together: some encoders split a multibyte character across two words.
+  return value.replace(/(\?=)\s+(?==\?)/g, "$1").replace(/(?:=\?[^?]+\?[BbQq]\?[^?]*\?=)+/g, (run) => {
+    let out = "";
+    let label = "";
+    let pending: Uint8Array[] = [];
+    const flush = () => {
+      if (!pending.length) return;
+      const joined = new Uint8Array(pending.reduce((sum, bytes) => sum + bytes.length, 0));
+      let at = 0;
+      for (const bytes of pending) {
+        joined.set(bytes, at);
+        at += bytes.length;
+      }
+      out += decodeCharset(joined, label);
+      pending = [];
+    };
+    for (const [, charset, encoding, data] of run.matchAll(/=\?([^?]+)\?([BbQq])\?([^?]*)\?=/g)) {
+      const next = String(charset).split("*")[0]!; // RFC 2231 §5 language suffix: utf-8*ru
+      if (next.toLowerCase() !== label.toLowerCase()) flush();
+      label = next;
+      pending.push(
+        String(encoding).toLowerCase() === "b"
+          ? decodeBase64(String(data))
+          : binaryToBytes(quotedPrintableBinary(String(data).replace(/_/g, " "))),
+      );
+    }
+    flush();
+    return out;
   });
 }
 
@@ -304,7 +330,10 @@ export function htmlToText(html: string): string {
 
 function parsePart(raw: string, into: ParsedMime, depth = 0): void {
   if (depth > 20) return; // a pathological nesting is not mail anyone wants read
-  const { headers, body } = splitHeaderBody(raw.replace(/^\r?\n/, ""));
+  // A part may have no headers at all (RFC 2046 §5.1.1: it is then text/plain): its chunk starts with the
+  // blank line, so everything after it is body.
+  const rest = raw.replace(/^\r?\n/, "");
+  const { headers, body } = /^\r?\n/.test(rest) ? { headers: {} as Record<string, string>, body: rest.replace(/^\r?\n/, "") } : splitHeaderBody(rest);
   const typeHeader = headers["content-type"] ?? "text/plain";
   const type = mediaType(typeHeader);
   const encoding = headers["content-transfer-encoding"];
