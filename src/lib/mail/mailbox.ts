@@ -346,8 +346,11 @@ async function storeSnapshot(
   // mailbox, a scheduled release) is kept as it is on the server. Only a message the client knew about
   // and left out is deleted. Without knownIds (an older client) the save replaces the mailbox, as before.
   const kept = new Set(messages.map((message) => message.id));
-  const keepServerCopy = (message: MailMessage) => {
-    messages.push(message);
+  const keepServerCopy = (stored: MailMessage) => {
+    // Filed in a custom folder this save removes (a Sieve rule filed it after the tab loaded): back to the Inbox,
+    // like the messages the client sent, so nothing is left in a folder that no longer exists.
+    const [message] = reconcileFolders([stored], folders);
+    messages.push(message!);
     kept.add(message.id);
     keptRaw.set(message.id, rawKeys.get(message.id) ?? null);
     for (const file of existing.get(message.id) ?? []) storedFiles.push({ messageId: message.id, file });

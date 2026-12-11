@@ -462,3 +462,23 @@ test("mail delivered while a save is running (after it read the mailbox) is not 
   assert.deepEqual(after.messages.map((m) => m.id).sort(), ["arrived", "d1"]);
   assert.equal(after.messages.find((m) => m.id === "arrived")?.attachments?.[0]?.name, "m.txt");
 });
+
+test("mail kept from the server in a custom folder the save removes goes back to the Inbox", async () => {
+  const { db, storageFor } = harness;
+  const tenant = "save-folder-gone";
+  await openMailbox(db, tenant, profile(tenant, `${tenant}@cumuluscloud.app`, "Ada"));
+  const start = await readSnapshot(db, tenant);
+  const withFolder = { ...start.settings!, folders: [{ id: "folder-abc" as const, name: "Receipts" }] };
+  await writeSnapshot(db, storageFor, tenant, { ...start, settings: withFolder, messages: [letter({ id: "k1", folder: "inbox" })] });
+  const loaded = await readSnapshot(db, tenant);
+  // A rule files new mail into the folder after the tab loaded; the tab then deletes the folder.
+  await insertMessage(db, tenant, letter({ id: "late", folder: "folder-abc" }), null);
+  await writeSnapshot(db, storageFor, tenant, {
+    ...loaded,
+    settings: { ...loaded.settings!, folders: [] },
+    knownIds: loaded.messages.map((m) => m.id),
+  });
+  const after = await readSnapshot(db, tenant);
+  assert.equal(after.messages.find((m) => m.id === "late")?.folder, "inbox");
+  assert.deepEqual(after.settings?.folders, []);
+});
