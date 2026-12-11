@@ -548,7 +548,15 @@ export async function replaceMailboxContents(
     const settings = await acceptMailboxKey(keepServerNotes(previous, keepVerified(previous, withOwnershipTxt(tenantId, sanitizeSettings(snapshot.settings, mailDomain())))));
     // A closed mailbox (account.deleted) publishes no key: its addresses no longer receive mail.
     await publishMailboxKey(db, tenantId, [snapshot.me?.email ?? "", ...snapshot.aliases], settings.closedAt ? null : (settings.mailboxKey?.publicKey ?? null));
-    await db.query(`delete from cumulus_mail.attachments where tenant_id = $1`, [tenantId]);
+    // With `previous`, only messages this save knew about (as read, or as sent) are replaced. Mail delivered after
+    // the save read the mailbox (inbound, an inside copy: written without the mailbox lock) is in neither list and
+    // is left alone, with its attachments; a full replace (no `previous`) still clears everything.
+    const known = previous ? [...new Set([...stored.keys(), ...snapshot.messages.map((message) => message.id)])] : null;
+    if (known) {
+      await db.query(`delete from cumulus_mail.attachments where tenant_id = $1 and message_id = any($2::text[])`, [tenantId, known]);
+    } else {
+      await db.query(`delete from cumulus_mail.attachments where tenant_id = $1`, [tenantId]);
+    }
     if (untouched.size) {
       // Only a row that is current is kept: every text field sealed, a snippet, and a search row. A full
       // rewrite used to repair older rows on the next save (plaintext from before field sealing, no snippet
@@ -571,7 +579,14 @@ export async function replaceMailboxContents(
       const keep = new Set(current.map((row) => row.id));
       for (const id of [...untouched]) if (!keep.has(id)) untouched.delete(id);
     }
-    await db.query(`delete from cumulus_mail.messages where tenant_id = $1 and not (id = any($2::text[]))`, [tenantId, [...untouched]]);
+    if (known) {
+      await db.query(
+        `delete from cumulus_mail.messages where tenant_id = $1 and id = any($2::text[]) and not (id = any($3::text[]))`,
+        [tenantId, known, [...untouched]],
+      );
+    } else {
+      await db.query(`delete from cumulus_mail.messages where tenant_id = $1 and not (id = any($2::text[]))`, [tenantId, [...untouched]]);
+    }
     await db.query(`delete from cumulus_mail.aliases where tenant_id = $1`, [tenantId]);
     await db.query(`delete from cumulus_mail.contacts where tenant_id = $1`, [tenantId]);
     await db.query(`delete from cumulus_mail.tasks where tenant_id = $1`, [tenantId]);

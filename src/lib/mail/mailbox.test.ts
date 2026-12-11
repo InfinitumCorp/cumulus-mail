@@ -429,3 +429,36 @@ test("contact, task and rule fields that aren't text are stored empty instead of
     await harness.close();
   }
 });
+
+test("mail delivered while a save is running (after it read the mailbox) is not deleted by that save", async () => {
+  const { db, storageFor } = harness;
+  const tenant = "save-race-inbound";
+  await openMailbox(db, tenant, profile(tenant, `${tenant}@cumuluscloud.app`, "Ada"));
+  await writeSnapshot(db, storageFor, tenant, { ...(await readSnapshot(db, tenant)), messages: [letter({ id: "d1", folder: "inbox" })] });
+  const loaded = await readSnapshot(db, tenant);
+  // The save uploads a new attachment; inbound mail lands in the middle of it (inbound writes without the lock).
+  let arrived = false;
+  const racing = (id: string) => {
+    const real = storageFor(id);
+    return {
+      ...real,
+      async put(bytes: Uint8Array) {
+        if (!arrived) {
+          arrived = true;
+          const file = await real.put(new TextEncoder().encode("attached"));
+          await insertMessage(db, tenant, letter({ id: "arrived", folder: "inbox", subject: "Mid-save" }), null);
+          await insertAttachment(db, tenant, "arrived", { id: "att-mid", name: "m.txt", size: 8, contentType: "text/plain", sha256: file.sha256, objectKey: file.blobId });
+        }
+        return real.put(bytes);
+      },
+    };
+  };
+  const withFile = loaded.messages.map((m) =>
+    m.id === "d1" ? { ...m, attachments: [{ name: "n.txt", size: 2, contentType: "text/plain", dataBase64: bytesToBase64(new TextEncoder().encode("hi")) }] } : m,
+  );
+  await writeSnapshot(db, racing as typeof storageFor, tenant, { ...loaded, messages: withFile, knownIds: loaded.messages.map((m) => m.id) });
+  assert.ok(arrived);
+  const after = await readSnapshot(db, tenant);
+  assert.deepEqual(after.messages.map((m) => m.id).sort(), ["arrived", "d1"]);
+  assert.equal(after.messages.find((m) => m.id === "arrived")?.attachments?.[0]?.name, "m.txt");
+});
