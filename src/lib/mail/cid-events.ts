@@ -213,7 +213,6 @@ async function mailboxExists(db: MailQuery, tenantId: string): Promise<boolean> 
 
 export type HandleResult = "provisioned" | "unrouted" | "renamed" | "notified" | "duplicate" | "no-mailbox" | "ignored";
 
-/** Apply one verified event to the Mail tenant of that Cumulus://ID (see tenantForCid). */
 /**
  * Cancel the closed mailbox's Stripe subscription, so a deleted Cumulus ID is not billed for a mailbox nobody can
  * sign in to (or reach the billing portal of) any more. One that is already gone counts as done. The plan row
@@ -234,6 +233,7 @@ async function cancelClosedSubscription(db: MailQuery, tenantId: string, stripe:
   }
 }
 
+/** Apply one verified event to the Mail tenant of that Cumulus://ID (see tenantForCid). */
 export async function handleCidEvent(
   db: MailQuery,
   e: CidEvent,
