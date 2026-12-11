@@ -62,7 +62,9 @@ function expect(reply: Reply, ok: (code: number) => boolean, step: string): void
 /** RFC 5321 §4.5.2: a line starting with "." gets one more ".". The message ends with CRLF.CRLF. */
 export function dotStuff(raw: string): string {
   const body = raw.replace(/\r?\n/g, "\r\n");
-  const stuffed = body.replace(/^\./gm, "..");
+  // Only after CRLF: `^` with the m flag also matches after a lone CR, U+2028 or U+2029, which do not start
+  // an SMTP line, so the receiver would keep that extra dot.
+  const stuffed = body.replace(/(^|\r\n)\./g, "$1..");
   return `${stuffed}${stuffed.endsWith("\r\n") ? "" : "\r\n"}.\r\n`;
 }
 
@@ -97,7 +99,15 @@ export function createSmtpTransport(options: SmtpOptions): OutboundTransport {
         expect(await command(socket, `MAIL FROM:<${addressOnly(envelope.from)}>`), (code) => code === 250, "MAIL FROM");
         const accepted: string[] = [];
         for (const recipient of envelope.to) {
-          const reply = await command(socket, `RCPT TO:<${addressOnly(recipient)}>`);
+          // An address that cannot be sent is that recipient's permanent failure, not the whole transaction's.
+          let address: string;
+          try {
+            address = addressOnly(recipient);
+          } catch {
+            results.push({ recipient, ok: false, permanent: true, status: "5.1.3", detail: "Invalid recipient address." });
+            continue;
+          }
+          const reply = await command(socket, `RCPT TO:<${address}>`);
           if (reply.code === 250 || reply.code === 251) accepted.push(recipient);
           else results.push(resultFromReply(recipient, reply.code, reply.lines.join(" ")));
         }
