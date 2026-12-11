@@ -10,8 +10,8 @@ import type { TenantBlobs } from "../storage/index.ts";
 import { base64ToBytes, newId } from "../mail/bytes.ts";
 import { openText, sealText } from "../mail/field-crypto.ts";
 import { limitsFor } from "../mail/plans.ts";
-import type { MailQuery } from "../mail/query.ts";
-import { storageUsedBytes } from "../mail/records.ts";
+import { withTransaction, type MailQuery } from "../mail/query.ts";
+import { lockMailbox, storageUsedBytes } from "../mail/records.ts";
 import { assertId } from "../mail/snapshot.ts";
 import {
   driveFileName,
@@ -112,8 +112,13 @@ export async function putDriveFile(
   }
   const bytes = base64ToBytes(data);
   if (bytes.byteLength > MAX_DRIVE_FILE_BYTES) throw new Error("File is too large");
-  if ((await activeFileCount(db, tenantId)) >= MAX_DRIVE_FILES) throw new Error(`Drive holds up to ${MAX_DRIVE_FILES} files.`);
-  if (options.enforceStorage && (await overPlanQuota(db, tenantId, bytes.byteLength))) throw new Error("The mailbox is full.");
+  // Checked first so a full Drive does not upload the bytes at all, and again under the mailbox lock with
+  // the insert: uploads running side by side each passed the first check before any of them was counted.
+  const check = async () => {
+    if ((await activeFileCount(db, tenantId)) >= MAX_DRIVE_FILES) throw new Error(`Drive holds up to ${MAX_DRIVE_FILES} files.`);
+    if (options.enforceStorage && (await overPlanQuota(db, tenantId, bytes.byteLength))) throw new Error("The mailbox is full.");
+  };
+  await check();
   const saved = await storage.put(bytes);
   const id = newId("drv");
   const file: DriveFile = {
@@ -127,12 +132,16 @@ export async function putDriveFile(
     at: new Date().toISOString(),
   };
   try {
-    await db.query(
-      `insert into cumulus_mail.drive_files (
-         tenant_id, id, name_enc, folder_enc, size, content_type, sha256, object_key, starred, trashed, created_at, updated_at
-       ) values ($1,$2,$3,$4,$5,$6,$7,$8,false,false,now(),now())`,
-      [tenantId, id, sealText(tenantId, file.name), sealText(tenantId, file.folder), file.size, file.contentType, saved.sha256, saved.blobId],
-    );
+    await withTransaction(db, async () => {
+      await lockMailbox(db, tenantId);
+      await check();
+      await db.query(
+        `insert into cumulus_mail.drive_files (
+           tenant_id, id, name_enc, folder_enc, size, content_type, sha256, object_key, starred, trashed, created_at, updated_at
+         ) values ($1,$2,$3,$4,$5,$6,$7,$8,false,false,now(),now())`,
+        [tenantId, id, sealText(tenantId, file.name), sealText(tenantId, file.folder), file.size, file.contentType, saved.sha256, saved.blobId],
+      );
+    });
   } catch (error) {
     // No row points at the bytes: remove them now rather than leave them for the orphan sweep.
     await storage.delete(saved.blobId).catch(() => undefined);
@@ -178,6 +187,15 @@ export type DrivePatch = {
 export async function updateDriveFile(db: MailQuery, tenantId: string, fileId: string, patch: DrivePatch): Promise<DriveFile> {
   assertTenantId(tenantId);
   assertId(fileId, "drive file id");
+  // Read, change and write under the mailbox lock: two changes at once (a rename and a star) each wrote
+  // back the whole row and the slower one undid the other, and a restore could race the cap check.
+  return withTransaction(db, async () => {
+    await lockMailbox(db, tenantId);
+    return updateDriveFileLocked(db, tenantId, fileId, patch);
+  });
+}
+
+async function updateDriveFileLocked(db: MailQuery, tenantId: string, fileId: string, patch: DrivePatch): Promise<DriveFile> {
   const rows = await db.query<DriveRow>(
     `select id, name_enc, folder_enc, size, content_type, sha256, object_key, starred, trashed, created_at, updated_at
      from cumulus_mail.drive_files where tenant_id = $1 and id = $2`,
