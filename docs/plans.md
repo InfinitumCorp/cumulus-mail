@@ -104,7 +104,7 @@ Then replace each hard-coded number with `limitsFor(...)`, server first:
 | **Checkout Session** (`mode: subscription`) | Upgrade from Free. `client_reference_id = tenant_id`. Taxes via Stripe Tax if enabled |
 | **Subscription** | Source of truth for `plan_id`, `plan_status` and `plan_renews_at`. Business uses `quantity` = seats |
 | **Customer Portal** session | Change plan, update card, cancel, invoices. No custom billing UI needed |
-| **Webhook endpoint** | `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated` and `customer.subscription.deleted`, and `invoice.payment_failed` → update the mailbox row. Verify the signature and record `event.id` in `billing_events` before acting (idempotent) |
+| **Webhook endpoint** | `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated` and `customer.subscription.deleted`, and `invoice.payment_failed` → update the mailbox row. Verify the signature and record `event.id` in `billing_events` before acting (idempotent). Events for one customer are applied one at a time (advisory lock) with the subscription re-read from Stripe; events for a subscription the mailbox is no longer on change nothing, and an `incomplete` (unpaid) subscription gives no paid limits until it is active |
 
 Secrets to add when this is built (in the platform secret store, never in the repo): `STRIPE_SECRET_KEY`,
 `STRIPE_WEBHOOK_SECRET`. The publishable key is not needed if Checkout is used through a redirect.

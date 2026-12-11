@@ -455,3 +455,40 @@ test("webhook: no signature header is refused before the body is read; an oversi
   const ok = await readStripeWebhook(post({ "stripe-signature": "t=1,v1=x" }, '{"id":"evt_1"}'));
   assert.deepEqual(ok, { payload: '{"id":"evt_1"}', signature: "t=1,v1=x" });
 });
+
+test("late events for an ended subscription leave the live one alone; an unpaid checkout gets no paid plan", async () => {
+  const db = harness.db;
+  await openMailbox(db, "bill-late", profile("bill-late", "bill.late@cumuluscloud.app", "Lee"));
+  const live: Record<string, Record<string, unknown>> = {
+    sub_old: subscription("sub_old", "cus_late", "plus_monthly", "canceled", { metadata: { tenant_id: "bill-late" } }),
+    sub_new: subscription("sub_new", "cus_late", "pro_monthly", "active", { metadata: { tenant_id: "bill-late" } }),
+  };
+  const stripe: StripeClient = async (_method, path) => {
+    const found = live[path.replace("/v1/subscriptions/", "")];
+    if (found) return found;
+    throw new Error(`unexpected ${path}`);
+  };
+  assert.equal(await handleStripeEvent(db, event("evt_l1", "customer.subscription.created", live.sub_new!), stripe), "applied");
+  assert.equal((await row("bill-late")).stripe_subscription_id, "sub_new");
+
+  // The old subscription's `created` is delivered (or retried) late: Stripe says it is canceled.
+  assert.equal(await handleStripeEvent(db, event("evt_l2", "customer.subscription.created", live.sub_old!), stripe), "ignored");
+  // And a late payment failure for it.
+  const failed = event("evt_l3", "invoice.payment_failed", { customer: "cus_late", subscription: "sub_old" });
+  assert.equal(await handleStripeEvent(db, failed, stripe), "ignored");
+  let lee = await row("bill-late");
+  assert.equal(lee.stripe_subscription_id, "sub_new");
+  assert.equal(lee.plan_status, "active");
+  assert.equal(lee.plan_id, "pro");
+
+  // A checkout still waiting for payment does not give paid limits.
+  await openMailbox(db, "bill-unpaid", profile("bill-unpaid", "bill.unpaid@cumuluscloud.app", "Una"));
+  live.sub_unpaid = subscription("sub_unpaid", "cus_unpaid", "business_monthly", "incomplete", { metadata: { tenant_id: "bill-unpaid" } });
+  assert.equal(await handleStripeEvent(db, event("evt_l4", "customer.subscription.created", live.sub_unpaid), stripe), "ignored");
+  lee = await row("bill-unpaid");
+  assert.notEqual(lee.plan_id, "business");
+  // Paid: Stripe now says active, and the next event applies it.
+  live.sub_unpaid = { ...live.sub_unpaid, status: "active" };
+  assert.equal(await handleStripeEvent(db, event("evt_l5", "customer.subscription.updated", live.sub_unpaid), stripe), "applied");
+  assert.equal((await row("bill-unpaid")).plan_id, "business");
+});
