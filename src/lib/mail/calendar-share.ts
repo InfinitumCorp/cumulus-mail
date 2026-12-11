@@ -3,7 +3,16 @@ import type { CalEvent, MailMessage } from "./model.ts";
 
 /** An iCalendar TEXT value (RFC 5545 3.3.11): backslash, semicolon, comma and line breaks escaped. */
 export function icalText(value: string): string {
-  return value.replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r\n|\r|\n/g, "\\n");
+  return (
+    value
+      .replace(/\\/g, "\\\\")
+      .replace(/;/g, "\\;")
+      .replace(/,/g, "\\,")
+      .replace(/\r\n|\r|\n/g, "\\n")
+      // Other control characters are dropped, as in the calendar feed (calendar-feed.ts icsText).
+      // eslint-disable-next-line no-control-regex
+      .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "")
+  );
 }
 
 function stamp(date: Date): string {
@@ -38,7 +47,8 @@ export function shareRequest(
     `UID:${uid}`,
     // RFC 5545 requires DTSTAMP in every VEVENT; strict clients drop an iTIP REQUEST without it.
     `DTSTAMP:${stamp(now)}`,
-    `DTSTART:${event.sort.replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z")}`,
+    // Only date characters: a sort read from a received invite may hold anything, a lone CR included.
+    `DTSTART:${event.sort.replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z").replace(/[^0-9TZ]/g, "")}`,
     // A recurring event is shared as one: its rule and exceptions go along (the feed's checks).
     event.rrule && /^[A-Z0-9=;,:+-]+$/i.test(event.rrule) ? `RRULE:${event.rrule}` : "",
     ...dates(event.exdates).map((date) => `EXDATE:${date}`),
