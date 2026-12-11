@@ -520,7 +520,8 @@ export async function receiveCidEvent(body: string, signature: string | null): P
   const event = parseCidEvent(body);
   // Signed events older than a day are refused, so a captured request can't be replayed later.
   if (!event || Math.abs(Date.now() - Date.parse(event.at)) > 24 * 60 * 60 * 1000) return { status: 400 };
-  const result = await handleCidEvent(await database(), event, mailDomain());
+  const stripe = event.type === "account.deleted" ? await (await import("./account-deletion.ts")).deletionStripe() : null;
+  const result = await handleCidEvent(await database(), event, mailDomain(), { stripe });
   // A notice that arrives before its account.created (events can be delivered out of order): ask the
   // sender to try again shortly (Cumulus://ID retries from its queue), unless the event is old.
   if (result === "no-mailbox" && Date.now() - Date.parse(event.at) < 60 * 60 * 1000) return { status: 409, result };

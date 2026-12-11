@@ -36,6 +36,11 @@ If the mailbox ever paid, Stripe holds a customer record (name, email, payment m
   (Customers → the customer → Delete). Stripe keeps payment records it is legally required to keep
   regardless; that is Stripe's obligation, not this app's.
 
+The same switch covers a **Cumulus ID deletion** (the `account.deleted` event, which closes the mailbox but keeps
+its mail): with it on, the mailbox's Stripe subscription is cancelled at once, because nobody can sign in to that
+mailbox or reach its billing portal any more. A Stripe failure fails the event, and Cumulus ID's retry runs it
+again; a subscription already gone counts as done. With it off, cancel the subscription in the Stripe dashboard.
+
 Why a flag: deleting a payment customer is a decision about invoices and refunds that the operator should
 make once, deliberately, not a side effect of turning billing on.
 

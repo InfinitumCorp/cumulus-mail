@@ -245,6 +245,34 @@ test("account.deleted sends nothing more under the closed name: scheduled drafts
   assert.deepEqual(queued, [{ status: "failed", raw: "" }]);
 });
 
+test("account.deleted cancels the mailbox's Stripe subscription when the operator's Stripe switch is on; a retry or a gone one is fine", async () => {
+  const cid = "cid_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  assert.equal(await handleCidEvent(harness.db, { cid, type: "account.created", detail: { username: "paidgone", displayName: "Paid", mailAddress: "paidgone@cumuluscloud.app" }, at }, "cumuluscloud.app"), "provisioned");
+  const tenant = (await tenantForCid(harness.db, cid))!;
+  await harness.db.query(`update cumulus_mail.mailboxes set stripe_subscription_id = 'sub_Paid123', plan_status = 'active' where tenant_id = $1`, [tenant]);
+  const calls: string[] = [];
+  let fail: string | null = "Stripe DELETE /v1/subscriptions/sub_Paid123 failed: HTTP 500";
+  const stripe = async (method: string, path: string) => {
+    calls.push(`${method} ${path}`);
+    if (fail) throw new Error(fail);
+    return {};
+  };
+  const deleted = { cid, type: "account.deleted" as const, detail: {}, at };
+  // Without the switch nothing is sent to Stripe.
+  assert.equal(await handleCidEvent(harness.db, deleted, "cumuluscloud.app"), "unrouted");
+  assert.deepEqual(calls, []);
+  // Stripe down: the event fails (Cumulus ID retries it); the mailbox is closed already.
+  await assert.rejects(() => handleCidEvent(harness.db, deleted, "cumuluscloud.app", { stripe }), /HTTP 500/);
+  fail = null;
+  assert.equal(await handleCidEvent(harness.db, deleted, "cumuluscloud.app", { stripe }), "unrouted");
+  assert.deepEqual(calls, ["DELETE /v1/subscriptions/sub_Paid123", "DELETE /v1/subscriptions/sub_Paid123"]);
+  fail = "Stripe DELETE /v1/subscriptions/sub_Paid123 failed: No such subscription: 'sub_Paid123'";
+  assert.equal(await handleCidEvent(harness.db, deleted, "cumuluscloud.app", { stripe }), "unrouted", "already gone counts as done");
+  await harness.db.query(`update cumulus_mail.mailboxes set plan_status = 'canceled' where tenant_id = $1`, [tenant]);
+  assert.equal(await handleCidEvent(harness.db, deleted, "cumuluscloud.app", { stripe }), "unrouted");
+  assert.equal(calls.length, 3, "a canceled plan is not cancelled again");
+});
+
 test("a bearer token's tenant is the person's linked Mail user, the same one account events use", async () => {
   const cid = "cid_66666666-6666-4666-8666-666666666666";
   assert.equal(await handleCidEvent(harness.db, { cid, type: "account.created", detail: { username: "bear", displayName: "Bear", mailAddress: "bear@cumuluscloud.app" }, at }, "cumuluscloud.app"), "provisioned");

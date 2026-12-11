@@ -19,6 +19,7 @@ import { assertTenantId } from "../storage/adapter.ts";
 import { sha256Hex } from "../storage/index.ts";
 import type { MailMessage } from "./model.ts";
 import type { MailQuery } from "./query.ts";
+import type { StripeClient } from "./billing.ts";
 import { insertMessage, lockMailbox, readSettings, writeSettings } from "./records.ts";
 import { withTransaction } from "./query.ts";
 import { replaceRoutedAddresses } from "./directory.ts";
@@ -213,7 +214,32 @@ async function mailboxExists(db: MailQuery, tenantId: string): Promise<boolean> 
 export type HandleResult = "provisioned" | "unrouted" | "renamed" | "notified" | "duplicate" | "no-mailbox" | "ignored";
 
 /** Apply one verified event to the Mail tenant of that Cumulus://ID (see tenantForCid). */
-export async function handleCidEvent(db: MailQuery, e: CidEvent, mailDomain: string): Promise<HandleResult> {
+/**
+ * Cancel the closed mailbox's Stripe subscription, so a deleted Cumulus ID is not billed for a mailbox nobody can
+ * sign in to (or reach the billing portal of) any more. One that is already gone counts as done. The plan row
+ * follows from Stripe's customer.subscription.deleted webhook, as for any cancellation.
+ */
+async function cancelClosedSubscription(db: MailQuery, tenantId: string, stripe: StripeClient): Promise<void> {
+  const rows = await db.query<{ stripe_subscription_id: string | null; plan_status: string | null }>(
+    `select stripe_subscription_id, plan_status from cumulus_mail.mailboxes where tenant_id = $1`,
+    [tenantId],
+  );
+  const id = rows[0]?.stripe_subscription_id;
+  if (!id || rows[0]?.plan_status === "canceled" || !/^sub_[A-Za-z0-9]+$/.test(id)) return;
+  try {
+    await stripe("DELETE", `/v1/subscriptions/${id}`, {}, { idempotencyKey: `closed-${tenantId}-${id}` });
+  } catch (error) {
+    if (/no such subscription|resource_missing|HTTP 404|canceled subscription/i.test(String((error as Error)?.message))) return;
+    throw error;
+  }
+}
+
+export async function handleCidEvent(
+  db: MailQuery,
+  e: CidEvent,
+  mailDomain: string,
+  options: { stripe?: StripeClient | null } = {},
+): Promise<HandleResult> {
   if (e.type === "account.created") {
     const email = s(e.detail.mailAddress).toLowerCase();
     if (!email.endsWith(`@${mailDomain}`)) return "ignored";
@@ -273,6 +299,9 @@ export async function handleCidEvent(db: MailQuery, e: CidEvent, mailDomain: str
         [tenantId],
       );
     });
+    // With the operator's Stripe switch on (MAIL_DELETE_STRIPE_CUSTOMER, as for the purge), billing stops too. A
+    // Stripe failure throws after the mailbox is closed: Cumulus ID retries the event and this runs again.
+    if (options.stripe) await cancelClosedSubscription(db, tenantId, options.stripe);
     try {
       await db.query(`delete from "session" where "userId" = $1`, [tenantId]);
     } catch {
