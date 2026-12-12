@@ -470,8 +470,16 @@ export async function checkDomainForSession(
   const settings = await readSettings(db, tenantId);
   const current = settings.domains.find((item) => item.domain === domain);
   if (!current) throw new Error("Add that domain in the account panel first.");
-  const checked = await refreshDomainVerification({ ...settings, domains: [current] }, resolverFromEnv());
+  const resolver = resolverFromEnv();
+  const checked = await refreshDomainVerification({ ...settings, domains: [current] }, resolver);
   const verified = checked.domains[0]?.verified === true;
+  if (verified) {
+    // The domain may have changed hands: a former owner whose record is gone stops routing it, so this
+    // mailbox's aliases and catch-all on it are published below instead of being skipped as taken.
+    const { readTxt, releaseStaleDomainHolders } = await import("./domain-handover.ts");
+    const txt = await readTxt(resolver, current.txtName);
+    if (txt?.some((row) => row.includes(current.txtValue))) await releaseStaleDomainHolders(db, tenantId, domain, txt);
+  }
   // Under the row lock (the DNS lookup above is not): record the result on the stored settings as they are now,
   // then re-publish routes from what is verified. A domain that stopped verifying stops routing its aliases and
   // catch-all; one that verifies again routes them again; a closed mailbox routes nothing.

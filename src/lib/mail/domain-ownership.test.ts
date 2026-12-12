@@ -111,3 +111,51 @@ test("a domain that changed hands: the old mailbox can still save, and verifying
     await harness.close();
   }
 });
+
+test("a domain that changed hands: the new owner's check releases a former owner whose record is gone", async () => {
+  const { createHarness, profile } = await import("./test-support.ts");
+  const { openMailbox, writeSnapshot } = await import("./mailbox.ts");
+  const { readSettings, writeSettings, readSnapshot, readRouteState, publishRoutes } = await import("./records.ts");
+  const { findTenantByAddress } = await import("./directory.ts");
+  const { readTxt, releaseStaleDomainHolders } = await import("./domain-handover.ts");
+  const harness = await createHarness();
+  try {
+    const { db, storageFor } = harness;
+    const domain = { domain: "acme.example", catchAll: true, verified: true, txtName: "_cumulus-mail.acme.example", txtValue: "" };
+    const setDomain = async (tenant: string, d: typeof domain) => writeSettings(db, tenant, { ...(await readSettings(db, tenant)), domains: [d] });
+    const republish = async (tenant: string) => publishRoutes(db, tenant, (await readRouteState(db, tenant))!);
+    await openMailbox(db, "move-a", profile("move-a", "move.a@cumuluscloud.app", "A"));
+    await openMailbox(db, "move-b", profile("move-b", "move.b@cumuluscloud.app", "B"));
+    await setDomain("move-a", domain);
+    await writeSnapshot(db, storageFor, "move-a", { ...(await readSnapshot(db, "move-a")), aliases: ["sales@acme.example"] });
+    assert.equal(await findTenantByAddress(db, "anyone@acme.example"), "move-a");
+
+    // The domain is sold: B publishes its own record (A's is gone) and verifies. A never ran a check.
+    await setDomain("move-b", domain);
+    await republish("move-b");
+    assert.equal(await findTenantByAddress(db, "anyone@acme.example"), "move-a", "without the handover A keeps it");
+    await assert.rejects(
+      async () => writeSnapshot(db, storageFor, "move-b", { ...(await readSnapshot(db, "move-b")), aliases: ["sales@acme.example"] }),
+      /belongs to another mailbox/,
+    );
+
+    // A failed lookup releases nobody.
+    assert.equal(await readTxt(async () => { throw new Error("SERVFAIL"); }, domain.txtName), null);
+    // Both records still published: A keeps what it has.
+    const both = [ownershipTxt("move-a", "acme.example").value, ownershipTxt("move-b", "acme.example").value];
+    assert.deepEqual(await releaseStaleDomainHolders(db, "move-b", "acme.example", both), []);
+    assert.equal(await findTenantByAddress(db, "sales@acme.example"), "move-a");
+
+    // Only B's record: A is released, and B's routes are published.
+    const txt = await readTxt(async () => [[ownershipTxt("move-b", "acme.example").value]], domain.txtName);
+    assert.deepEqual(await releaseStaleDomainHolders(db, "move-b", "acme.example", txt!), ["move-a"]);
+    await republish("move-b");
+    assert.equal(await findTenantByAddress(db, "anyone@acme.example"), "move-b");
+    await writeSnapshot(db, storageFor, "move-b", { ...(await readSnapshot(db, "move-b")), aliases: ["sales@acme.example"] });
+    assert.equal(await findTenantByAddress(db, "sales@acme.example"), "move-b");
+    assert.equal((await readSettings(db, "move-a")).domains[0]?.verified, false);
+    assert.equal(await findTenantByAddress(db, "move.a@cumuluscloud.app"), "move-a", "A's own address stays");
+  } finally {
+    await harness.close();
+  }
+});
