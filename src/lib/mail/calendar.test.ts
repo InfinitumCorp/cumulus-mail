@@ -290,3 +290,32 @@ test("a DTSTART line full of quoted parameters is read in linear time (no regex 
   const quoted = parseInvite(["BEGIN:VCALENDAR", "BEGIN:VEVENT", "SUMMARY:Q", 'DTSTART;X="a:b":20261215T100000Z', "END:VEVENT", "END:VCALENDAR"].join("\r\n"));
   assert.equal(quoted?.sort, "2026-12-15T10:00:00.000Z");
 });
+
+test("a cancellation is not an invite: nothing to add to the calendar or answer", () => {
+  const cancel = [
+    "BEGIN:VCALENDAR",
+    "METHOD:CANCEL",
+    "BEGIN:VEVENT",
+    "UID:standup-1@example.org",
+    "DTSTART:20261214T090000Z",
+    "SUMMARY:Standup",
+    "STATUS:CANCELLED",
+    "ORGANIZER:mailto:lead@example.org",
+    "END:VEVENT",
+    "END:VCALENDAR",
+  ].join("\r\n");
+  assert.equal(parseInvite(cancel), null);
+  assert.ok(parseInvite(cancel.replace("METHOD:CANCEL", "METHOD:REQUEST")), "the same event as a request is an invite");
+});
+
+test("an RSVP reply folds long lines at 75 octets (RFC 5545 3.1)", () => {
+  const reply = buildReply(
+    { id: "e", title: "Quarterly planning ".repeat(8), whenLabel: "", where: "", with: "", sort: "2026-12-14T09:00:00.000Z", uid: "u-1@example.org", organizer: "lead@example.org" },
+    { name: "Ada", email: "ada@cumuluscloud.app" },
+    "ACCEPTED",
+    new Date("2026-12-12T00:00:00.000Z"),
+  );
+  for (const line of reply.split("\r\n")) assert.ok(new TextEncoder().encode(line).length <= 75, line);
+  assert.equal(parseReply(reply)?.partstat, "ACCEPTED");
+  assert.match(reply.replace(/\r\n /g, ""), /SUMMARY:(Quarterly planning ){8}/);
+});

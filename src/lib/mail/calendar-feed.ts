@@ -12,7 +12,10 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { assertTenantId } from "../storage/adapter.ts";
 import type { CalEvent } from "./model.ts";
+import { foldIcs } from "./invite.ts";
 import type { MailQuery } from "./query.ts";
+
+export { foldIcs };
 
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 
@@ -82,27 +85,6 @@ export function icsText(value: unknown): string {
 }
 
 const stamp = (date: Date) => date.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
-
-/** RFC 5545 §3.1: at most 75 octets per line, continued with CRLF + space, never inside a character. */
-export function foldIcs(line: string): string {
-  const encoder = new TextEncoder();
-  if (encoder.encode(line).length <= 75) return line;
-  const parts: string[] = [];
-  let current = "";
-  let size = 0;
-  for (const ch of line) {
-    const bytes = encoder.encode(ch).length;
-    if (size + bytes > (parts.length === 0 ? 75 : 74)) {
-      parts.push(current);
-      current = "";
-      size = 0;
-    }
-    current += ch;
-    size += bytes;
-  }
-  parts.push(current);
-  return parts.join("\r\n ");
-}
 
 /**
  * The feed. Events this mailbox **declined** are left out; tentative ones are marked tentative.

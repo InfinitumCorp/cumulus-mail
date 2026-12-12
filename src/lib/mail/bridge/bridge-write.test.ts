@@ -7,7 +7,7 @@ import { insertAttachment, insertMessage, readSettings, readSnapshot, writeSetti
 import { createHarness, profile } from "../test-support.ts";
 import { appendMaxBytes, bridgeWriteEnabled, idleSeconds, READ_SCOPE, WRITE_SCOPE } from "./config.ts";
 import { authorize } from "./http.ts";
-import { waitForChange } from "./idle.ts";
+import { holdIdleSlot, waitForChange } from "./idle.ts";
 import { resetRateLimits } from "./sync.ts";
 import { BridgeWriteOffError, checkToken, createToken } from "./tokens.ts";
 import { changesSince, folderState, noteNewMessage, touchMessage } from "./uids.ts";
@@ -366,4 +366,31 @@ test("APPEND refuses other folders, other people's From, oversize and full mailb
   } finally {
     await harness.close();
   }
+});
+
+test("APPEND with a Date header Postgres cannot hold (year 12000) files the copy at the current time", async () => {
+  const harness = await mailbox("bw-date");
+  try {
+    const raw = new TextEncoder().encode(
+      ["From: Ada <bw-date@cumuluscloud.app>", "To: Leah <leah@example.org>", "Subject: Far", "Date: Mon, 1 Jan 12000 00:00:00 GMT", "Content-Type: text/plain", "", "x"].join("\r\n"),
+    );
+    const now = new Date("2026-12-12T00:00:00.000Z");
+    const appended = await appendSentCopy(harness.db, harness.storageFor, "bw-date", { folder: "sent", raw }, { env: WRITE, now });
+    const stored = (await readSnapshot(harness.db, "bw-date")).messages.find((item) => item.id === appended.messageId);
+    assert.equal(stored?.at, now.toISOString());
+  } finally {
+    await harness.close();
+  }
+});
+
+test("a token holds at most a few open IDLE calls; a finished call frees its place once", () => {
+  const held = [holdIdleSlot("tok-idle", 2), holdIdleSlot("tok-idle", 2)];
+  assert.ok(held.every(Boolean));
+  assert.equal(holdIdleSlot("tok-idle", 2), null, "a third open call is refused");
+  assert.ok(holdIdleSlot("tok-other", 2), "another token is not affected");
+  held[0]!();
+  held[0]!();
+  const again = holdIdleSlot("tok-idle", 2);
+  assert.ok(again, "the freed place is free again");
+  assert.equal(holdIdleSlot("tok-idle", 2), null, "releasing twice did not free two places");
 });

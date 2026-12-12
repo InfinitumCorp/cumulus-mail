@@ -849,8 +849,9 @@ export async function meetPollForSession(
   const room = cleanRoom(query?.room);
   const peer = cleanPeer(query?.peer);
   if (!room || !peer) throw new Error("Bad meeting request");
+  // A signal id (bigserial): a fraction or a number past 2^53 failed the bigint comparison with a 500.
   const since = Number(query?.since);
-  return pollRoom(db, tenantId, room, peer, String(query?.name ?? ""), Number.isFinite(since) ? since : 0);
+  return pollRoom(db, tenantId, room, peer, String(query?.name ?? ""), Number.isSafeInteger(since) && since > 0 ? since : 0);
 }
 
 export async function meetSignalForSession(contextUserId: string, body: unknown, bearerToken?: string): Promise<{ ok: true }> {

@@ -7,6 +7,7 @@ import type { TenantStorage } from "./delivery.ts";
 import { findTenantByAddress } from "./directory.ts";
 import { createBounceHandler } from "./dsn.ts";
 import { applyRules } from "./logic.ts";
+import { applySieve } from "./sieve.ts";
 import { noteNewMessage } from "./bridge/uids.ts";
 import { parseMime } from "./mime.ts";
 import { fileName } from "./snapshot.ts";
@@ -140,25 +141,6 @@ export async function ingestInboundEmail(
     auth,
     headers: parsed.headers,
   };
-  if (sealing && !draft.body.includes("-----BEGIN PGP MESSAGE-----") && !draft.body.startsWith("cmh1.")) {
-    try {
-      if (hybrid) {
-        draft.subject = await sealHybridText(draft.subject, hybrid);
-        draft.body = await sealHybridText(draft.body, hybrid);
-      } else if (mailboxKey) {
-        draft.body = await encryptFor(draft.body, [mailboxKey]);
-      }
-      draft.headers = headersForSealed(draft.headers);
-      // Zero-access only when nothing readable is left: with an OpenPGP-only key the subject and any
-      // files stay as they arrived (the reader cannot open sealed files without a hybrid key).
-      const whole = Boolean(hybrid) && plainFiles === 0;
-      draft.extra = { ...draft.extra, pgp: true, ...(whole ? { zeroAccess: true } : {}) };
-    } catch (error) {
-      // A key that cannot encrypt must not drop the message: it is stored as it arrived. Said out loud,
-      // so an operator sees a mailbox whose key does not work (docs/ops/alerts.md).
-      metric("mail.inbound.seal_failed", { kind: hybrid ? "hybrid" : "openpgp", error: error instanceof Error ? error.name : "Error" });
-    }
-  }
   const ruleRows = await db.query<{ id: string; from_match: string; action: string; label: string | null }>(
     `select id, from_match, action, label from cumulus_mail.rules where tenant_id = $1`,
     [tenantId],
@@ -178,8 +160,33 @@ export async function ingestInboundEmail(
     { ip: senderIp, domain: domainOf(from.email) },
     { explicitEnv: options.geoEnabled },
   );
-  const filed = applyRules(annotated, rules);
-  await insertMessage(db, tenantId, filed, rawKey);
+  // The person's filters run on the readable message, before it is sealed: a Sieve test on the subject
+  // could not match ciphertext. Same order as mail delivered inside Cumulus (delivery.ts copyInto).
+  const filed = applySieve(applyRules(annotated, rules), mailboxSettings.sieve, mailboxSettings.folders);
+  // Sealed on a copy: a key that fails half way (subject sealed, body not) leaves the message as it arrived.
+  let stored = filed;
+  if (sealing && !filed.body.includes("-----BEGIN PGP MESSAGE-----") && !filed.body.startsWith("cmh1.")) {
+    try {
+      const next = { ...filed };
+      if (hybrid) {
+        next.subject = await sealHybridText(next.subject, hybrid);
+        next.body = await sealHybridText(next.body, hybrid);
+      } else if (mailboxKey) {
+        next.body = await encryptFor(next.body, [mailboxKey]);
+      }
+      next.headers = headersForSealed(next.headers);
+      // Zero-access only when nothing readable is left: with an OpenPGP-only key the subject and any
+      // files stay as they arrived (the reader cannot open sealed files without a hybrid key).
+      const whole = Boolean(hybrid) && plainFiles === 0;
+      next.extra = { ...next.extra, pgp: true, ...(whole ? { zeroAccess: true } : {}) };
+      stored = next;
+    } catch (error) {
+      // A key that cannot encrypt must not drop the message: it is stored as it arrived. Said out loud,
+      // so an operator sees a mailbox whose key does not work (docs/ops/alerts.md).
+      metric("mail.inbound.seal_failed", { kind: hybrid ? "hybrid" : "openpgp", error: error instanceof Error ? error.name : "Error" });
+    }
+  }
+  await insertMessage(db, tenantId, stored, rawKey);
   for (const file of attachments) await insertAttachment(db, tenantId, id, file);
   metric("mail.inbound.result", { outcome: "stored", folder: filed.folder === "quarantine" ? "quarantine" : "mailbox" });
   // New mail gets its IMAP UID now, so a bridge sees it (and an IDLE wakes) without waiting for the

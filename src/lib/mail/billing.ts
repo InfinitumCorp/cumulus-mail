@@ -12,7 +12,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { applyWorkerBindings } from "../cloudflare-env.ts";
 import { readCappedText } from "../csp-report.ts";
 import { openText } from "./field-crypto.ts";
-import type { MailQuery } from "./query.ts";
+import { withTransaction, type MailQuery } from "./query.ts";
 import { isPlanId, limitsFor, type PlanId, type PlanStatus } from "./plans.ts";
 import { BILLING_OFF, type BillingStatus } from "./billing-status.ts";
 
@@ -370,7 +370,21 @@ export async function handleStripeEvent(db: MailQuery, event: StripeEvent, strip
   }
 }
 
+/**
+ * Events for one customer are applied one at a time. Stripe sends `updated` and `deleted` back to back; run
+ * side by side, the `updated` handler could read "active" from Stripe, the `deleted` one write "canceled",
+ * and the first then write "active" over it. Under the lock the second re-reads Stripe after the first wrote.
+ */
 async function applyEvent(db: MailQuery, event: StripeEvent, stripe?: StripeClient): Promise<EventOutcome> {
+  const customer = idOf(event.data.object.customer);
+  if (!customer || event.type === "checkout.session.completed") return applyEventNow(db, event, stripe);
+  return withTransaction(db, async () => {
+    await db.query(`select pg_advisory_xact_lock(hashtext($1))`, [`cumulus_mail.stripe:${customer}`]);
+    return applyEventNow(db, event, stripe);
+  });
+}
+
+async function applyEventNow(db: MailQuery, event: StripeEvent, stripe?: StripeClient): Promise<EventOutcome> {
   const object = event.data.object;
   switch (event.type) {
     case "checkout.session.completed": {
@@ -394,6 +408,9 @@ async function applyEvent(db: MailQuery, event: StripeEvent, stripe?: StripeClie
       const fresh = event.type === "customer.subscription.deleted" ? null : await currentSubscription(stripe, str(object.id));
       const sub = readSubscription(fresh ?? object);
       if (!sub.customer) return "ignored";
+      // Checkout not paid yet (3-D Secure pending, a slow payment method): no paid limits until Stripe says
+      // it is active. If it is never paid it ends as incomplete_expired, which changes nothing either.
+      if (event.type !== "customer.subscription.deleted" && (fresh ?? object).status === "incomplete") return "ignored";
       const deleted = event.type === "customer.subscription.deleted" || (fresh !== null && sub.status === "canceled");
       const status: PlanStatus = deleted ? "canceled" : sub.status;
       // The label and quota shown in the account dialog follow the limits now in force.
@@ -419,8 +436,9 @@ async function applyEvent(db: MailQuery, event: StripeEvent, stripe?: StripeClie
           deleted ? null : sub.renewsAt,
           deleted ? null : sub.subscriptionId,
           sub.subscriptionId,
-          // A new subscription replaces a canceled one; an update for a stale subscription does not.
-          event.type === "customer.subscription.created",
+          // A new live subscription replaces a canceled one; an update for a stale subscription does not, and
+          // neither does a late `created` for one that has since ended (it would cancel the live one).
+          event.type === "customer.subscription.created" && !deleted,
           shown ? PLAN_LABELS[shown] : null,
           shown ? limitsFor(shown).quotaGb : null,
         ],
@@ -431,12 +449,16 @@ async function applyEvent(db: MailQuery, event: StripeEvent, stripe?: StripeClie
       const customer = idOf(object.customer);
       if (!customer) return "ignored";
       // Re-read the subscription: a failure reported after the card was fixed must not mark it past due.
-      const fresh = await currentSubscription(stripe, invoiceSubscription(object));
+      const subscriptionId = invoiceSubscription(object);
+      const fresh = await currentSubscription(stripe, subscriptionId);
       if (fresh && planStatusFromStripe(fresh.status) === "active") return "ignored";
+      // Only for the subscription the mailbox is on: a late failure for an old, ended one is not about it.
       const rows = await db.query(
         `update cumulus_mail.mailboxes set plan_status = 'past_due'
-          where stripe_customer_id = $1 and plan_status = 'active' returning tenant_id`,
-        [customer],
+          where stripe_customer_id = $1 and plan_status = 'active'
+            and ($2::text is null or stripe_subscription_id is null or stripe_subscription_id = $2)
+          returning tenant_id`,
+        [customer, subscriptionId],
       );
       return rows.length ? "applied" : "ignored";
     }

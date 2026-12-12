@@ -105,8 +105,10 @@ function whenLabel(line: string): { label: string; sort: string } {
 export function parseInvite(text: string): CalEvent | null {
   if (!/BEGIN:VCALENDAR/i.test(text) || !/BEGIN:VEVENT/i.test(text)) return null;
   const all = unfold(text);
-  // A REPLY is someone's answer to an invite, not an invite.
-  if (field(all, "METHOD").toUpperCase() === "REPLY") return null;
+  // A REPLY is someone's answer to an invite, and a CANCEL calls the meeting off (RFC 5546 3.2.5): neither
+  // is an invite to add to the calendar or answer.
+  const method = field(all, "METHOD").toUpperCase();
+  if (method === "REPLY" || method === "CANCEL") return null;
   const lines = eventLines(all);
   const title = textValue(field(lines, "SUMMARY"));
   if (!title) return null;
@@ -161,6 +163,27 @@ function icsText(value: string): string {
     .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "");
 }
 
+/** RFC 5545 §3.1: at most 75 octets per line, continued with CRLF + space, never inside a character. */
+export function foldIcs(line: string): string {
+  const encoder = new TextEncoder();
+  if (encoder.encode(line).length <= 75) return line;
+  const parts: string[] = [];
+  let current = "";
+  let size = 0;
+  for (const ch of line) {
+    const bytes = encoder.encode(ch).length;
+    if (size + bytes > (parts.length === 0 ? 75 : 74)) {
+      parts.push(current);
+      current = "";
+      size = 0;
+    }
+    current += ch;
+    size += bytes;
+  }
+  parts.push(current);
+  return parts.join("\r\n ");
+}
+
 function icsStamp(date: Date): string {
   return date.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
 }
@@ -188,7 +211,9 @@ export function buildReply(
     `ATTENDEE;PARTSTAT=${partstat};CN="${attendee.name.replace(/["\r\n]/g, "")}":mailto:${attendee.email}`,
     "END:VEVENT",
     "END:VCALENDAR",
-  ].join("\r\n");
+  ]
+    .map(foldIcs)
+    .join("\r\n");
 }
 
 /** Read an iTIP REPLY: who answered which event, and how. */
