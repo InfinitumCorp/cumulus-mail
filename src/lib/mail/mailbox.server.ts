@@ -8,6 +8,7 @@ import {
   cumulusIssuer,
   cachedCumulusJwks,
   unverifiedIssuer,
+  verifyCumulusBearer,
   verifyCumulusToken,
 } from "@/lib/auth/cumulus-issuer";
 import { cidConfig } from "@/lib/auth/cumulus-id";
@@ -79,13 +80,7 @@ async function tenantFromCumulusToken(token: string): Promise<string> {
     // A Cumulus://ID access token must be minted for this client (`aud`).
     return verifyCumulusToken(token, { issuer, keys, audience: cidConfig().clientId });
   };
-  try {
-    return (await verifyWith(false)).tenantId;
-  } catch (error) {
-    // The cached key set may predate a key rotation: ask the issuer once more before refusing.
-    if ((error as { code?: unknown } | null)?.code !== "ERR_JWKS_NO_MATCHING_KEY") throw error;
-    return (await verifyWith(true)).tenantId;
-  }
+  return (await verifyCumulusBearer(verifyWith, () => new UnauthorizedError())).tenantId;
 }
 
 async function sessionMailbox(

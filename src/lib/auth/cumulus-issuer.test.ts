@@ -220,3 +220,29 @@ test("discovery and JWKS requests carry a timeout signal", async () => {
   assert.equal(signals.length, 2);
   for (const signal of signals) assert.ok(signal instanceof AbortSignal);
 });
+
+test("verifyCumulusBearer: a token the keys refuse is the caller's refusal (401), and a key rotation is retried once", async () => {
+  const { verifyCumulusBearer } = await import("./cumulus-issuer.ts");
+  class Refused extends Error {
+    readonly status = 401;
+    constructor() {
+      super("Unauthorized");
+      this.name = "UnauthorizedError";
+    }
+  }
+  const refuse = () => new Refused();
+  const jose = (code: string) => Object.assign(new Error(`jose ${code}`), { code });
+  for (const code of ["ERR_JWT_EXPIRED", "ERR_JWS_SIGNATURE_VERIFICATION_FAILED", "ERR_JWKS_MULTIPLE_MATCHING_KEYS", "ERR_JWT_CLAIM_VALIDATION_FAILED"]) {
+    await assert.rejects(() => verifyCumulusBearer(async () => { throw jose(code); }, refuse), Refused, code);
+  }
+  await assert.rejects(() => verifyCumulusBearer(async () => { throw new TypeError("not a JWT"); }, refuse), Refused);
+  const calls: boolean[] = [];
+  const value = await verifyCumulusBearer(async (fresh) => {
+    calls.push(fresh);
+    if (!fresh) throw jose("ERR_JWKS_NO_MATCHING_KEY");
+    return { tenantId: "t-1" };
+  }, refuse);
+  assert.deepEqual(value, { tenantId: "t-1" });
+  assert.deepEqual(calls, [false, true], "fresh keys asked for once");
+  await assert.rejects(() => verifyCumulusBearer(async () => { throw jose("ERR_JWKS_NO_MATCHING_KEY"); }, refuse), Refused);
+});
