@@ -145,3 +145,48 @@ export async function pollFolder(state: FolderSync, options: PollOptions): Promi
   }
   return { state: current, pages: MAX_PAGES_PER_POLL, error: "too_many_pages" };
 }
+
+/**
+ * The server's system folders (see SYSTEM_FOLDERS in sync.ts) and how the bridge names them for IMAP clients.
+ * Quarantine is shown as Junk so mail clients put it where people expect spam.
+ */
+export const BRIDGE_SYSTEM_FOLDERS: ReadonlyArray<{ remote: string; name: string; specialUse?: string }> = [
+  { remote: "inbox", name: "INBOX" },
+  { remote: "sent", name: "Sent", specialUse: "\\Sent" },
+  { remote: "drafts", name: "Drafts", specialUse: "\\Drafts" },
+  { remote: "archive", name: "Archive", specialUse: "\\Archive" },
+  { remote: "trash", name: "Trash", specialUse: "\\Trash" },
+  { remote: "quarantine", name: "Junk", specialUse: "\\Junk" },
+];
+
+/** Empty sync state for every system folder, in BRIDGE_SYSTEM_FOLDERS order. */
+export function initialFolderSyncs(): FolderSync[] {
+  return BRIDGE_SYSTEM_FOLDERS.map(({ remote, name, specialUse }) => ({
+    remote,
+    modseq: 0,
+    folder: specialUse ? { name, messages: [], specialUse } : { name, messages: [] },
+  }));
+}
+
+export type PollAllResult = { states: FolderSync[]; errors: Array<{ remote: string; error: string }>; retryAfterSeconds?: number };
+
+/**
+ * Poll each folder in turn. A folder's error does not stop the others (its last good state is kept), except
+ * a 429: the token is rate limited as a whole, so the remaining folders keep their state untouched and the
+ * caller waits Retry-After before the next round. The folder's name and special-use survive every poll.
+ */
+export async function pollAllFolders(states: FolderSync[], options: PollOptions): Promise<PollAllResult> {
+  const next = [...states];
+  const errors: PollAllResult["errors"] = [];
+  for (let i = 0; i < next.length; i += 1) {
+    const before = next[i];
+    const result = await pollFolder(before, options);
+    const folder = before.folder.specialUse ? { ...result.state.folder, specialUse: before.folder.specialUse } : result.state.folder;
+    next[i] = { ...result.state, folder };
+    if (result.error) {
+      errors.push({ remote: before.remote, error: result.error });
+      if (result.retryAfterSeconds) return { states: next, errors, retryAfterSeconds: result.retryAfterSeconds };
+    }
+  }
+  return { states: next, errors };
+}

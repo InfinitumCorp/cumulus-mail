@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   applySyncPage,
+  BRIDGE_SYSTEM_FOLDERS,
+  initialFolderSyncs,
+  pollAllFolders,
   bridgeOrigin,
   MAX_PAGES_PER_POLL,
   pollFolder,
@@ -159,4 +162,57 @@ test("pollFolder refuses a plain-http origin before sending the token", async ()
   const { fn, calls } = fakeFetch([]);
   await assert.rejects(pollFolder(empty(), { origin: "http://mail.example", token: TOKEN, fetch: fn }), /https/);
   assert.equal(calls.length, 0);
+});
+
+test("initialFolderSyncs: every server system folder, Quarantine shown as Junk", () => {
+  const syncs = initialFolderSyncs();
+  assert.deepEqual(syncs.map((s) => s.remote), ["inbox", "sent", "drafts", "archive", "trash", "quarantine"]);
+  assert.deepEqual(syncs.map((s) => s.folder.name), ["INBOX", "Sent", "Drafts", "Archive", "Trash", "Junk"]);
+  assert.equal(syncs[0].folder.specialUse, undefined);
+  assert.equal(syncs[5].folder.specialUse, "\\Junk");
+  assert.ok(syncs.every((s) => s.modseq === 0 && s.folder.messages.length === 0));
+  assert.equal(BRIDGE_SYSTEM_FOLDERS.length, 6);
+});
+
+test("pollAllFolders: polls each folder in order and keeps special-use flags", async () => {
+  const states = initialFolderSyncs().slice(0, 2);
+  const { fn, calls } = fakeFetch([
+    ok(page({ folder: "inbox", modseq: 3, changes: [row(1, 3)] })),
+    ok(page({ folder: "sent", modseq: 5, changes: [row(1, 4), row(2, 5)] })),
+  ]);
+  const result = await pollAllFolders(states, { origin: "https://mail.cumuluscloud.app", token: TOKEN, fetch: fn });
+  assert.deepEqual(calls.map((c) => JSON.parse(String(c.init.body)).folder), ["inbox", "sent"]);
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.retryAfterSeconds, undefined);
+  assert.equal(result.states[0].folder.messages.length, 1);
+  assert.equal(result.states[1].folder.messages.length, 2);
+  assert.equal(result.states[1].folder.name, "Sent");
+  assert.equal(result.states[1].folder.specialUse, "\\Sent");
+  assert.equal(result.states[1].modseq, 5);
+  assert.equal(states[1].modseq, 0, "input states are not changed");
+});
+
+test("pollAllFolders: one folder's error does not stop the rest; a 429 pauses the round", async () => {
+  const states = initialFolderSyncs().slice(0, 3);
+  const { fn, calls } = fakeFetch([
+    new Response("nope", { status: 500 }),
+    ok(page({ folder: "sent", modseq: 2, changes: [row(1, 2)] })),
+    new Response("slow down", { status: 429, headers: { "retry-after": "120" } }),
+  ]);
+  const result = await pollAllFolders(states, { origin: "https://mail.cumuluscloud.app", token: TOKEN, fetch: fn });
+  assert.equal(calls.length, 3);
+  assert.deepEqual(result.errors, [
+    { remote: "inbox", error: "http 500" },
+    { remote: "drafts", error: "rate_limited" },
+  ]);
+  assert.equal(result.retryAfterSeconds, 120);
+  assert.equal(result.states[0].modseq, 0);
+  assert.equal(result.states[1].folder.messages.length, 1);
+
+  const more = initialFolderSyncs();
+  const limited = fakeFetch([new Response("", { status: 429 })]);
+  const stopped = await pollAllFolders(more, { origin: "https://mail.cumuluscloud.app", token: TOKEN, fetch: limited.fn });
+  assert.equal(limited.calls.length, 1, "after a 429 the other folders are not asked");
+  assert.equal(stopped.retryAfterSeconds, 60);
+  assert.equal(stopped.states.length, 6);
 });

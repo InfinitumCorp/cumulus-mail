@@ -5,8 +5,9 @@
  *   MAIL_BRIDGE_PASSWORD=... MAIL_BRIDGE_TOKEN=cmb_... MAIL_BRIDGE_ORIGIN=https://mail.cumuluscloud.app \
  *     node bridge/cumulus-bridge.mjs
  *
- * With a token and an origin the bridge polls POST /api/bridge/sync for the Inbox every 60 s (or as the
- * server's Retry-After says) and serves the UID list it gets. Bodies (S4) are not served yet, so messages
+ * With a token and an origin the bridge polls POST /api/bridge/sync for every system folder (Inbox, Sent,
+ * Drafts, Archive, Trash and Quarantine as Junk) every 60 s (or as the server's Retry-After says) and
+ * serves the UID lists it gets, with RFC 6154 special-use flags in LIST. Bodies (S4) are not served yet, so messages
  * show a placeholder subject. Without them the bridge serves an empty INBOX.
  *
  * The password is the one Thunderbird uses against localhost. The token is an
@@ -18,7 +19,7 @@
  */
 import net from "node:net";
 import { assertLoopback, imapStep } from "../src/lib/mail/bridge/imap-core.ts";
-import { bridgeOrigin, pollFolder, validBridgeToken } from "../src/lib/mail/bridge/client-sync.ts";
+import { bridgeOrigin, initialFolderSyncs, pollAllFolders, validBridgeToken } from "../src/lib/mail/bridge/client-sync.ts";
 
 /** An IMAP command line longer than this closes the connection instead of growing the buffer forever. */
 const MAX_LINE = 64 * 1024;
@@ -39,7 +40,7 @@ if (password.length < 8) {
 /** @type {import("../src/lib/mail/bridge/imap-core.ts").BridgeFolder[]} */
 const folders = [{ name: "INBOX", messages: [] }];
 
-/** How often the Inbox is polled when the server has nothing to say about it. */
+/** How often the folders are polled when the server has nothing to say about it. */
 const POLL_MS = 60 * 1000;
 const token = process.env.MAIL_BRIDGE_TOKEN || "";
 const originRaw = process.env.MAIL_BRIDGE_ORIGIN || "";
@@ -55,21 +56,20 @@ if (token || originRaw) {
     console.error(/** @type {Error} */ (error).message);
     process.exit(1);
   }
-  /** @type {import("../src/lib/mail/bridge/client-sync.ts").FolderSync} */
-  let inbox = { remote: "inbox", modseq: 0, folder: folders[0] };
+  let syncs = initialFolderSyncs();
+  // Serve the system folders (empty) straight away; each poll swaps in what the server returned.
+  folders.splice(0, folders.length, ...syncs.map((sync) => sync.folder));
   const tick = async () => {
     let wait = POLL_MS;
     try {
-      const result = await pollFolder(inbox, { origin, token });
-      inbox = result.state;
-      // The IMAP core reads `folders` on every command, so swapping the entry is enough.
-      folders[0] = inbox.folder;
-      if (result.error) {
-        console.error(`Inbox sync: ${result.error}`);
-        if (result.retryAfterSeconds) wait = Math.max(wait, result.retryAfterSeconds * 1000);
-      }
+      const result = await pollAllFolders(syncs, { origin, token });
+      syncs = result.states;
+      // The IMAP core reads `folders` on every command, so swapping the entries in place is enough.
+      folders.splice(0, folders.length, ...syncs.map((sync) => sync.folder));
+      for (const { remote, error } of result.errors) console.error(`Sync ${remote}: ${error}`);
+      if (result.retryAfterSeconds) wait = Math.max(wait, result.retryAfterSeconds * 1000);
     } catch (error) {
-      console.error(`Inbox sync: ${/** @type {Error} */ (error).message}`);
+      console.error(`Sync: ${/** @type {Error} */ (error).message}`);
     }
     setTimeout(tick, wait).unref();
   };

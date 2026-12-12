@@ -1,7 +1,11 @@
 /** IMAP4rev1 subset for the local bridge. Loopback only. Reads the mailbox the token can see. */
 
 /** `uidValidity` comes from the server's folder numbering (bridge_folders); a stub folder without one reports 1. */
-export type BridgeFolder = { name: string; messages: BridgeMail[]; uidValidity?: number };
+/** `specialUse` is an RFC 6154 attribute such as `\\Sent`, shown in LIST so clients map their folders. */
+export type BridgeFolder = { name: string; messages: BridgeMail[]; uidValidity?: number; specialUse?: string };
+
+/** Only the RFC 6154 attributes are passed through; anything else would let a bad folder entry inject into LIST. */
+const SPECIAL_USE = new Set(["\\All", "\\Archive", "\\Drafts", "\\Flagged", "\\Junk", "\\Sent", "\\Trash"]);
 export type BridgeMail = { uid: number; subject: string; from: string; to: string; body: string; seen: boolean; bytes: number };
 
 /** `failures` counts wrong LOGINs on this connection; `closed` tells the socket owner to hang up. */
@@ -117,7 +121,7 @@ export function imapStep(
   }
   if (!session.authed) return [`${tag} NO login required`];
   if (command === "LIST" || command === "LSUB") {
-    return [...folders.map((folder) => `* LIST () "/" ${quote(folder.name)}`), `${tag} OK LIST`];
+    return [...folders.map((folder) => `* LIST (${folder.specialUse && SPECIAL_USE.has(folder.specialUse) ? folder.specialUse : ""}) "/" ${quote(folder.name)}`), `${tag} OK LIST`];
   }
   if (command === "SELECT" || command === "EXAMINE") {
     const folder = findFolder(folders, rest);

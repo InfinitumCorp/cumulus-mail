@@ -73,3 +73,21 @@ test("STATUS answers the asked items in order, refuses unknown items and needs a
   assert.deepEqual(imapStep(session, "f STATUS Spam (MESSAGES)", PASS, folders), ["f NO no such mailbox"]);
   assert.equal(session.folder, null, "STATUS does not select");
 });
+
+test("LIST shows RFC 6154 special-use flags and drops anything else", () => {
+  const session: ImapSession = { authed: false, folder: null };
+  imapStep(session, "a LOGIN bridge secret-pass", PASS, []);
+  const folders: BridgeFolder[] = [
+    { name: "INBOX", messages: [] },
+    { name: "Sent", messages: [], specialUse: "\\Sent" },
+    { name: "Junk", messages: [], specialUse: "\\Junk" },
+    { name: "Odd", messages: [], specialUse: "\\Sent) \"/\" \"Evil" },
+  ];
+  assert.deepEqual(imapStep(session, 'b LIST "" "*"', PASS, folders), [
+    '* LIST () "/" "INBOX"',
+    '* LIST (\\Sent) "/" "Sent"',
+    '* LIST (\\Junk) "/" "Junk"',
+    '* LIST () "/" "Odd"',
+    "b OK LIST",
+  ]);
+});
