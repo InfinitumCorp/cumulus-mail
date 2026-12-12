@@ -1299,6 +1299,7 @@ export default {
   "Mail's Cumulus://ID sign-in has expired, so sessions can't be listed here.": "Вход Mail в Cumulus://ID истёк, поэтому сеансы здесь показать нельзя.",
   "Mail's Cumulus://ID sign-in has expired. Withdraw the key at id.cumuluscloud.app/account.": "Вход Mail в Cumulus://ID истёк. Отзовите ключ на id.cumuluscloud.app/account.",
   "Manage sessions at id.cumuluscloud.app": "Управление сеансами — на id.cumuluscloud.app",
+  "Manage subscription": "Управление подпиской",
   "Manage your sign-in at": "Управление входом —",
   "No live sessions.": "Активных сеансов нет.",
   "Other senders will encrypt to this key. Mail encrypted to it opens only in this tab, so withdraw it before you close the tab.": "Другие отправители будут шифровать письма этим ключом. Такие письма открываются только в этой вкладке, поэтому отзовите ключ перед тем, как закрыть её.",
