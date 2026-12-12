@@ -224,3 +224,24 @@ export function clearJwksCache(): void {
   jwksCache.clear();
   jwksInFlight.clear();
 }
+
+/**
+ * Verify with the cached key set, and once more with a fresh one when no cached key matches (a key rotation).
+ * Any other refusal (expired, bad signature, wrong audience, several matching keys) becomes `refuse()` (the
+ * caller's 401): those are the client's token, and the raw jose error was answered 500 / "Not saved".
+ * An error that already is the refusal passes through unchanged.
+ */
+export async function verifyCumulusBearer<T>(verifyWith: (fresh: boolean) => Promise<T>, refuse: () => Error): Promise<T> {
+  try {
+    try {
+      return await verifyWith(false);
+    } catch (error) {
+      if ((error as { code?: unknown } | null)?.code !== "ERR_JWKS_NO_MATCHING_KEY") throw error;
+      return await verifyWith(true);
+    }
+  } catch (error) {
+    const refusal = refuse();
+    if (error instanceof Error && error.name === refusal.name) throw error;
+    throw refusal;
+  }
+}

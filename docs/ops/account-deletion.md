@@ -82,6 +82,12 @@ When Cumulus ID deletes an account it sends the signed `account.deleted` event (
 
 Stored mail is kept. Removing it is the in-app deletion above, or an operator purge.
 
+If Cumulus ID later gives the same address to a **new** account, Mail never links that account to the closed
+mailbox's user (sign-in: `databaseHooks.account.create.before` in `src/lib/auth/server.ts`; events and bearer
+calls: `findOrLinkUser` in `cid-events.ts`). Its `account.created` is answered "ignored" and its sign-in fails to
+link, so the new owner cannot read the earlier person's mail; giving the address a fresh mailbox needs an operator
+purge of the closed one first.
+
 ## Region
 
 The US and Russia copies each run their own purge against their own database and storage. A Russian

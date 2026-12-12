@@ -36,6 +36,7 @@ import { cidConfig, cidConfigForRegion, cidProfileFromTokens, cidUserInfo, excha
 import { regionFor, type Region } from "../region.ts";
 import { GATE_PROVIDER_ID, gateIdentitySessions } from "./gate-session.server";
 import { SIGN_IN_PROVIDERS } from "./providers";
+import { linksAnotherCumulusId } from "./cid-link.ts";
 import { pgliteDialect } from "./pglite-dialect";
 import { PREVIEW_ALLOWED_HOSTS } from "./preview";
 import { applyWorkerBindings } from "../cloudflare-env.ts";
@@ -205,6 +206,19 @@ function buildAuth(region: Region) {
           GATE_PROVIDER_ID,
         ],
         requireLocalEmailVerified: false,
+      },
+    },
+
+    // Linking by email never attaches a second Cumulus ID to a user that already has one (cid-link.ts).
+    databaseHooks: {
+      account: {
+        create: {
+          before: async (account, context) => {
+            if (!context) return;
+            const existing = await context.context.internalAdapter.findAccounts(account.userId);
+            if (linksAnotherCumulusId(existing, account)) return false;
+          },
+        },
       },
     },
 

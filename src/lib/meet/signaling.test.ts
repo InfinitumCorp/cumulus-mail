@@ -111,14 +111,26 @@ test("one mailbox can't fill a room with made-up device ids", async (t) => {
 });
 
 test("joins arriving at once never pass MAX_MEET_PEERS", async (t) => {
-  const { db, close } = await createHarness();
+  const { db: single, close } = await createHarness();
   t.after(close);
+  // PGlite is one connection, so BEGIN/COMMIT from side-by-side calls interleave there. Production passes
+  // sql.transaction (its own pooled connection each, where the per-room advisory lock serializes them);
+  // model that by running one transaction at a time. A cap check outside the transaction still races.
+  let chain: Promise<unknown> = Promise.resolve();
+  const db = {
+    query: single.query,
+    transaction<T>(run: () => Promise<T>): Promise<T> {
+      const next = chain.then(run, run);
+      chain = next.catch(() => undefined);
+      return next;
+    },
+  };
   const joins = Array.from({ length: MAX_MEET_PEERS + 4 }, (_, index) =>
     pollRoom(db, `meet-rush-${index}`, ROOM, `${index}`.padStart(16, "e"), `Rush ${index}`, 0),
   );
   const results = await Promise.allSettled(joins);
   assert.equal(results.filter((result) => result.status === "fulfilled").length, MAX_MEET_PEERS);
-  const rows = await db.query<{ n: string | number }>(`select count(*) as n from cumulus_mail.rtc_peers where room = $1`, [ROOM]);
+  const rows = await single.query<{ n: string | number }>(`select count(*) as n from cumulus_mail.rtc_peers where room = $1`, [ROOM]);
   assert.equal(Number(rows[0]!.n), MAX_MEET_PEERS);
 });
 

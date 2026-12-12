@@ -1,5 +1,6 @@
 import { assertTenantId } from "../storage/adapter.ts";
 import { blindIndex } from "./field-crypto.ts";
+import { mailDomain } from "./domain.ts";
 import type { MailQuery } from "./query.ts";
 import { catchAllAddress, stripPlus } from "./routing.ts";
 
@@ -35,6 +36,11 @@ export async function publishAddress(db: MailQuery, tenantId: string, address: s
   );
 }
 
+/** Whether a mailbox's own address outranks other mailboxes' routes for it: only on Mail's own domain. */
+export function ownsAddressOutright(address: string, platform = mailDomain()): boolean {
+  return addressDomain(address) === platform.toLowerCase();
+}
+
 /**
  * A mailbox's own address is its own: any other mailbox's route for it (an alias someone took before this person's
  * Cumulus://ID existed) is removed, and this mailbox's route published. Run when a mailbox is provisioned or opened.
@@ -44,6 +50,14 @@ export async function claimOwnAddress(db: MailQuery, tenantId: string, address: 
   const email = address.trim().toLowerCase();
   const domain = addressDomain(email);
   if (!domain) return;
+  if (!ownsAddressOutright(email)) {
+    // An own address off Mail's domain (a linked address Cumulus://ID verified, say ceo@acme.example) is not Mail's
+    // to hand out: it never takes another mailbox's alias or catch-all there (the mailbox that verified that domain
+    // keeps it), and is routed here only while nobody else routes it.
+    const holder = await findTenantByAddress(db, email);
+    if (holder === null || holder === tenantId) await publishAddress(db, tenantId, email);
+    return;
+  }
   const rows = await db.query<{ tenant_id: string; address_bidx: string }>(
     `select tenant_id, address_bidx from cumulus_mail.address_routes where domain = $1 and tenant_id <> $2`,
     [domain, tenantId],
