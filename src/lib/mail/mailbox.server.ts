@@ -119,7 +119,9 @@ async function sessionMailbox(
       },
     };
   } else {
-    const session = await getSessionUser();
+    // A Better Auth bearer (a live preview with partitioned cookies sends it in the server-function context,
+    // not as a header): the same token requireUserId accepted. Without it only the cookie was looked at.
+    const session = await getSessionUser(bearerToken);
     if (session) {
       if (session.id !== contextUserId) {
         const { metric } = await import("@/lib/observability/metrics");
