@@ -6,6 +6,7 @@ import { createHarness, profile } from "../../../src/lib/mail/test-support.ts";
 import { openMailbox } from "../../../src/lib/mail/mailbox.ts";
 import { handleEmail } from "./index.ts";
 import { openWorkerIngest } from "./bindings.ts";
+import { INF512_PREFIX, openText } from "../../../src/lib/mail/field-crypto.ts";
 
 const KEY = "ab".repeat(32);
 const PLAIN = "Stored by the binding wiring.";
@@ -167,8 +168,10 @@ test("a rotated key ring reaches the worker: new mail is sealed under the curren
       `select subject, raw_key from cumulus_mail.messages where tenant_id = $1 and id = $2`,
       ["wire-ring", stored.stored[0]],
     );
-    const field = Buffer.from(rows[0]!.subject.slice(4), "base64url");
-    assert.deepEqual([field[0], field[1]], [2, 1], "field: v2 layout, key 1");
+    // inf512-v1 fields carry no key id, so show which key opens them.
+    assert.ok(rows[0]!.subject.startsWith(INF512_PREFIX), "field: inf512-v1");
+    assert.equal(openText("wire-ring", rows[0]!.subject, Buffer.from("cd".repeat(32), "hex")), "Ring", "field: key 1");
+    assert.throws(() => openText("wire-ring", rows[0]!.subject, Buffer.from(KEY, "hex")), "field: not key 0");
     const blob = await readFile(blobFile(harness.root, "wire-ring", rows[0]!.raw_key));
     assert.deepEqual([blob[0], blob[1]], [2, 1], "blob: v2 layout, key 1");
   } finally {
