@@ -3,7 +3,7 @@ import type { ArchitectTask, Attachment, Contact, GeoAnnotation, MailMessage, Ma
 import { assertTenantId } from "../storage/adapter.ts";
 import { syncUidsForMailbox } from "./bridge/uids.ts";
 import { mailDomain } from "./domain.ts";
-import { addressBlind, findOwnerOfAddress, replaceRoutedAddresses } from "./directory.ts";
+import { addressBlind, findOwnerOfAddress, findTenantByAddress, ownsAddressOutright, replaceRoutedAddresses } from "./directory.ts";
 import { blindIndex, openText, sealText } from "./field-crypto.ts";
 import { messageSnippet } from "./logic.ts";
 import { indexMessageWords } from "./search.ts";
@@ -790,7 +790,7 @@ export async function readRouteState(db: MailQuery, tenantId: string): Promise<R
 /**
  * Publish this mailbox's routes, leaving out any address (or catch-all) another mailbox already routes: after a
  * domain changed hands, the new owner keeps its addresses even if the old mailbox verifies again. The mailbox's own
- * address is always published.
+ * address is always published when it is on Mail's domain.
  */
 export async function publishRoutes(db: MailQuery, tenantId: string, state: RouteState): Promise<void> {
   // The Cumulus://ID behind it was deleted: stored mail stays readable, but nothing is delivered to it again.
@@ -798,7 +798,12 @@ export async function publishRoutes(db: MailQuery, tenantId: string, state: Rout
   const own = state.me.email.toLowerCase();
   const keep: string[] = [];
   for (const address of routedAddresses(state)) {
-    const owner = address.toLowerCase() === own ? null : await findOwnerOfAddress(db, address);
+    // The own address skips the check only on Mail's domain; one elsewhere yields to the mailbox routing it
+    // (its alias or its catch-all there).
+    const isOwn = address.toLowerCase() === own;
+    const owner = isOwn
+      ? ownsAddressOutright(own) ? null : await findTenantByAddress(db, address)
+      : await findOwnerOfAddress(db, address);
     if (owner === null || owner === tenantId) keep.push(address);
   }
   await replaceRoutedAddresses(db, tenantId, keep);
