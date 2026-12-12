@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { catalogsModule, DATE_KEYS, extractAll, extractFrom, isUiText, missingKeys } from "./i18n-extract.mjs";
+import { catalogsModule, DATE_KEYS, extractAll, extractFrom, isUiText, duplicateKeys, missingKeys } from "./i18n-extract.mjs";
 import { projectRoot } from "./nitro-preset.mjs";
 import { initialLocale } from "../src/i18n/initial-locale.js";
 
@@ -133,5 +133,18 @@ test("dates: every month and weekday the formatters print has a pattern, and ru 
       assert.ok(DATE_KEYS.includes(key), `${text} → ${key}`);
       assert.ok(ru[key] && !/[A-Za-z]/.test(ru[key].replace(/\{\d\}/g, "")), `ru for ${key}: ${ru[key]}`);
     }
+  }
+});
+
+test("duplicateKeys finds a key repeated by a textual merge, and ignores keys that only look alike", () => {
+  const text = '{\n "Manage subscription": "A",\n "Say \\"hi\\"": "B",\n "Manage subscription": "C",\n "Other": "Manage subscription"\n}\n';
+  assert.deepEqual(duplicateKeys(text), ["Manage subscription"]);
+  assert.deepEqual(duplicateKeys('{\n "a": "1",\n "b": "a"\n}\n'), []);
+});
+
+test("no locale JSON repeats a key (JSON.parse would silently keep only the last one)", () => {
+  const localesDir = join(projectRoot(), "src/i18n/locales");
+  for (const name of ["en.json", "ru.json"]) {
+    assert.deepEqual(duplicateKeys(readFileSync(join(localesDir, name), "utf8")), [], name);
   }
 });

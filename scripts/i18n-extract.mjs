@@ -172,6 +172,21 @@ export function missingKeys(en, other) {
   return Object.keys(en).filter((key) => typeof other[key] !== "string" || !other[key].trim());
 }
 
+/**
+ * Top-level keys that appear more than once in a flat locale JSON text. JSON.parse keeps the last
+ * one silently, so a textual git merge can leave two translations of one string behind unnoticed.
+ */
+export function duplicateKeys(jsonText) {
+  const seen = new Set();
+  const dupes = new Set();
+  for (const match of jsonText.matchAll(/^\s*("(?:[^"\\]|\\.)*")\s*:/gm)) {
+    const key = JSON.parse(match[1]);
+    if (seen.has(key)) dupes.add(key);
+    seen.add(key);
+  }
+  return [...dupes];
+}
+
 if (isMainModule(import.meta.url)) {
   const localesDir = join(projectRoot(), "src/i18n/locales");
   const catalogsPath = join(projectRoot(), "src/i18n/catalogs.js");
@@ -183,7 +198,10 @@ if (isMainModule(import.meta.url)) {
     if (readFileSync(catalogsPath, "utf8") !== catalogsModule(localesDir)) problems.push("catalogs.js is out of date with locales/*.json");
     const en = JSON.parse(next);
     for (const name of readdirSync(localesDir).filter((n) => /^[a-z]{2}\.json$/.test(n) && n !== "en.json")) {
-      const missing = missingKeys(en, JSON.parse(readFileSync(join(localesDir, name), "utf8")));
+      const text = readFileSync(join(localesDir, name), "utf8");
+      const dupes = duplicateKeys(text);
+      if (dupes.length) problems.push(`${name} repeats ${dupes.length} key(s): ${dupes.slice(0, 5).join(" | ")}`);
+      const missing = missingKeys(en, JSON.parse(text));
       if (missing.length) problems.push(`${name} lacks ${missing.length} key(s): ${missing.slice(0, 5).join(" | ")}`);
     }
     if (problems.length) {
