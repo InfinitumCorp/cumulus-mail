@@ -1,9 +1,28 @@
 /** IMAP4rev1 subset for the local bridge. Loopback only. Reads the mailbox the token can see. */
 
-export type BridgeFolder = { name: string; messages: BridgeMail[] };
+/** `uidValidity` comes from the server's folder numbering (bridge_folders); a stub folder without one reports 1. */
+export type BridgeFolder = { name: string; messages: BridgeMail[]; uidValidity?: number };
 export type BridgeMail = { uid: number; subject: string; from: string; to: string; body: string; seen: boolean; bytes: number };
 
-export type ImapSession = { authed: boolean; folder: string | null };
+/** `failures` counts wrong LOGINs on this connection; `closed` tells the socket owner to hang up. */
+export type ImapSession = { authed: boolean; folder: string | null; failures?: number; closed?: boolean };
+
+/** Wrong LOGINs allowed on one connection before the bridge hangs up (slows password guessing by other local programs). */
+export const MAX_LOGIN_FAILURES = 3;
+
+function uidNext(folder: BridgeFolder): number {
+  return folder.messages.reduce((top, item) => Math.max(top, item.uid), 0) + 1;
+}
+
+function validity(folder: BridgeFolder): number {
+  const value = folder.uidValidity;
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : 1;
+}
+
+function findFolder(folders: BridgeFolder[], raw: string): BridgeFolder | undefined {
+  const name = raw.replace(/^"|"$/g, "");
+  return folders.find((item) => item.name.toLowerCase() === name.toLowerCase());
+}
 
 export function assertLoopback(host: string): void {
   if (host !== "127.0.0.1" && host !== "::1" && host !== "localhost") {
@@ -75,12 +94,24 @@ export function imapStep(
   const parsed = parseImap(line);
   if (!parsed) return ["* BAD command"];
   const { tag, command, rest } = parsed;
+  if (session.closed) return [];
   if (command === "CAPABILITY") return ["* CAPABILITY IMAP4rev1", `${tag} OK CAPABILITY`];
   if (command === "NOOP") return [`${tag} OK NOOP`];
-  if (command === "LOGOUT") return ["* BYE", `${tag} OK LOGOUT`];
+  if (command === "LOGOUT") {
+    session.closed = true;
+    return ["* BYE", `${tag} OK LOGOUT`];
+  }
   if (command === "LOGIN") {
     const offered = rest.split(/\s+/).slice(1).join(" ").replace(/^"|"$/g, "");
-    if (!sameSecret(offered, password)) return [`${tag} NO LOGIN`];
+    if (!sameSecret(offered, password)) {
+      session.failures = (session.failures ?? 0) + 1;
+      if (session.failures >= MAX_LOGIN_FAILURES) {
+        session.closed = true;
+        return [`${tag} NO LOGIN`, "* BYE too many failed logins"];
+      }
+      return [`${tag} NO LOGIN`];
+    }
+    session.failures = 0;
     session.authed = true;
     return [`${tag} OK LOGIN`];
   }
@@ -89,11 +120,39 @@ export function imapStep(
     return [...folders.map((folder) => `* LIST () "/" ${quote(folder.name)}`), `${tag} OK LIST`];
   }
   if (command === "SELECT" || command === "EXAMINE") {
-    const name = rest.replace(/^"|"$/g, "");
-    const folder = folders.find((item) => item.name.toLowerCase() === name.toLowerCase());
-    if (!folder) return [`${tag} NO no such mailbox`];
+    const folder = findFolder(folders, rest);
+    if (!folder) {
+      // RFC 3501 §6.3.1: a failed SELECT leaves no mailbox selected.
+      session.folder = null;
+      return [`${tag} NO no such mailbox`];
+    }
     session.folder = folder.name;
-    return [`* ${folder.messages.length} EXISTS`, `* OK [UIDVALIDITY 1]`, `${tag} OK [READ-ONLY] ${command}`];
+    return [
+      "* FLAGS (\\Seen)",
+      `* ${folder.messages.length} EXISTS`,
+      "* 0 RECENT",
+      `* OK [UIDVALIDITY ${validity(folder)}]`,
+      `* OK [UIDNEXT ${uidNext(folder)}]`,
+      "* OK [PERMANENTFLAGS ()]",
+      `${tag} OK [READ-ONLY] ${command}`,
+    ];
+  }
+  if (command === "STATUS") {
+    // `STATUS "Name" (MESSAGES UIDNEXT ...)`: the name may be quoted; items are answered in the order asked.
+    const match = /^("[^"]*"|\S+)\s+\(([A-Za-z ]*)\)\s*$/.exec(rest);
+    if (!match) return [`${tag} BAD STATUS`];
+    const folder = findFolder(folders, match[1]!);
+    if (!folder) return [`${tag} NO no such mailbox`];
+    const values: Record<string, number> = {
+      MESSAGES: folder.messages.length,
+      RECENT: 0,
+      UIDNEXT: uidNext(folder),
+      UIDVALIDITY: validity(folder),
+      UNSEEN: folder.messages.filter((item) => !item.seen).length,
+    };
+    const items = match[2]!.trim().toUpperCase().split(/\s+/).filter(Boolean);
+    if (items.length === 0 || items.some((item) => !(item in values))) return [`${tag} BAD STATUS`];
+    return [`* STATUS ${quote(folder.name)} (${items.map((item) => `${item} ${values[item]}`).join(" ")})`, `${tag} OK STATUS`];
   }
   const selected = folders.find((item) => item.name === session.folder);
   if ((command === "FETCH" || command === "UID") && selected) {

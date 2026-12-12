@@ -16,6 +16,10 @@ import { assertLoopback, imapStep } from "../src/lib/mail/bridge/imap-core.ts";
 
 /** An IMAP command line longer than this closes the connection instead of growing the buffer forever. */
 const MAX_LINE = 64 * 1024;
+/** RFC 3501 §5.4: an idle client may be dropped after at least 30 minutes without a command. */
+const IDLE_MS = 30 * 60 * 1000;
+/** Mail clients open a handful of connections; anything far beyond that is a runaway local program. */
+const MAX_CONNECTIONS = 20;
 
 const host = process.env.MAIL_BRIDGE_BIND || "127.0.0.1";
 const port = Number(process.env.MAIL_BRIDGE_IMAP_PORT || 1143);
@@ -33,6 +37,7 @@ const server = net.createServer((socket) => {
   const session = { authed: false, folder: null };
   // A client that resets the connection must not take the whole bridge down (unhandled 'error').
   socket.on("error", () => socket.destroy());
+  socket.setTimeout(IDLE_MS, () => socket.end("* BYE idle timeout\r\n"));
   socket.write("* OK Cumulus Mail bridge\r\n");
   let buffer = "";
   socket.on("data", (chunk) => {
@@ -42,6 +47,12 @@ const server = net.createServer((socket) => {
       const line = buffer.slice(0, nl);
       buffer = buffer.slice(nl + 1);
       for (const reply of imapStep(session, line, password, folders)) socket.write(`${reply}\r\n`);
+      // LOGOUT or too many wrong passwords: imapStep marks the session closed, so hang up.
+      if (session.closed) {
+        socket.end();
+        buffer = "";
+        return;
+      }
       nl = buffer.indexOf("\n");
     }
     if (buffer.length > MAX_LINE) {
@@ -50,6 +61,7 @@ const server = net.createServer((socket) => {
     }
   });
 });
+server.maxConnections = MAX_CONNECTIONS;
 server.on("error", (error) => {
   console.error(`IMAP bridge could not listen on ${host}:${port}: ${error.message}`);
   process.exit(1);
