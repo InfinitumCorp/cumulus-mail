@@ -328,3 +328,20 @@ test("the event body is read only up to the cap: an oversized or endless anonymo
   // Everything receiveCidEvent accepts (16,384 characters, any of them) fits under the cap.
   assert.ok(MAX_CID_EVENT_BYTES >= 16_384 * 4);
 });
+
+test("an address given to a second Cumulus ID never links that ID to the first one's Mail user", async () => {
+  const first = "cid_5e1a0c2d-7b3f-4e9a-8d21-0a6b5c4d3e2f";
+  const second = "cid_9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a";
+  const created = (cid: string): CidEvent => ({ cid, type: "account.created", detail: { username: "reuse", mailAddress: "reuse@cumuluscloud.app" }, at });
+  assert.equal(await handleCidEvent(harness.db, created(first), "cumuluscloud.app"), "provisioned");
+  const owner = await tenantForCid(harness.db, first);
+  assert.ok(owner);
+  // The issuer hands reuse@ to a new account: its event, its bearer and a direct link all refuse.
+  assert.equal(await handleCidEvent(harness.db, created(second), "cumuluscloud.app"), "ignored");
+  assert.equal(await tenantForCid(harness.db, second, { email: "reuse@cumuluscloud.app", name: "Reuse" }), null);
+  await assert.rejects(() => tenantForBearer(harness.db, second, { email: "reuse@cumuluscloud.app", name: "Reuse" }), /No Mail user/);
+  const links = await harness.db.query<{ accountId: string }>(`select "accountId" from "account" where "userId" = $1`, [owner]);
+  assert.deepEqual(links.map((row) => row.accountId), [first]);
+  // The first ID still reaches its own mailbox.
+  assert.equal(await tenantForCid(harness.db, first, { email: "reuse@cumuluscloud.app", name: "Reuse" }), owner);
+});

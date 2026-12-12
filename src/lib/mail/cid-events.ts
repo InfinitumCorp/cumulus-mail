@@ -182,6 +182,15 @@ async function findOrLinkUser(
   if (found[0]) return found[0].userId;
   if (!create) return null;
   const byEmail = await db.query<{ id: string }>(`select "id" from "user" where "email" = $1 limit 1`, [create.email]);
+  if (byEmail[0]) {
+    // That user already belongs to another Cumulus ID (an address the issuer gave out again after the first
+    // account was deleted): never hand the earlier person's stored mail, calendar and keys to this one.
+    const other = await db.query<{ accountId: string }>(
+      `select "accountId" from "account" where "userId" = $1 and "providerId" like 'cumulus-id%' and "accountId" <> $2 limit 1`,
+      [byEmail[0].id, cid],
+    );
+    if (other[0]) return null;
+  }
   const userId = byEmail[0]?.id ?? betterAuthId();
   if (!byEmail[0]) {
     await db.query(
@@ -245,7 +254,9 @@ export async function handleCidEvent(
     if (!email.endsWith(`@${mailDomain}`)) return "ignored";
     // The name the person gave at sign-up (Cumulus://ID sends it since 18 November), else the username.
     const name = s(e.detail.displayName) || s(e.detail.username) || email.split("@")[0]!;
-    const tenantId = (await tenantForCid(db, e.cid, { email, name }))!;
+    const tenantId = await tenantForCid(db, e.cid, { email, name });
+    // The address is still held by an earlier Cumulus ID's Mail user: nothing is provisioned or linked for this one.
+    if (!tenantId) return "ignored";
     assertTenantId(tenantId);
     await provisionMailbox(db, tenantId, { name, email, cid: `cid:${tenantId}`, plan: "Free", quotaGb: 15 });
     return "provisioned";
