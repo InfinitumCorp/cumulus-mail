@@ -2,7 +2,12 @@
 /**
  * Local IMAP bridge. Listens on 127.0.0.1 only.
  *
- *   MAIL_BRIDGE_PASSWORD=... MAIL_BRIDGE_TOKEN=cmb_... node bridge/cumulus-bridge.mjs
+ *   MAIL_BRIDGE_PASSWORD=... MAIL_BRIDGE_TOKEN=cmb_... MAIL_BRIDGE_ORIGIN=https://mail.cumuluscloud.app \
+ *     node bridge/cumulus-bridge.mjs
+ *
+ * With a token and an origin the bridge polls POST /api/bridge/sync for the Inbox every 60 s (or as the
+ * server's Retry-After says) and serves the UID list it gets. Bodies (S4) are not served yet, so messages
+ * show a placeholder subject. Without them the bridge serves an empty INBOX.
  *
  * The password is the one Thunderbird uses against localhost. The token is an
  * app password from the account dialog. The mailbox key never leaves the browser.
@@ -13,6 +18,7 @@
  */
 import net from "node:net";
 import { assertLoopback, imapStep } from "../src/lib/mail/bridge/imap-core.ts";
+import { bridgeOrigin, pollFolder, validBridgeToken } from "../src/lib/mail/bridge/client-sync.ts";
 
 /** An IMAP command line longer than this closes the connection instead of growing the buffer forever. */
 const MAX_LINE = 64 * 1024;
@@ -32,6 +38,43 @@ if (password.length < 8) {
 
 /** @type {import("../src/lib/mail/bridge/imap-core.ts").BridgeFolder[]} */
 const folders = [{ name: "INBOX", messages: [] }];
+
+/** How often the Inbox is polled when the server has nothing to say about it. */
+const POLL_MS = 60 * 1000;
+const token = process.env.MAIL_BRIDGE_TOKEN || "";
+const originRaw = process.env.MAIL_BRIDGE_ORIGIN || "";
+if (token || originRaw) {
+  if (!validBridgeToken(token)) {
+    console.error("MAIL_BRIDGE_TOKEN must be an app password (cmb_...) from the account dialog.");
+    process.exit(1);
+  }
+  let origin = "";
+  try {
+    origin = bridgeOrigin(originRaw);
+  } catch (error) {
+    console.error(/** @type {Error} */ (error).message);
+    process.exit(1);
+  }
+  /** @type {import("../src/lib/mail/bridge/client-sync.ts").FolderSync} */
+  let inbox = { remote: "inbox", modseq: 0, folder: folders[0] };
+  const tick = async () => {
+    let wait = POLL_MS;
+    try {
+      const result = await pollFolder(inbox, { origin, token });
+      inbox = result.state;
+      // The IMAP core reads `folders` on every command, so swapping the entry is enough.
+      folders[0] = inbox.folder;
+      if (result.error) {
+        console.error(`Inbox sync: ${result.error}`);
+        if (result.retryAfterSeconds) wait = Math.max(wait, result.retryAfterSeconds * 1000);
+      }
+    } catch (error) {
+      console.error(`Inbox sync: ${/** @type {Error} */ (error).message}`);
+    }
+    setTimeout(tick, wait).unref();
+  };
+  void tick();
+}
 const server = net.createServer((socket) => {
   /** @type {import("../src/lib/mail/bridge/imap-core.ts").ImapSession} */
   const session = { authed: false, folder: null };
