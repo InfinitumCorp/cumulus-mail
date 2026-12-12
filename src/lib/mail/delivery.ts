@@ -4,7 +4,7 @@ import { newId } from "./bytes.ts";
 import { findTenantByAddress } from "./directory.ts";
 import { sealText } from "./field-crypto.ts";
 import { applyRules, isCumulus } from "./logic.ts";
-import type { DeliveryHop, MailMessage, MailRule, Person } from "./model.ts";
+import type { DeliveryHop, MailMessage, MailRule, MessageExtra, Person } from "./model.ts";
 import { issueProtectedLink, PROTECTED_LINK_MAX_MS } from "./protect-store.ts";
 import { withTransaction, type MailQuery } from "./query.ts";
 import { insertAttachment, insertMessage, loadAttachmentMap, readMessages, lockMailbox, readProfile, readSettings, writeDelivery, writeSettings, type StoredAttachment } from "./records.ts";
@@ -64,6 +64,43 @@ async function alreadyStored(db: MailQuery, tenantId: string, id: string): Promi
   return rows.length > 0;
 }
 
+/**
+ * What of the sender's stored message the recipient's copy may carry. The sender's client wrote every other field
+ * (snooze, labels, an authentication result, MIME headers such as List-Unsubscribe, geo, schedule or receipt
+ * answers): copied as is, a sender could snooze the copy out of the recipient's Inbox until 9999, show a forged
+ * "passed" check or plant a one-click unsubscribe target. The arrival time is never later than now.
+ */
+export function recipientView(message: MailMessage, now = Date.now()): MailMessage {
+  const sentAt = Date.parse(message.at);
+  const at = Number.isFinite(sentAt) && sentAt <= now ? message.at : new Date(now).toISOString();
+  const extra = message.extra;
+  const ciphertext = message.body.includes("-----BEGIN PGP MESSAGE-----") || message.body.startsWith("cmh1.");
+  const kept: MessageExtra = {
+    ...(extra?.protection ? { protection: extra.protection } : {}),
+    ...(extra?.cloudLinks ? { cloudLinks: extra.cloudLinks } : {}),
+    ...(extra?.autoReply ? { autoReply: true } : {}),
+    ...(extra?.readReceipt === "requested" ? { readReceipt: "requested" as const } : {}),
+    ...(extra?.pgp && ciphertext ? { pgp: true } : {}),
+    ...(extra?.zeroAccess && message.body.startsWith("cmh1.") && message.subject.startsWith("cmh1.") ? { zeroAccess: true } : {}),
+  };
+  return {
+    id: message.id,
+    threadId: message.threadId,
+    folder: message.folder,
+    from: message.from,
+    to: message.to,
+    cc: message.cc,
+    subject: message.subject,
+    body: message.body,
+    at,
+    unread: true,
+    starred: false,
+    labels: [],
+    ...(message.attachments ? { attachments: message.attachments } : {}),
+    ...(Object.keys(kept).length ? { extra: kept } : {}),
+  };
+}
+
 async function copyInto(
   db: MailQuery,
   storageFor: TenantStorage,
@@ -76,8 +113,8 @@ async function copyInto(
   if (await alreadyStored(db, destTenant, id)) return;
   const rules = await rulesFor(db, destTenant);
   const settings = await readSettings(db, destTenant);
-  const copied = {
-    ...message,
+  const copied: MailMessage = {
+    ...recipientView(message),
     id,
     folder: "inbox" as const,
     unread: true,
