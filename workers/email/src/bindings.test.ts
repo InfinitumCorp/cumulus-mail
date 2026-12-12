@@ -6,6 +6,9 @@ import { createHarness, profile } from "../../../src/lib/mail/test-support.ts";
 import { openMailbox } from "../../../src/lib/mail/mailbox.ts";
 import { handleEmail } from "./index.ts";
 import { openWorkerIngest } from "./bindings.ts";
+import { INF512_PREFIX } from "../../../src/lib/mail/field-crypto.ts";
+import { Inf5Error, inf512MasterFromKeys, openInf512Gcm } from "../../../src/lib/crypto/inf512.ts";
+import { ALG_GCM, parseHeader } from "../../../third_party/inf512-v1/src/format.ts";
 
 const KEY = "ab".repeat(32);
 const PLAIN = "Stored by the binding wiring.";
@@ -154,9 +157,14 @@ test("the inbound worker accepts the string Hyperdrive actually gives it (<id>.h
 });
 
 test("a rotated key ring reaches the worker: new mail is sealed under the current key", async () => {
-  const saved = Object.fromEntries(["MAIL_BLOB_KEY", "MAIL_BLOB_KEYS", "CUMULUS_ALLOW_SUPABASE"].map((k) => [k, process.env[k]]));
+  const saved = Object.fromEntries(
+    ["MAIL_BLOB_KEY", "MAIL_BLOB_KEYS", "CUMULUS_ALLOW_SUPABASE", "INF512_MASTER_KEY"].map((k) => [k, process.env[k]]),
+  );
+  // A dedicated INF512_MASTER_KEY would take precedence over the ring; this test is about the ring.
+  delete process.env.INF512_MASTER_KEY;
+  const CURRENT = "cd".repeat(32);
   const harness = await createHarness();
-  const env = { ...workerEnv(harness, { closed: false }), MAIL_BLOB_KEYS: `1:${"cd".repeat(32)},0:${KEY}` };
+  const env = { ...workerEnv(harness, { closed: false }), MAIL_BLOB_KEYS: `1:${CURRENT},0:${KEY}` };
   try {
     await openMailbox(harness.db, "wire-ring", profile("wire-ring", "wire.ring@cumuluscloud.app", "Ring"));
     const raw = new TextEncoder().encode(
@@ -167,8 +175,21 @@ test("a rotated key ring reaches the worker: new mail is sealed under the curren
       `select subject, raw_key from cumulus_mail.messages where tenant_id = $1 and id = $2`,
       ["wire-ring", stored.stored[0]],
     );
-    const field = Buffer.from(rows[0]!.subject.slice(4), "base64url");
-    assert.deepEqual([field[0], field[1]], [2, 1], "field: v2 layout, key 1");
+    // Fields are inf512-v1 since #236: "cm2." + base64url(INF5 AES-256-GCM envelope). The envelope has no
+    // key id, so "sealed under the current key" is proven by opening it: the current key (id 1, first in
+    // MAIL_BLOB_KEYS) opens it, and the retired key 0 must not.
+    const sealedSubject = rows[0]!.subject;
+    assert.ok(sealedSubject.startsWith(INF512_PREFIX), "field: inf512-v1 (cm2.) form");
+    const field = new Uint8Array(Buffer.from(sealedSubject.slice(INF512_PREFIX.length), "base64url"));
+    assert.deepEqual([...field.subarray(0, 8)], [0x49, 0x4e, 0x46, 0x35, 1, ALG_GCM, 1, 0], "field: INF5 v1 GCM header");
+    assert.equal(parseHeader(field).alg, ALG_GCM);
+    const opened = openInf512Gcm(inf512MasterFromKeys(new Uint8Array(Buffer.from(CURRENT, "hex"))), "meta", "wire-ring", field);
+    assert.equal(new TextDecoder().decode(opened), "Ring", "field: opens under the current key 1");
+    assert.throws(
+      () => openInf512Gcm(inf512MasterFromKeys(new Uint8Array(Buffer.from(KEY, "hex"))), "meta", "wire-ring", field),
+      Inf5Error,
+      "field: the retired key 0 must not open it",
+    );
     const blob = await readFile(blobFile(harness.root, "wire-ring", rows[0]!.raw_key));
     assert.deepEqual([blob[0], blob[1]], [2, 1], "blob: v2 layout, key 1");
   } finally {
