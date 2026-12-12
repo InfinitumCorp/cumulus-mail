@@ -10,7 +10,8 @@
  * minutes. Every caller must be signed in to a mailbox.
  */
 import { isValidMeetCode, normalizeMeetCode } from "./room.ts";
-import type { MailQuery } from "../mail/query.ts";
+import { withTransaction, type MailQuery } from "../mail/query.ts";
+import { RateLimitedError } from "../rate-limit.ts";
 
 /** Mesh calls: past this many devices the join is refused (the view warns earlier). */
 export const MAX_MEET_PEERS = 8;
@@ -18,6 +19,12 @@ export const SIGNAL_KINDS = ["offer", "answer", "ice"] as const;
 export type SignalKind = (typeof SIGNAL_KINDS)[number];
 /** SDP with candidates is a few kilobytes; this leaves room and stops abuse. */
 export const MAX_SIGNAL_BYTES = 64 * 1024;
+/** An ICE candidate is a few hundred bytes: a big "ice" signal is only filler. */
+export const MAX_ICE_BYTES = 8 * 1024;
+/** Devices one mailbox may hold in a room at once (phone, laptop, tablet), so one mailbox can't fill it. */
+export const MAX_DEVICES_PER_MAILBOX = 3;
+/** Signals waiting for one device. A live call needs a few dozen; past this the sender is told to slow down. */
+export const MAX_PENDING_SIGNALS = 500;
 export const PEER_TTL_MS = 30_000;
 export const SIGNAL_TTL_MS = 5 * 60_000;
 
@@ -72,7 +79,8 @@ export function cleanSignal(body: unknown): CleanSignal | null {
     return null;
   }
   // Measured in UTF-8 bytes as stored, not UTF-16 units: 64K non-ASCII characters are up to 192 KB.
-  if (new TextEncoder().encode(payload).byteLength > MAX_SIGNAL_BYTES) return null;
+  const bytes = new TextEncoder().encode(payload).byteLength;
+  if (bytes > MAX_SIGNAL_BYTES || (kind === "ice" && bytes > MAX_ICE_BYTES)) return null;
   return { room, from, to, kind, payload };
 }
 
@@ -104,22 +112,32 @@ export async function pollRoom(
        select 1 from cumulus_mail.rtc_peers p where p.room = s.room and p.peer = s.recipient)`,
     [room, peer],
   );
-  const roster = await db.query<{ peer: string; name: string }>(
-    `select peer, name from cumulus_mail.rtc_peers where room = $1 and peer <> $2`,
-    [room, peer],
-  );
-  if (roster.length >= MAX_MEET_PEERS) throw new RoomFullError();
-  // A live device id belongs to the mailbox that first took it: another mailbox that read the id off
-  // the roster can't refresh the row as its own, nor read the signals queued for it.
-  const mine = await db.query<{ peer: string }>(
-    `insert into cumulus_mail.rtc_peers (room, peer, tenant_id, name, last_seen)
-     values ($1, $2, $3, $4, $5)
-     on conflict (room, peer) do update set name = excluded.name, last_seen = excluded.last_seen
-       where cumulus_mail.rtc_peers.tenant_id = excluded.tenant_id
-     returning peer`,
-    [room, peer, tenantId, cleanPeerName(name), now],
-  );
-  if (!mine[0]) throw new PeerNotYoursError();
+  // The cap checks and the roster write run under a per-room lock: joins arriving side by side each
+  // counted the room before any of them was in it, and together went past MAX_MEET_PEERS.
+  const roster = await withTransaction(db, async () => {
+    await db.query(`select pg_advisory_xact_lock(hashtext($1))`, [`cumulus_mail.rtc_room:${room}`]);
+    const others = await db.query<{ peer: string; name: string; tenant_id: string }>(
+      `select peer, name, tenant_id from cumulus_mail.rtc_peers where room = $1 and peer <> $2`,
+      [room, peer],
+    );
+    if (others.length >= MAX_MEET_PEERS) throw new RoomFullError();
+    // One mailbox polling under many made-up device ids filled every seat and kept everyone else out.
+    if (others.filter((row) => row.tenant_id === tenantId).length >= MAX_DEVICES_PER_MAILBOX) {
+      throw new RoomFullError(`You are already in this meeting on ${MAX_DEVICES_PER_MAILBOX} devices.`);
+    }
+    // A live device id belongs to the mailbox that first took it: another mailbox that read the id off
+    // the roster can't refresh the row as its own, nor read the signals queued for it.
+    const mine = await db.query<{ peer: string }>(
+      `insert into cumulus_mail.rtc_peers (room, peer, tenant_id, name, last_seen)
+       values ($1, $2, $3, $4, $5)
+       on conflict (room, peer) do update set name = excluded.name, last_seen = excluded.last_seen
+         where cumulus_mail.rtc_peers.tenant_id = excluded.tenant_id
+       returning peer`,
+      [room, peer, tenantId, cleanPeerName(name), now],
+    );
+    if (!mine[0]) throw new PeerNotYoursError();
+    return others;
+  });
   const peers = roster.map((row) => ({ id: row.peer, name: row.name }));
   const rows = await db.query<{ id: string | number; sender: string; kind: string; payload: string }>(
     `select id, sender, kind, payload from cumulus_mail.rtc_signals
@@ -145,8 +163,8 @@ function parsePayload(stored: string): unknown {
 
 export class RoomFullError extends Error {
   readonly status = 409;
-  constructor() {
-    super(`The meeting is full (${MAX_MEET_PEERS} devices).`);
+  constructor(message = `The meeting is full (${MAX_MEET_PEERS} devices).`) {
+    super(message);
     this.name = "RoomFullError";
   }
 }
@@ -166,6 +184,13 @@ export class PeerNotYoursError extends Error {
  * the recipient must be live there too.
  */
 export async function postSignal(db: MailQuery, tenantId: string, signal: CleanSignal): Promise<void> {
+  // A bounded backlog per device: a member flooding one device with signals (up to 64 KB each, kept five
+  // minutes) piled up rows and pushed the real offer and answers behind its junk.
+  const pending = await db.query<{ n: string | number }>(
+    `select count(*) as n from cumulus_mail.rtc_signals where room = $1 and recipient = $2`,
+    [signal.room, signal.to],
+  );
+  if (Number(pending[0]?.n ?? 0) >= MAX_PENDING_SIGNALS) throw new RateLimitedError("meeting signal", 30);
   const rows = await db.query<{ id: string | number }>(
     `insert into cumulus_mail.rtc_signals (room, sender, recipient, kind, payload)
      select $1, $2, $3, $4, $5

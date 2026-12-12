@@ -7,7 +7,10 @@ import {
   cleanRoom,
   cleanSignal,
   leaveRoom,
+  MAX_DEVICES_PER_MAILBOX,
+  MAX_ICE_BYTES,
   MAX_MEET_PEERS,
+  MAX_PENDING_SIGNALS,
   MAX_SIGNAL_BYTES,
   PEER_TTL_MS,
   PeerNotYoursError,
@@ -43,7 +46,10 @@ test("signals are validated whole and capped", () => {
   assert.equal(cleanSignal(null), null);
   // The cap counts UTF-8 bytes: 40K Cyrillic letters are 80 KB, though only 40K UTF-16 units.
   assert.equal(cleanSignal({ room: ROOM, from: ONE, to: TWO, kind: "ice", payload: "ж".repeat(40_000) }), null);
-  assert.ok(cleanSignal({ room: ROOM, from: ONE, to: TWO, kind: "ice", payload: "ж".repeat(30_000) }));
+  assert.ok(cleanSignal({ room: ROOM, from: ONE, to: TWO, kind: "offer", payload: "ж".repeat(30_000) }));
+  // An ICE candidate is small: a big "ice" signal is refused at a much lower cap.
+  assert.equal(cleanSignal({ room: ROOM, from: ONE, to: TWO, kind: "ice", payload: "x".repeat(MAX_ICE_BYTES) }), null);
+  assert.ok(cleanSignal({ room: ROOM, from: ONE, to: TWO, kind: "ice", payload: { candidate: "candidate:1 1 udp 2122260223 192.0.2.1 54321 typ host", sdpMid: "0", sdpMLineIndex: 0 } }));
 });
 
 test("roster names are one line, cut by code point", () => {
@@ -89,6 +95,48 @@ test("a room of MAX_MEET_PEERS other devices refuses one more", async (t) => {
   // An existing member still polls fine.
   const ok = await pollRoom(db, "meet-0", ROOM, "0000000000000000", "Peer 0", 0);
   assert.equal(ok.peers.length, MAX_MEET_PEERS - 1);
+});
+
+test("one mailbox can't fill a room with made-up device ids", async (t) => {
+  const { db, close } = await createHarness();
+  t.after(close);
+  for (let index = 0; index < MAX_DEVICES_PER_MAILBOX; index += 1) {
+    await pollRoom(db, "meet-squat", ROOM, `${index}`.padStart(16, "a"), "Squatter", 0);
+  }
+  await assert.rejects(() => pollRoom(db, "meet-squat", ROOM, "cccccccccccccccc", "Squatter", 0), RoomFullError);
+  // Its existing devices keep polling, and another mailbox still gets in.
+  await pollRoom(db, "meet-squat", ROOM, "0".padStart(16, "a"), "Squatter", 0);
+  const other = await pollRoom(db, "meet-guest", ROOM, "dddddddddddddddd", "Guest", 0);
+  assert.equal(other.peers.length, MAX_DEVICES_PER_MAILBOX);
+});
+
+test("joins arriving at once never pass MAX_MEET_PEERS", async (t) => {
+  const { db, close } = await createHarness();
+  t.after(close);
+  const joins = Array.from({ length: MAX_MEET_PEERS + 4 }, (_, index) =>
+    pollRoom(db, `meet-rush-${index}`, ROOM, `${index}`.padStart(16, "e"), `Rush ${index}`, 0),
+  );
+  const results = await Promise.allSettled(joins);
+  assert.equal(results.filter((result) => result.status === "fulfilled").length, MAX_MEET_PEERS);
+  const rows = await db.query<{ n: string | number }>(`select count(*) as n from cumulus_mail.rtc_peers where room = $1`, [ROOM]);
+  assert.equal(Number(rows[0]!.n), MAX_MEET_PEERS);
+});
+
+test("a device's signal backlog is bounded", async (t) => {
+  const { db, close } = await createHarness();
+  t.after(close);
+  await pollRoom(db, "meet-a", ROOM, ONE, "Dana", 0);
+  await pollRoom(db, "meet-b", ROOM, TWO, "Lev", 0);
+  await db.query(
+    `insert into cumulus_mail.rtc_signals (room, sender, recipient, kind, payload)
+     select $1, $2, $3, 'ice', 'null' from generate_series(1, $4::int)`,
+    [ROOM, ONE, TWO, MAX_PENDING_SIGNALS],
+  );
+  const ice = cleanSignal({ room: ROOM, from: ONE, to: TWO, kind: "ice", payload: null })!;
+  await assert.rejects(() => postSignal(db, "meet-a", ice), { name: "RateLimitedError" });
+  // Once the device reads and the backlog expires, signals flow again; other devices are unaffected.
+  await db.query(`delete from cumulus_mail.rtc_signals where room = $1 and recipient = $2`, [ROOM, TWO]);
+  await postSignal(db, "meet-a", ice);
 });
 
 test("leaving drops the roster row at once and drains the queue", async (t) => {
