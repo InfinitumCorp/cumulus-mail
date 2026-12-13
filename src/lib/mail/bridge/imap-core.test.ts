@@ -128,3 +128,41 @@ test("imap: folderUpdates refuses changes that sequence numbers cannot express",
   assert.equal(folderUpdates(folder(7, 1), folder(8, 1)), null);
   assert.equal(folderUpdates(folder(7, 2, 5), folder(7, 2, 3, 5)), null);
 });
+
+test("LIST matches the reference and pattern, shows special-use flags, and LSUB answers as LSUB", () => {
+  const session: ImapSession = { authed: false, folder: null };
+  const folders: BridgeFolder[] = ["INBOX", "Sent", "Drafts", "Archive", "Trash"].map((name) => ({ name, messages: [] }));
+  const run = (line: string) => imapStep(session, line, "secret-pass", folders);
+  assert.deepEqual(run('a LIST "" "*"'), ["a NO login required"]);
+  run("b LOGIN bridge secret-pass");
+
+  assert.deepEqual(run('c LIST "" "*"'), [
+    '* LIST () "/" "INBOX"',
+    '* LIST (\\Sent) "/" "Sent"',
+    '* LIST (\\Drafts) "/" "Drafts"',
+    '* LIST (\\Archive) "/" "Archive"',
+    '* LIST (\\Trash) "/" "Trash"',
+    "c OK LIST",
+  ]);
+  assert.deepEqual(run('d LIST "" ""'), ['* LIST (\\Noselect) "/" ""', "d OK LIST"]);
+  assert.deepEqual(run('e LIST "" inbox'), ['* LIST () "/" "INBOX"', "e OK LIST"]);
+  assert.deepEqual(run("f LIST Se %"), ['* LIST (\\Sent) "/" "Sent"', "f OK LIST"]);
+  assert.deepEqual(run('g LIST "" "*a*"'), ['* LIST (\\Drafts) "/" "Drafts"', '* LIST (\\Archive) "/" "Archive"', '* LIST (\\Trash) "/" "Trash"', "g OK LIST"]);
+  assert.deepEqual(run('h LIST "" "Spam"'), ["h OK LIST"]);
+  assert.deepEqual(run('i LSUB "" "S*"'), ['* LSUB () "/" "Sent"', "i OK LSUB"]);
+  for (const bad of ["j LIST", 'j LIST ""', 'j LIST "" "*" extra', 'j LIST "" "open']) {
+    assert.deepEqual(run(bad), ["j BAD invalid LIST arguments"], bad);
+  }
+  // Many wildcards are matched in one pass: no backtracking.
+  assert.deepEqual(run(`k LIST "" "${"*%".repeat(5000)}z"`), ["k OK LIST"]);
+  assert.match(run("l CAPABILITY")[0]!, / SPECIAL-USE/);
+});
+
+test("LIST % stops at the hierarchy delimiter, * does not", () => {
+  const session: ImapSession = { authed: true, folder: null };
+  const folders: BridgeFolder[] = [{ name: "Work", messages: [] }, { name: "Work/2026", messages: [] }];
+  const names = (pattern: string) => imapStep(session, `a LIST "" "${pattern}"`, "secret-pass", folders).slice(0, -1);
+  assert.deepEqual(names("%"), ['* LIST () "/" "Work"']);
+  assert.deepEqual(names("*"), ['* LIST () "/" "Work"', '* LIST () "/" "Work/2026"']);
+  assert.deepEqual(names("Work/%"), ['* LIST () "/" "Work/2026"']);
+});

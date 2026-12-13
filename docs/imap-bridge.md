@@ -137,6 +137,9 @@ parentheses and other keys get `BAD`; a charset other than US-ASCII or UTF-8 get
 `FLAGS` and `EXISTS` until `DONE`. It polls `/api/bridge/sync`; the server's long poll (below) is not used yet. A
 failed poll is skipped, a refused token closes the connection, and so does a folder that was renumbered.
 
+`LIST` and `LSUB` honour the reference and pattern (`*`, `%`, and the empty pattern for the delimiter). `LIST` marks
+Sent, Drafts, Archive and Trash with their RFC 6154 special-use flags, so a client maps them to its own folders.
+
 Missing for real desktop clients: STARTTLS, `OR` in `SEARCH`, keychain storage.
 
 ## What phase 2 added (server side)

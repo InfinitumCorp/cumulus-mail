@@ -63,6 +63,52 @@ export function mailboxArgument(rest: string): { name: string; rest: string } | 
   return argument ? { name: argument.value, rest: argument.rest } : null;
 }
 
+/** RFC 6154 attributes, so a mail client files sent, deleted and archived mail where the app does. */
+const SPECIAL_USE = new Map([
+  ["Sent", "\\Sent"],
+  ["Drafts", "\\Drafts"],
+  ["Archive", "\\Archive"],
+  ["Trash", "\\Trash"],
+]);
+
+/**
+ * Whether a mailbox name matches a LIST pattern (RFC 3501 §6.3.8): `*` is any run of characters, `%` the same
+ * but not across the "/" delimiter. Case is ignored, as SELECT ignores it. One pass over the pattern, so a
+ * pattern full of wildcards cannot make matching backtrack.
+ */
+function matchesPattern(name: string, pattern: string): boolean {
+  const text = name.toLowerCase();
+  // reached[i]: the pattern read so far can match the first i characters of the name.
+  let reached = Array.from({ length: text.length + 1 }, (_, i) => i === 0);
+  for (const char of pattern.toLowerCase()) {
+    const next = reached.map(() => false);
+    for (let i = 0; i <= text.length; i += 1) {
+      if (char === "*" || char === "%") next[i] = reached[i]! || (i > 0 && next[i - 1]! && (char === "*" || text[i - 1] !== "/"));
+      else next[i] = i > 0 && reached[i - 1]! && text[i - 1] === char;
+    }
+    if (!next.includes(true)) return false;
+    reached = next;
+  }
+  return reached[text.length]!;
+}
+
+/** LIST and LSUB: `reference pattern`. Every folder counts as subscribed, so LSUB names the same ones. */
+function listResponse(tag: string, command: "LIST" | "LSUB", args: string, folders: BridgeFolder[]): string[] {
+  const reference = takeArgument(args);
+  const pattern = reference ? takeArgument(reference.rest) : null;
+  if (!reference || !pattern || pattern.rest !== "") return [`${tag} BAD invalid ${command} arguments`];
+  // An empty pattern asks only for the hierarchy delimiter and the root name.
+  if (pattern.value === "") return [`* ${command} (\\Noselect) "/" ""`, `${tag} OK ${command}`];
+  const wanted = reference.value + pattern.value;
+  const lines = folders
+    .filter((folder) => matchesPattern(folder.name, wanted))
+    .map((folder) => {
+      const attribute = command === "LIST" ? (SPECIAL_USE.get(folder.name) ?? "") : "";
+      return `* ${command} (${attribute}) "/" ${quote(folder.name)}`;
+    });
+  return [...lines, `${tag} OK ${command}`];
+}
+
 const STATUS_ITEMS = ["MESSAGES", "RECENT", "UIDNEXT", "UIDVALIDITY", "UNSEEN"];
 
 /** The STATUS item list `(MESSAGES UNSEEN ...)`, upper-cased, or null when it is malformed or has an unknown item. */
@@ -506,7 +552,7 @@ export function imapStep(
   const parsed = parseImap(line);
   if (!parsed) return ["* BAD command"];
   const { tag, command, rest } = parsed;
-  if (command === "CAPABILITY") return ["* CAPABILITY IMAP4rev1 IDLE UNSELECT", `${tag} OK CAPABILITY`];
+  if (command === "CAPABILITY") return ["* CAPABILITY IMAP4rev1 IDLE UNSELECT SPECIAL-USE", `${tag} OK CAPABILITY`];
   if (command === "NOOP") return [`${tag} OK NOOP`];
   if (command === "LOGOUT") {
     session.closed = true;
@@ -531,9 +577,7 @@ export function imapStep(
     session.idle = { tag };
     return ["+ idling"];
   }
-  if (command === "LIST" || command === "LSUB") {
-    return [...folders.map((folder) => `* LIST () "/" ${quote(folder.name)}`), `${tag} OK LIST`];
-  }
+  if (command === "LIST" || command === "LSUB") return listResponse(tag, command, rest, folders);
   if (command === "SELECT" || command === "EXAMINE" || command === "STATUS") {
     const target = mailboxArgument(rest);
     const items = target && command === "STATUS" ? statusItems(target.rest) : null;
