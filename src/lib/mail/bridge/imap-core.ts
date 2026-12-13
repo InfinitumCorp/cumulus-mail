@@ -80,7 +80,90 @@ function octetsOf(text: string): number {
 /** One requested FETCH data item (RFC 3501 §6.4.5), normalised. */
 type FetchItem =
   | { kind: "UID" | "FLAGS" | "RFC822.SIZE" | "INTERNALDATE" }
+  | { kind: "atom"; name: string; render: (mail: BridgeMail) => string }
   | { kind: "literal"; name: string; render: (mail: BridgeMail) => string };
+
+/**
+ * An IMAP nstring for a parenthesised structure (ENVELOPE). Empty is NIL. IMAP4rev1 quoted strings are 7-bit
+ * and cannot hold CR/LF, so line breaks become spaces and non-ASCII text is sent as RFC 2047 encoded-words
+ * (what a raw header would carry anyway). Quotes and backslashes are escaped, so a value cannot close the
+ * string early and inject structure.
+ */
+export function imapNString(value: string | null | undefined): string {
+  const text = (value ?? "").replace(/[\r\n]+/g, " ");
+  if (text === "") return "NIL";
+  if (/^[\x20-\x7e]*$/.test(text)) return `"${text.replace(/[\\"]/g, (c) => `\\${c}`)}"`;
+  const words: string[] = [];
+  let chunk = "";
+  for (const char of text) {
+    // Keep each encoded-word short (RFC 2047: at most 75 characters) and never split a UTF-8 sequence.
+    if (octetsOf(chunk + char) > 45) {
+      words.push(chunk);
+      chunk = "";
+    }
+    chunk += char;
+  }
+  if (chunk) words.push(chunk);
+  return `"${words.map((word) => `=?UTF-8?B?${Buffer.from(word, "utf8").toString("base64")}?=`).join(" ")}"`;
+}
+
+/** Split an address header on commas that are outside quotes and angle brackets. */
+function splitAddresses(header: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let quoted = false;
+  let angle = false;
+  for (const char of header) {
+    if (char === '"') quoted = !quoted;
+    else if (char === "<" && !quoted) angle = true;
+    else if (char === ">" && !quoted) angle = false;
+    if (char === "," && !quoted && !angle) {
+      parts.push(current);
+      current = "";
+    } else current += char;
+  }
+  parts.push(current);
+  return parts.map((part) => part.trim()).filter(Boolean).slice(0, 100);
+}
+
+/** An ENVELOPE address list: ((name adl mailbox host) ...) or NIL when the header is empty. */
+export function envelopeAddresses(header: string): string {
+  const list = splitAddresses(header.replace(/[\r\n]+/g, " ")).map((part) => {
+    const angled = /^(.*?)<([^<>]*)>\s*$/.exec(part);
+    const name = angled ? angled[1]!.trim().replace(/^"(.*)"$/, "$1").replace(/\\(.)/g, "$1") : "";
+    const address = (angled ? angled[2]! : part).trim();
+    const at = address.lastIndexOf("@");
+    const mailbox = at > 0 ? address.slice(0, at) : address;
+    const host = at > 0 ? address.slice(at + 1) : "";
+    return `(${imapNString(name)} NIL ${imapNString(mailbox)} ${imapNString(host)})`;
+  });
+  return list.length === 0 ? "NIL" : `(${list.join("")})`;
+}
+
+/**
+ * RFC 3501 §7.4.2 ENVELOPE: date, subject, from, sender, reply-to, to, cc, bcc, in-reply-to, message-id.
+ * The bridge mail model has no Date, Cc or Message-ID yet, so those are NIL; sender and reply-to default to
+ * from, as the RFC asks of servers when the headers are absent.
+ */
+export function envelope(mail: BridgeMail): string {
+  const from = envelopeAddresses(mail.from);
+  return `(NIL ${imapNString(mail.subject)} ${from} ${from} ${from} ${envelopeAddresses(mail.to)} NIL NIL NIL NIL)`;
+}
+
+/**
+ * BODY / BODYSTRUCTURE for the single-part text body this bridge serves (RFC 3501 §7.4.2): type, subtype,
+ * parameters, id, description, encoding, octets, lines. BODYSTRUCTURE adds the extension fields (md5,
+ * disposition, language, location), all NIL.
+ */
+function bodyStructure(mail: BridgeMail, extended: boolean): string {
+  const text = bodyText(mail);
+  const lines = text === "" ? 0 : text.split("\r\n").length;
+  const base = `"TEXT" "PLAIN" ("CHARSET" "UTF-8") NIL NIL "8BIT" ${octetsOf(text)} ${lines}`;
+  return `(${base}${extended ? " NIL NIL NIL NIL" : ""})`;
+}
+
+const ENVELOPE_ITEM: FetchItem = { kind: "atom", name: "ENVELOPE", render: envelope };
+const BODY_ITEM: FetchItem = { kind: "atom", name: "BODY", render: (mail) => bodyStructure(mail, false) };
 
 const HEADER_NAME = /^[A-Za-z0-9-]{1,76}$/;
 
@@ -133,6 +216,15 @@ export function parseFetchItems(spec: string): FetchItem[] | null {
       items.push({ kind: word });
     } else if (word === "FAST") {
       items.push({ kind: "FLAGS" }, { kind: "INTERNALDATE" }, { kind: "RFC822.SIZE" });
+    } else if (word === "ALL" || word === "FULL") {
+      items.push({ kind: "FLAGS" }, { kind: "INTERNALDATE" }, { kind: "RFC822.SIZE" }, ENVELOPE_ITEM);
+      if (word === "FULL") items.push(BODY_ITEM);
+    } else if (word === "ENVELOPE") {
+      items.push(ENVELOPE_ITEM);
+    } else if (word === "BODY") {
+      items.push(BODY_ITEM);
+    } else if (word === "BODYSTRUCTURE") {
+      items.push({ kind: "atom", name: "BODYSTRUCTURE", render: (mail) => bodyStructure(mail, true) });
     } else if (word === "RFC822") {
       items.push({ kind: "literal", name: "RFC822", render: fullMessage });
     } else if (word === "RFC822.HEADER") {
@@ -157,13 +249,14 @@ function fetchResponse(mail: BridgeMail, index: number, items: FetchItem[]): str
   let current = `* ${index + 1} FETCH (UID ${mail.uid}`;
   const done = new Set<string>(["UID"]);
   for (const item of items) {
-    const name = item.kind === "literal" ? item.name : item.kind;
+    const name = item.kind === "literal" || item.kind === "atom" ? item.name : item.kind;
     if (done.has(name)) continue;
     done.add(name);
     if (item.kind === "FLAGS") current += ` FLAGS (${mail.seen ? "\\Seen" : ""})`;
     else if (item.kind === "RFC822.SIZE") current += ` RFC822.SIZE ${octetsOf(fullMessage(mail))}`;
     // The bridge mail model has no arrival time yet; a fixed date keeps clients that always ask for it working.
     else if (item.kind === "INTERNALDATE") current += ` INTERNALDATE "01-Jan-1970 00:00:00 +0000"`;
+    else if (item.kind === "atom") current += ` ${item.name} ${item.render(mail)}`;
     else if (item.kind === "literal") {
       const literal = item.render(mail);
       lines.push(`${current} ${item.name} {${octetsOf(literal)}}`);

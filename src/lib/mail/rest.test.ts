@@ -157,6 +157,47 @@ test("bridge FETCH honours the item list: flags only, header fields, text, sever
   }
 });
 
+test("bridge FETCH ENVELOPE / BODY / BODYSTRUCTURE / ALL / FULL describe the message without breaking the structure", () => {
+  const mail = {
+    uid: 8,
+    subject: 'Re: "quoted" \\ ok',
+    from: '"Doe, Jane" <jane@example.com>',
+    to: "bob@example.org, Анна <anna@example.ru>",
+    body: "one\ntwo\nthree",
+    seen: false,
+    bytes: 0,
+  };
+  const inbox = [{ name: "INBOX", messages: [mail] }];
+  const session: ImapSession = { authed: true, folder: "INBOX" };
+  const step = (line: string) => imapStep(session, line, "secret-pass", inbox);
+
+  const jane = '(("Doe, Jane" NIL "jane" "example.com"))';
+  const to = `((NIL NIL "bob" "example.org")("=?UTF-8?B?${Buffer.from("Анна").toString("base64")}?=" NIL "anna" "example.ru"))`;
+  assert.deepEqual(step("g1 UID FETCH 8 (ENVELOPE)"), [
+    `* 1 FETCH (UID 8 ENVELOPE (NIL "Re: \\"quoted\\" \\\\ ok" ${jane} ${jane} ${jane} ${to} NIL NIL NIL NIL))`,
+    "g1 OK FETCH",
+  ]);
+  // Size and line count describe BODY[TEXT] exactly (CRLF line ends).
+  assert.deepEqual(step("g2 FETCH 1 (BODYSTRUCTURE)"), [
+    '* 1 FETCH (UID 8 BODYSTRUCTURE ("TEXT" "PLAIN" ("CHARSET" "UTF-8") NIL NIL "8BIT" 15 3 NIL NIL NIL NIL))',
+    "g2 OK FETCH",
+  ]);
+  assert.equal(step("g3 FETCH 1 BODY")[0], '* 1 FETCH (UID 8 BODY ("TEXT" "PLAIN" ("CHARSET" "UTF-8") NIL NIL "8BIT" 15 3))');
+  assert.match(step("g4 FETCH 1 ALL")[0]!, /^\* 1 FETCH \(UID 8 FLAGS \(\) INTERNALDATE "[^"]+" RFC822\.SIZE \d+ ENVELOPE \(NIL .*\)\)$/);
+  assert.match(step("g5 FETCH 1 FULL")[0]!, / ENVELOPE \(.*\) BODY \("TEXT" "PLAIN" .* 15 3\)\)$/);
+  // BODY (structure) and BODY[] (content) are different items and can be asked for together.
+  const mixed = step("g6 FETCH 1 (BODY BODY.PEEK[TEXT])");
+  assert.match(mixed[0]!, / BODY \("TEXT".*\) BODY\[TEXT\] \{15\}$/);
+  assert.equal(mixed[1], "one\r\ntwo\r\nthree)");
+
+  // Non-ASCII subjects become encoded-words, and a CRLF in a decoded header cannot start a new response line.
+  const hostile = [{ name: "INBOX", messages: [{ ...mail, subject: "Привет\r\n* 2 FETCH (UID 99)", from: "", to: "" }] }];
+  const lines = imapStep(session, "g7 FETCH 1 ENVELOPE", "secret-pass", hostile);
+  assert.equal(lines.length, 2);
+  assert.match(lines[0]!, /^\* 1 FETCH \(UID 8 ENVELOPE \(NIL "=\?UTF-8\?B\?[A-Za-z0-9+/=]+\?=" NIL NIL NIL NIL NIL NIL NIL NIL\)\)$/);
+  assert.equal(/[^\x20-\x7e]/.test(lines[0]!), false, "the structure line is 7-bit");
+});
+
 test("bridge UID sub-commands are not all answered as FETCH, and FETCH needs a selected mailbox", () => {
   const inbox = [{ name: "INBOX", messages: [{ uid: 5, subject: "s", from: "a@example.com", to: "b@example.com", body: "x", seen: false, bytes: 0 }] }];
   const session: ImapSession = { authed: true, folder: "INBOX" };
