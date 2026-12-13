@@ -114,8 +114,10 @@ refused, so the token goes nowhere else.
 `bridge/client.ts` serves INBOX, Sent, Drafts, Archive and Trash (not Quarantine, not custom folders). `SELECT`
 or `EXAMINE` brings the folder up to date (changes only, after the first read) and reports the server's
 UIDVALIDITY and UIDNEXT. `STATUS` (MESSAGES, RECENT, UIDNEXT, UIDVALIDITY, UNSEEN) refreshes a folder the same
-way without selecting it. `LOGIN` and mailbox names may be quoted (`\"` and `\\` escapes); `{n}` literals are
-not accepted.
+way without selecting it. `LOGIN` and mailbox names may be quoted (`\"` and `\\` escapes) or sent as `{n}`
+literals (also `SEARCH` words). The bridge answers `+` and reads exactly `n` octets; before login only `LOGIN`
+gets the `+`, and `APPEND` never does. A literal may not hold CR, LF or NUL, a command with its literals may not
+pass 64 KB, and non-synchronizing `{n+}` literals close the connection.
 
 Connection limits (`bridge/local-server.ts`): 20 connections at once; a client has one minute to log in; an idle
 client is dropped after 30 minutes; the third wrong password, `LOGOUT` or a line over 64 KB closes the
@@ -128,10 +130,10 @@ the server cannot be reached the last copy is served; a refused token serves not
 
 `SEARCH` and `UID SEARCH` run on the connection's copy: `ALL`, the flag keys, sequence sets, `UID`, `FROM`,
 `TO`, `SUBJECT`, `BODY`, `TEXT` (case-insensitive substring), `SINCE`, `BEFORE`, `ON` and `NOT`. `OR`,
-parentheses, other keys and `{n}` literals get `BAD`; a charset other than US-ASCII or UTF-8 gets
+parentheses and other keys get `BAD`; a charset other than US-ASCII or UTF-8 gets
 `NO [BADCHARSET]`. `CHECK`, `CLOSE` and `UNSELECT` work; `CLOSE` expunges nothing.
 
-Missing for real desktop clients: STARTTLS, `IDLE`, literals, `OR` in `SEARCH`, keychain storage.
+Missing for real desktop clients: STARTTLS, `IDLE`, `OR` in `SEARCH`, keychain storage.
 
 ## What phase 2 added (server side)
 

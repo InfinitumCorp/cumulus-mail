@@ -7,7 +7,10 @@ import { bridgeConnection, type BridgeMailbox } from "./client.ts";
 import { parseImap } from "./imap-core.ts";
 
 export const LOCAL_LIMITS = {
-  /** An IMAP command line longer than this closes the connection instead of growing the buffer forever. */
+  /**
+   * Octets in one command, literals included. A longer line closes the connection instead of growing the buffer
+   * forever; a literal that would pass it is refused before it is sent.
+   */
   maxLine: 64 * 1024,
   /** Mail clients open a handful of connections; far beyond that is a runaway local program. */
   maxConnections: 20,
@@ -72,36 +75,89 @@ export function createLocalImapServer(mailbox: BridgeMailbox, password: string, 
     socket.setTimeout(limits.idleMs, () => hangUp("* BYE idle timeout"));
     // A client that resets the connection must not take the whole bridge down (unhandled 'error').
     socket.on("error", () => socket.destroy());
-    // Decode across packets: a UTF-8 character (a SEARCH word) may be split between two.
-    socket.setEncoding("utf8");
     socket.write("* OK Cumulus Mail bridge\r\n");
-    let buffer = "";
-    // Lines are answered in order: a SELECT waits for the server before the next command is read.
+    // Bytes, not text: a literal is counted in octets, and a UTF-8 character may be split between two packets.
+    let buffer: Buffer = Buffer.alloc(0);
+    // The command being put together from lines and literals.
+    let command = "";
+    let octets = 0;
+    let literal: number | null = null;
+    let badLiteral = false;
+    const reset = () => {
+      command = "";
+      octets = 0;
+      badLiteral = false;
+    };
+    const gone = () => ending || socket.destroyed;
+
+    /** A complete command: answer it, after its turn when it is a password guess. */
+    async function answer(line: string): Promise<void> {
+      const guess = !step.session.authed && parseImap(line)?.command === "LOGIN";
+      const replies = await (guess ? loginTurn(step, line, gone) : step(line));
+      if (gone()) return;
+      for (const reply of replies) socket.write(`${reply}\r\n`);
+      if (step.session.authed) clearTimeout(login);
+      if (step.session.closed) hangUp();
+    }
+
+    /** Use up what has arrived: whole literals and whole lines, in order. */
+    async function drain(): Promise<void> {
+      while (!gone()) {
+        if (literal !== null) {
+          if (buffer.length < literal) return;
+          const value = buffer.toString("utf8", 0, literal);
+          buffer = buffer.subarray(literal);
+          octets += literal;
+          literal = null;
+          // Handed on as a quoted string, which cannot hold these.
+          if (/[\r\n\0]/.test(value)) badLiteral = true;
+          else command += `"${value.replace(/["\\]/g, "\\$&")}"`;
+          continue;
+        }
+        const end = buffer.indexOf("\n");
+        if (end < 0) {
+          if (octets + buffer.length > limits.maxLine) hangUp("* BYE line too long");
+          return;
+        }
+        const line = buffer.toString("utf8", 0, end).replace(/\r$/, "");
+        buffer = buffer.subarray(end + 1);
+        octets += end;
+        const marker = / \{(\d{1,10})(\+?)\}$/.exec(line);
+        // `{n+}` (LITERAL+) is not offered, and its octets must never be read as commands.
+        if (marker?.[2]) return hangUp("* BYE non-synchronizing literals are not supported");
+        command += marker ? line.slice(0, marker.index + 1) : line;
+        const parsed = parseImap(command + (marker ? "{}" : ""));
+        // The go-ahead is only for a command that may use it: nothing but LOGIN before login, and never APPEND,
+        // which is refused here without the client sending the message.
+        const wanted = marker && parsed && (step.session.authed ? parsed.command !== "APPEND" : parsed.command === "LOGIN");
+        if (marker && wanted) {
+          const size = Number(marker[1]);
+          if (badLiteral || octets + size > limits.maxLine) {
+            socket.write(`${parsed.tag} BAD ${badLiteral ? "invalid literal" : "literal too large"}\r\n`);
+            reset();
+          } else {
+            literal = size;
+            socket.write("+ Ready\r\n");
+          }
+          continue;
+        }
+        const complete = marker ? `${command}{${marker[1]}}` : command;
+        const tag = badLiteral ? parseImap(complete)?.tag : undefined;
+        reset();
+        if (tag) socket.write(`${tag} BAD invalid literal\r\n`);
+        else await answer(complete);
+      }
+    }
+
+    // In order: a SELECT waits for the server before the next command is read.
     let queue = Promise.resolve();
-    socket.on("data", (chunk) => {
-      buffer += chunk;
-      const lines = buffer.split("\n");
-      buffer = lines.pop() ?? "";
-      const tooLong = buffer.length > limits.maxLine;
-      if (tooLong) buffer = "";
+    socket.on("data", (chunk: Buffer) => {
+      buffer = Buffer.concat([buffer, chunk]);
       socket.pause();
       queue = queue
         .then(async () => {
-          const gone = () => ending || socket.destroyed;
-          for (const line of lines) {
-            if (gone()) return;
-            const guess = !step.session.authed && parseImap(line)?.command === "LOGIN";
-            const replies = await (guess ? loginTurn(step, line, gone) : step(line));
-            if (gone()) return;
-            for (const reply of replies) socket.write(`${reply}\r\n`);
-            if (step.session.authed) clearTimeout(login);
-            if (step.session.closed) {
-              hangUp();
-              return;
-            }
-          }
-          if (tooLong) hangUp("* BYE line too long");
-          else socket.resume();
+          await drain();
+          if (!gone()) socket.resume();
         })
         .catch(() => {
           socket.destroy();

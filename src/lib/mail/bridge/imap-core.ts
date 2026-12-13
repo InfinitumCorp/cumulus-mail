@@ -27,8 +27,9 @@ function quote(value: string): string {
 
 /**
  * The first argument of a command line and what follows it: a quoted string (RFC 3501 §9: only `\"` and `\\`
- * are escapes) or a bare word. Null for nothing, an unterminated or badly escaped string, a `{n}` literal
- * (not served), or a quoted string that runs into the next argument.
+ * are escapes) or a bare word. Null for nothing, an unterminated or badly escaped string, a `{n}` marker (the
+ * socket side replaces a literal with a quoted string before the line gets here), or a quoted string that runs
+ * into the next argument.
  */
 function takeArgument(text: string): { value: string; rest: string } | null {
   const input = text.trimStart();
