@@ -44,6 +44,8 @@ user's machine. **Owner decision B1** below.
 - `SELECT` / `EXAMINE` (EXAMINE semantics either way), `STATUS`.
 - `UID FETCH` of `FLAGS`, `ENVELOPE`, `BODYSTRUCTURE`, `BODY.PEEK[...]`, `RFC822.SIZE`, `INTERNALDATE`.
   `\Seen` is reported, not changed.
+- `INTERNALDATE`, the `ENVELOPE` date and the `Date:` header come from the message time (`at`, ISO 8601 with a
+  zone), shown in UTC. Without a usable time `INTERNALDATE` is the epoch and the date is `NIL`.
 - `UID SEARCH` mapped to S5. `IDLE` by polling S3 every 60 s.
 - Every write command (`STORE`, `COPY`, `MOVE`, `APPEND`, `EXPUNGE`, `CREATE`, `DELETE`, `RENAME`) answers
   `NO [CANNOT] read-only bridge`.

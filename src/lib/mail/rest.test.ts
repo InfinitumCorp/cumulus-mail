@@ -232,3 +232,25 @@ test("provider import stays off until its switch is on (its callback route does 
   assert.equal(importConfigured("google", { ...google, MAIL_PROVIDER_IMPORT: "on" }), true);
   assert.equal(importConfigured("microsoft", { MAIL_PROVIDER_IMPORT: "on" }), false);
 });
+
+test("bridge FETCH: the message time drives INTERNALDATE, the ENVELOPE date and the Date header", () => {
+  const base = { uid: 4, subject: "s", from: "a@example.com", to: "b@example.com", body: "x", seen: false, bytes: 0 };
+  const session: ImapSession = { authed: true, folder: "INBOX" };
+  const step = (line: string, at?: string) => imapStep(session, line, "secret-pass", [{ name: "INBOX", messages: [{ ...base, at }] }]);
+
+  // An offset is converted to UTC; a single-digit day is zero-padded.
+  const at = "2026-12-05T02:30:09.500+03:00";
+  assert.equal(step("h1 FETCH 1 INTERNALDATE", at)[0], '* 1 FETCH (UID 4 INTERNALDATE "04-Dec-2026 23:30:09 +0000")');
+  assert.match(step("h2 FETCH 1 ENVELOPE", at)[0]!, /ENVELOPE \("Fri, 04 Dec 2026 23:30:09 \+0000" "s" /);
+  const header = step("h3 FETCH 1 (BODY.PEEK[HEADER.FIELDS (DATE)])", at);
+  assert.equal(header[1], "Date: Fri, 04 Dec 2026 23:30:09 +0000\r\n\r\n)");
+  const full = step("h4 FETCH 1 BODY[]", at)[1]!.slice(0, -1);
+  assert.equal(step("h5 FETCH 1 RFC822.SIZE", at)[0], `* 1 FETCH (UID 4 RFC822.SIZE ${new TextEncoder().encode(full).byteLength})`);
+
+  // Missing, zone-less, out-of-range or hostile values are not echoed: epoch INTERNALDATE, NIL date, no header.
+  for (const bad of [undefined, "", "2026-12-05T02:30:09", "1969-12-31T23:59:59Z", "2026-13-05T02:30:09Z", '2026-12-05T02:30:09Z"\r\n* 9 FETCH']) {
+    assert.equal(step("h6 FETCH 1 INTERNALDATE", bad)[0], '* 1 FETCH (UID 4 INTERNALDATE "01-Jan-1970 00:00:00 +0000")', String(bad));
+    assert.match(step("h7 FETCH 1 ENVELOPE", bad)[0]!, /ENVELOPE \(NIL "s" /, String(bad));
+    assert.match(step("h8 FETCH 1 BODY[HEADER]", bad)[1]!, /^From: /, String(bad));
+  }
+});

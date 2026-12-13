@@ -1,7 +1,7 @@
 /** IMAP4rev1 subset for the local bridge. Loopback only. Reads the mailbox the token can see. */
 
 export type BridgeFolder = { name: string; messages: BridgeMail[] };
-export type BridgeMail = { uid: number; subject: string; from: string; to: string; body: string; seen: boolean; bytes: number };
+export type BridgeMail = { uid: number; subject: string; from: string; to: string; body: string; seen: boolean; bytes: number; at?: string };
 
 export type ImapSession = { authed: boolean; folder: string | null };
 
@@ -48,12 +48,49 @@ function sequenceSet(set: string, max: number): Array<[number, number]> {
   return ranges;
 }
 
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+/** The app's message time (`MailMessage.at`): ISO 8601 with a time zone, so it never depends on the host's zone. */
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/**
+ * The message time in UTC, or null when it is absent or unusable. Only years 1970-9999: IMAP dates have
+ * exactly four year digits.
+ */
+function messageTime(mail: BridgeMail): { weekday: string; day: string; month: string; year: number; clock: string } | null {
+  if (!mail.at || !ISO_TIME.test(mail.at)) return null;
+  const date = new Date(mail.at);
+  const year = date.getUTCFullYear();
+  if (!(year >= 1970 && year <= 9999)) return null;
+  return {
+    weekday: WEEKDAYS[date.getUTCDay()]!,
+    day: String(date.getUTCDate()).padStart(2, "0"),
+    month: MONTHS[date.getUTCMonth()]!,
+    year,
+    clock: date.toISOString().slice(11, 19),
+  };
+}
+
+/** The RFC 5322 Date value ("Sun, 13 Dec 2026 13:30:00 +0000"), or "" without a usable time. */
+function dateHeader(mail: BridgeMail): string {
+  const time = messageTime(mail);
+  return time ? `${time.weekday}, ${time.day} ${time.month} ${time.year} ${time.clock} +0000` : "";
+}
+
+/** The IMAP INTERNALDATE date-time. A message without a usable time gets the epoch, as clients require a value. */
+function internalDate(mail: BridgeMail): string {
+  const time = messageTime(mail);
+  return time ? `${time.day}-${time.month}-${time.year} ${time.clock} +0000` : "01-Jan-1970 00:00:00 +0000";
+}
+
 /** The message's header fields, each on one line. */
 function headerFields(mail: BridgeMail): Array<[string, string]> {
   // A header field cannot carry a line break: a decoded encoded-word ("=?utf-8?b?...?=") holding CRLF
   // would otherwise add a forged header (a second From:) to the message the mail client shows.
   const field = (value: string) => value.replace(/[\r\n]+/g, " ");
+  const date = dateHeader(mail);
   return [
+    ...(date ? [["Date", date] as [string, string]] : []),
     ["From", field(mail.from)],
     ["To", field(mail.to)],
     ["Subject", field(mail.subject)],
@@ -142,12 +179,12 @@ export function envelopeAddresses(header: string): string {
 
 /**
  * RFC 3501 §7.4.2 ENVELOPE: date, subject, from, sender, reply-to, to, cc, bcc, in-reply-to, message-id.
- * The bridge mail model has no Date, Cc or Message-ID yet, so those are NIL; sender and reply-to default to
+ * The bridge mail model has no Cc or Message-ID yet, so those are NIL; sender and reply-to default to
  * from, as the RFC asks of servers when the headers are absent.
  */
 export function envelope(mail: BridgeMail): string {
   const from = envelopeAddresses(mail.from);
-  return `(NIL ${imapNString(mail.subject)} ${from} ${from} ${from} ${envelopeAddresses(mail.to)} NIL NIL NIL NIL)`;
+  return `(${imapNString(dateHeader(mail))} ${imapNString(mail.subject)} ${from} ${from} ${from} ${envelopeAddresses(mail.to)} NIL NIL NIL NIL)`;
 }
 
 /**
@@ -254,8 +291,7 @@ function fetchResponse(mail: BridgeMail, index: number, items: FetchItem[]): str
     done.add(name);
     if (item.kind === "FLAGS") current += ` FLAGS (${mail.seen ? "\\Seen" : ""})`;
     else if (item.kind === "RFC822.SIZE") current += ` RFC822.SIZE ${octetsOf(fullMessage(mail))}`;
-    // The bridge mail model has no arrival time yet; a fixed date keeps clients that always ask for it working.
-    else if (item.kind === "INTERNALDATE") current += ` INTERNALDATE "01-Jan-1970 00:00:00 +0000"`;
+    else if (item.kind === "INTERNALDATE") current += ` INTERNALDATE "${internalDate(mail)}"`;
     else if (item.kind === "atom") current += ` ${item.name} ${item.render(mail)}`;
     else if (item.kind === "literal") {
       const literal = item.render(mail);
