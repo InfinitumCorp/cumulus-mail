@@ -22,6 +22,7 @@ import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
 import { Route as ApiBillingWebhookRouteImport } from './routes/api/billing/webhook'
 import { Route as ApiBridgeAppendRouteImport } from './routes/api/bridge/append'
 import { Route as ApiBridgeIdleRouteImport } from './routes/api/bridge/idle'
+import { Route as ApiBridgeMessagesRouteImport } from './routes/api/bridge/messages'
 import { Route as ApiBridgeMoveRouteImport } from './routes/api/bridge/move'
 import { Route as ApiBridgeSyncRouteImport } from './routes/api/bridge/sync'
 import { Route as ApiCalendarTokenRouteImport } from './routes/api/calendar/$token'
@@ -95,6 +96,11 @@ const ApiBridgeIdleRoute = ApiBridgeIdleRouteImport.update({
   path: '/api/bridge/idle',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiBridgeMessagesRoute = ApiBridgeMessagesRouteImport.update({
+  id: '/api/bridge/messages',
+  path: '/api/bridge/messages',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiBridgeMoveRoute = ApiBridgeMoveRouteImport.update({
   id: '/api/bridge/move',
   path: '/api/bridge/move',
@@ -146,6 +152,7 @@ export interface FileRoutesByFullPath {
   '/api/billing/webhook': typeof ApiBillingWebhookRoute
   '/api/bridge/append': typeof ApiBridgeAppendRoute
   '/api/bridge/idle': typeof ApiBridgeIdleRoute
+  '/api/bridge/messages': typeof ApiBridgeMessagesRoute
   '/api/bridge/move': typeof ApiBridgeMoveRoute
   '/api/bridge/sync': typeof ApiBridgeSyncRoute
   '/api/calendar/$token': typeof ApiCalendarTokenRoute
@@ -168,6 +175,7 @@ export interface FileRoutesByTo {
   '/api/billing/webhook': typeof ApiBillingWebhookRoute
   '/api/bridge/append': typeof ApiBridgeAppendRoute
   '/api/bridge/idle': typeof ApiBridgeIdleRoute
+  '/api/bridge/messages': typeof ApiBridgeMessagesRoute
   '/api/bridge/move': typeof ApiBridgeMoveRoute
   '/api/bridge/sync': typeof ApiBridgeSyncRoute
   '/api/calendar/$token': typeof ApiCalendarTokenRoute
@@ -191,6 +199,7 @@ export interface FileRoutesById {
   '/api/billing/webhook': typeof ApiBillingWebhookRoute
   '/api/bridge/append': typeof ApiBridgeAppendRoute
   '/api/bridge/idle': typeof ApiBridgeIdleRoute
+  '/api/bridge/messages': typeof ApiBridgeMessagesRoute
   '/api/bridge/move': typeof ApiBridgeMoveRoute
   '/api/bridge/sync': typeof ApiBridgeSyncRoute
   '/api/calendar/$token': typeof ApiCalendarTokenRoute
@@ -215,6 +224,7 @@ export interface FileRouteTypes {
     | '/api/billing/webhook'
     | '/api/bridge/append'
     | '/api/bridge/idle'
+    | '/api/bridge/messages'
     | '/api/bridge/move'
     | '/api/bridge/sync'
     | '/api/calendar/$token'
@@ -237,6 +247,7 @@ export interface FileRouteTypes {
     | '/api/billing/webhook'
     | '/api/bridge/append'
     | '/api/bridge/idle'
+    | '/api/bridge/messages'
     | '/api/bridge/move'
     | '/api/bridge/sync'
     | '/api/calendar/$token'
@@ -259,6 +270,7 @@ export interface FileRouteTypes {
     | '/api/billing/webhook'
     | '/api/bridge/append'
     | '/api/bridge/idle'
+    | '/api/bridge/messages'
     | '/api/bridge/move'
     | '/api/bridge/sync'
     | '/api/calendar/$token'
@@ -282,6 +294,7 @@ export interface RootRouteChildren {
   ApiBillingWebhookRoute: typeof ApiBillingWebhookRoute
   ApiBridgeAppendRoute: typeof ApiBridgeAppendRoute
   ApiBridgeIdleRoute: typeof ApiBridgeIdleRoute
+  ApiBridgeMessagesRoute: typeof ApiBridgeMessagesRoute
   ApiBridgeMoveRoute: typeof ApiBridgeMoveRoute
   ApiBridgeSyncRoute: typeof ApiBridgeSyncRoute
   ApiCalendarTokenRoute: typeof ApiCalendarTokenRoute
@@ -384,6 +397,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiBridgeIdleRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/bridge/messages': {
+      id: '/api/bridge/messages'
+      path: '/api/bridge/messages'
+      fullPath: '/api/bridge/messages'
+      preLoaderRoute: typeof ApiBridgeMessagesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/bridge/move': {
       id: '/api/bridge/move'
       path: '/api/bridge/move'
@@ -450,6 +470,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiBillingWebhookRoute: ApiBillingWebhookRoute,
   ApiBridgeAppendRoute: ApiBridgeAppendRoute,
   ApiBridgeIdleRoute: ApiBridgeIdleRoute,
+  ApiBridgeMessagesRoute: ApiBridgeMessagesRoute,
   ApiBridgeMoveRoute: ApiBridgeMoveRoute,
   ApiBridgeSyncRoute: ApiBridgeSyncRoute,
   ApiCalendarTokenRoute: ApiCalendarTokenRoute,

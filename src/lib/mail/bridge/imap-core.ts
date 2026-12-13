@@ -1,7 +1,7 @@
 /** IMAP4rev1 subset for the local bridge. Loopback only. Reads the mailbox the token can see. */
 
-export type BridgeFolder = { name: string; messages: BridgeMail[] };
-export type BridgeMail = { uid: number; subject: string; from: string; to: string; body: string; seen: boolean; bytes: number };
+export type BridgeFolder = { name: string; messages: BridgeMail[]; uidvalidity?: number };
+export type BridgeMail = { uid: number; subject: string; from: string; to: string; body: string; seen: boolean; bytes: number; at?: string };
 
 export type ImapSession = { authed: boolean; folder: string | null };
 
@@ -48,22 +48,259 @@ function sequenceSet(set: string, max: number): Array<[number, number]> {
   return ranges;
 }
 
-/** One `* n FETCH (...)` response: the message as a literal, then the closing parenthesis. */
-function fetchResponse(mail: BridgeMail, index: number): string[] {
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+/** The app's message time (`MailMessage.at`): ISO 8601 with a time zone, so it never depends on the host's zone. */
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/**
+ * The message time in UTC, or null when it is absent or unusable. Only years 1970-9999: IMAP dates have
+ * exactly four year digits.
+ */
+function messageTime(mail: BridgeMail): { weekday: string; day: string; month: string; year: number; clock: string } | null {
+  if (!mail.at || !ISO_TIME.test(mail.at)) return null;
+  const date = new Date(mail.at);
+  const year = date.getUTCFullYear();
+  if (!(year >= 1970 && year <= 9999)) return null;
+  return {
+    weekday: WEEKDAYS[date.getUTCDay()]!,
+    day: String(date.getUTCDate()).padStart(2, "0"),
+    month: MONTHS[date.getUTCMonth()]!,
+    year,
+    clock: date.toISOString().slice(11, 19),
+  };
+}
+
+/** The RFC 5322 Date value ("Sun, 13 Dec 2026 13:30:00 +0000"), or "" without a usable time. */
+function dateHeader(mail: BridgeMail): string {
+  const time = messageTime(mail);
+  return time ? `${time.weekday}, ${time.day} ${time.month} ${time.year} ${time.clock} +0000` : "";
+}
+
+/** The IMAP INTERNALDATE date-time. A message without a usable time gets the epoch, as clients require a value. */
+function internalDate(mail: BridgeMail): string {
+  const time = messageTime(mail);
+  return time ? `${time.day}-${time.month}-${time.year} ${time.clock} +0000` : "01-Jan-1970 00:00:00 +0000";
+}
+
+/** The message's header fields, each on one line. */
+function headerFields(mail: BridgeMail): Array<[string, string]> {
   // A header field cannot carry a line break: a decoded encoded-word ("=?utf-8?b?...?=") holding CRLF
   // would otherwise add a forged header (a second From:) to the message the mail client shows.
   const field = (value: string) => value.replace(/[\r\n]+/g, " ");
-  const body = mail.body.replace(/\r?\n/g, "\r\n");
-  const literal = `From: ${field(mail.from)}\r\nTo: ${field(mail.to)}\r\nSubject: ${field(mail.subject)}\r\n\r\n${body}`;
-  // An IMAP literal {n} counts octets. `literal.length` counts UTF-16 units, so any non-ASCII text made
-  // the client read the wrong number of bytes, and the rest of a crafted message as IMAP responses.
-  const octets = new TextEncoder().encode(literal).byteLength;
+  const date = dateHeader(mail);
   return [
-    `* ${index + 1} FETCH (UID ${mail.uid} FLAGS (${mail.seen ? "\\Seen" : ""}) RFC822.SIZE ${octets} BODY[] {${octets}}`,
-    // The response continues right after the literal's last octet: a line break there would end the
-    // FETCH response early and leave a stray ")" line for the client to choke on.
-    `${literal})`,
+    ...(date ? [["Date", date] as [string, string]] : []),
+    ["From", field(mail.from)],
+    ["To", field(mail.to)],
+    ["Subject", field(mail.subject)],
   ];
+}
+
+function headerBlock(fields: Array<[string, string]>): string {
+  return `${fields.map(([name, value]) => `${name}: ${value}\r\n`).join("")}\r\n`;
+}
+
+function bodyText(mail: BridgeMail): string {
+  return mail.body.replace(/\r?\n/g, "\r\n");
+}
+
+function fullMessage(mail: BridgeMail): string {
+  return `${headerBlock(headerFields(mail))}${bodyText(mail)}`;
+}
+
+/** An IMAP literal {n} counts octets, not UTF-16 units: non-ASCII text would otherwise desync the client. */
+function octetsOf(text: string): number {
+  return new TextEncoder().encode(text).byteLength;
+}
+
+/** One requested FETCH data item (RFC 3501 §6.4.5), normalised. */
+type FetchItem =
+  | { kind: "UID" | "FLAGS" | "RFC822.SIZE" | "INTERNALDATE" }
+  | { kind: "atom"; name: string; render: (mail: BridgeMail) => string }
+  | { kind: "literal"; name: string; render: (mail: BridgeMail) => string };
+
+/**
+ * An IMAP nstring for a parenthesised structure (ENVELOPE). Empty is NIL. IMAP4rev1 quoted strings are 7-bit
+ * and cannot hold CR/LF, so line breaks become spaces and non-ASCII text is sent as RFC 2047 encoded-words
+ * (what a raw header would carry anyway). Quotes and backslashes are escaped, so a value cannot close the
+ * string early and inject structure.
+ */
+export function imapNString(value: string | null | undefined): string {
+  const text = (value ?? "").replace(/[\r\n]+/g, " ");
+  if (text === "") return "NIL";
+  if (/^[\x20-\x7e]*$/.test(text)) return `"${text.replace(/[\\"]/g, (c) => `\\${c}`)}"`;
+  const words: string[] = [];
+  let chunk = "";
+  for (const char of text) {
+    // Keep each encoded-word short (RFC 2047: at most 75 characters) and never split a UTF-8 sequence.
+    if (octetsOf(chunk + char) > 45) {
+      words.push(chunk);
+      chunk = "";
+    }
+    chunk += char;
+  }
+  if (chunk) words.push(chunk);
+  return `"${words.map((word) => `=?UTF-8?B?${Buffer.from(word, "utf8").toString("base64")}?=`).join(" ")}"`;
+}
+
+/** Split an address header on commas that are outside quotes and angle brackets. */
+function splitAddresses(header: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let quoted = false;
+  let angle = false;
+  for (const char of header) {
+    if (char === '"') quoted = !quoted;
+    else if (char === "<" && !quoted) angle = true;
+    else if (char === ">" && !quoted) angle = false;
+    if (char === "," && !quoted && !angle) {
+      parts.push(current);
+      current = "";
+    } else current += char;
+  }
+  parts.push(current);
+  return parts.map((part) => part.trim()).filter(Boolean).slice(0, 100);
+}
+
+/** An ENVELOPE address list: ((name adl mailbox host) ...) or NIL when the header is empty. */
+export function envelopeAddresses(header: string): string {
+  const list = splitAddresses(header.replace(/[\r\n]+/g, " ")).map((part) => {
+    const angled = /^(.*?)<([^<>]*)>\s*$/.exec(part);
+    const name = angled ? angled[1]!.trim().replace(/^"(.*)"$/, "$1").replace(/\\(.)/g, "$1") : "";
+    const address = (angled ? angled[2]! : part).trim();
+    const at = address.lastIndexOf("@");
+    const mailbox = at > 0 ? address.slice(0, at) : address;
+    const host = at > 0 ? address.slice(at + 1) : "";
+    return `(${imapNString(name)} NIL ${imapNString(mailbox)} ${imapNString(host)})`;
+  });
+  return list.length === 0 ? "NIL" : `(${list.join("")})`;
+}
+
+/**
+ * RFC 3501 §7.4.2 ENVELOPE: date, subject, from, sender, reply-to, to, cc, bcc, in-reply-to, message-id.
+ * The bridge mail model has no Cc or Message-ID yet, so those are NIL; sender and reply-to default to
+ * from, as the RFC asks of servers when the headers are absent.
+ */
+export function envelope(mail: BridgeMail): string {
+  const from = envelopeAddresses(mail.from);
+  return `(${imapNString(dateHeader(mail))} ${imapNString(mail.subject)} ${from} ${from} ${from} ${envelopeAddresses(mail.to)} NIL NIL NIL NIL)`;
+}
+
+/**
+ * BODY / BODYSTRUCTURE for the single-part text body this bridge serves (RFC 3501 §7.4.2): type, subtype,
+ * parameters, id, description, encoding, octets, lines. BODYSTRUCTURE adds the extension fields (md5,
+ * disposition, language, location), all NIL.
+ */
+function bodyStructure(mail: BridgeMail, extended: boolean): string {
+  const text = bodyText(mail);
+  const lines = text === "" ? 0 : text.split("\r\n").length;
+  const base = `"TEXT" "PLAIN" ("CHARSET" "UTF-8") NIL NIL "8BIT" ${octetsOf(text)} ${lines}`;
+  return `(${base}${extended ? " NIL NIL NIL NIL" : ""})`;
+}
+
+const ENVELOPE_ITEM: FetchItem = { kind: "atom", name: "ENVELOPE", render: envelope };
+const BODY_ITEM: FetchItem = { kind: "atom", name: "BODY", render: (mail) => bodyStructure(mail, false) };
+
+const HEADER_NAME = /^[A-Za-z0-9-]{1,76}$/;
+
+/** A BODY[section] / BODY.PEEK[section] item, or null when the section is not one this bridge serves. */
+function bodySection(section: string): FetchItem | null {
+  const upper = section.toUpperCase();
+  if (upper === "") return { kind: "literal", name: "BODY[]", render: fullMessage };
+  if (upper === "HEADER") return { kind: "literal", name: "BODY[HEADER]", render: (mail) => headerBlock(headerFields(mail)) };
+  if (upper === "TEXT") return { kind: "literal", name: "BODY[TEXT]", render: bodyText };
+  const fields = /^HEADER\.FIELDS(\.NOT)?\s+\(([^()]*)\)$/i.exec(section);
+  if (!fields) return null;
+  const names = fields[2]!.trim().split(/\s+/).filter(Boolean);
+  // The names are echoed back in the response: only plain header names, so nothing can break out of it.
+  if (names.length === 0 || names.length > 50 || !names.every((name) => HEADER_NAME.test(name))) return null;
+  const wanted = new Set(names.map((name) => name.toLowerCase()));
+  const not = Boolean(fields[1]);
+  const label = `BODY[HEADER.FIELDS${not ? ".NOT" : ""} (${names.map((name) => name.toUpperCase()).join(" ")})]`;
+  return {
+    kind: "literal",
+    name: label,
+    render: (mail) => headerBlock(headerFields(mail).filter(([name]) => wanted.has(name.toLowerCase()) !== not)),
+  };
+}
+
+/**
+ * The FETCH item list: one item or a parenthesised list, plus the FAST macro. Returns null when any item is
+ * unknown or malformed, so the client gets BAD instead of a response that silently lacks what it asked for.
+ * Partial fetches (`BODY[]<0.1024>`) are refused: slicing octets could split a UTF-8 character.
+ */
+export function parseFetchItems(spec: string): FetchItem[] | null {
+  let text = spec.trim();
+  if (text.startsWith("(")) {
+    if (!text.endsWith(")")) return null;
+    text = text.slice(1, -1).trim();
+  }
+  if (text === "" || text.length > 1000) return null;
+  const items: FetchItem[] = [];
+  const token = /\s*(BODY(?:\.PEEK)?\[([^\]]*)\](<[^>]*>)?|[A-Za-z0-9.]+)/iy;
+  let match: RegExpExecArray | null;
+  let consumed = 0;
+  while (consumed < text.length && (match = token.exec(text))) {
+    consumed = token.lastIndex;
+    const word = match[1]!.toUpperCase();
+    if (match[2] !== undefined) {
+      if (match[3] !== undefined) return null;
+      const item = bodySection(match[2]);
+      if (!item) return null;
+      items.push(item);
+    } else if (word === "UID" || word === "FLAGS" || word === "RFC822.SIZE" || word === "INTERNALDATE") {
+      items.push({ kind: word });
+    } else if (word === "FAST") {
+      items.push({ kind: "FLAGS" }, { kind: "INTERNALDATE" }, { kind: "RFC822.SIZE" });
+    } else if (word === "ALL" || word === "FULL") {
+      items.push({ kind: "FLAGS" }, { kind: "INTERNALDATE" }, { kind: "RFC822.SIZE" }, ENVELOPE_ITEM);
+      if (word === "FULL") items.push(BODY_ITEM);
+    } else if (word === "ENVELOPE") {
+      items.push(ENVELOPE_ITEM);
+    } else if (word === "BODY") {
+      items.push(BODY_ITEM);
+    } else if (word === "BODYSTRUCTURE") {
+      items.push({ kind: "atom", name: "BODYSTRUCTURE", render: (mail) => bodyStructure(mail, true) });
+    } else if (word === "RFC822") {
+      items.push({ kind: "literal", name: "RFC822", render: fullMessage });
+    } else if (word === "RFC822.HEADER") {
+      items.push({ kind: "literal", name: "RFC822.HEADER", render: (mail) => headerBlock(headerFields(mail)) });
+    } else if (word === "RFC822.TEXT") {
+      items.push({ kind: "literal", name: "RFC822.TEXT", render: bodyText });
+    } else {
+      return null;
+    }
+  }
+  if (consumed !== text.length || items.length === 0) return null;
+  return items;
+}
+
+/**
+ * One `* n FETCH (...)` response holding the requested items. UID always comes first (RFC 3501 requires it
+ * for UID FETCH, and it is harmless otherwise). Each literal's text continues on the line after its {n}; the
+ * response continues right after the literal's last octet, so the closing parenthesis sits on that same line.
+ */
+function fetchResponse(mail: BridgeMail, index: number, items: FetchItem[]): string[] {
+  const lines: string[] = [];
+  let current = `* ${index + 1} FETCH (UID ${mail.uid}`;
+  const done = new Set<string>(["UID"]);
+  for (const item of items) {
+    const name = item.kind === "literal" || item.kind === "atom" ? item.name : item.kind;
+    if (done.has(name)) continue;
+    done.add(name);
+    if (item.kind === "FLAGS") current += ` FLAGS (${mail.seen ? "\\Seen" : ""})`;
+    else if (item.kind === "RFC822.SIZE") current += ` RFC822.SIZE ${octetsOf(fullMessage(mail))}`;
+    else if (item.kind === "INTERNALDATE") current += ` INTERNALDATE "${internalDate(mail)}"`;
+    else if (item.kind === "atom") current += ` ${item.name} ${item.render(mail)}`;
+    else if (item.kind === "literal") {
+      const literal = item.render(mail);
+      lines.push(`${current} ${item.name} {${octetsOf(literal)}}`);
+      current = literal;
+    }
+  }
+  lines.push(`${current})`);
+  return lines;
 }
 
 export function imapStep(
@@ -93,21 +330,30 @@ export function imapStep(
     const folder = folders.find((item) => item.name.toLowerCase() === name.toLowerCase());
     if (!folder) return [`${tag} NO no such mailbox`];
     session.folder = folder.name;
-    return [`* ${folder.messages.length} EXISTS`, `* OK [UIDVALIDITY 1]`, `${tag} OK [READ-ONLY] ${command}`];
+    return [`* ${folder.messages.length} EXISTS`, `* OK [UIDVALIDITY ${folder.uidvalidity || 1}]`, `${tag} OK [READ-ONLY] ${command}`];
   }
   const selected = folders.find((item) => item.name === session.folder);
-  if ((command === "FETCH" || command === "UID") && selected) {
-    // `UID FETCH 1:* (...)` arrives as command UID with rest "FETCH 1:* (...)"; `FETCH 2,4:6 (...)` as rest "2,4:6 (...)".
+  if (command === "UID") {
+    // `UID FETCH 1:* (...)` arrives as command UID with rest "FETCH 1:* (...)". Only the sub-command decides
+    // what happens: `UID SEARCH` or `UID STORE` must not be answered as a FETCH.
+    const sub = /^([A-Za-z]+)/.exec(rest)?.[1]?.toUpperCase() ?? "";
+    if (["STORE", "COPY", "MOVE", "EXPUNGE"].includes(sub)) return [`${tag} NO [CANNOT] read-only bridge`];
+    if (sub !== "FETCH") return [`${tag} BAD unsupported UID command`];
+  }
+  if (command === "FETCH" || command === "UID") {
+    if (!selected) return [`${tag} BAD no mailbox selected`];
     // A plain FETCH names message sequence numbers (RFC 3501 §6.4.5), a UID FETCH names UIDs; either may be a
     // sequence set (RFC 3501 §9: n, a:b, a:*, comma lists), answered with one FETCH response per message.
-    const set = command === "UID" ? /^FETCH\s+(\S+)/i.exec(rest)?.[1] : /^(\S+)/.exec(rest)?.[1];
+    const args = /^(?:FETCH\s+)?(\S+)\s+(.+)$/i.exec(command === "UID" ? rest : `FETCH ${rest}`);
+    const items = args ? parseFetchItems(args[2]!) : null;
+    if (!args || !items) return [`${tag} BAD invalid FETCH arguments`];
     const max = command === "UID" ? selected.messages.reduce((top, item) => Math.max(top, item.uid), 0) : selected.messages.length;
-    const ranges = sequenceSet(set ?? "", max);
+    const ranges = sequenceSet(args[1]!, max);
     // An unknown UID or sequence number returns nothing, never another message.
     const lines: string[] = [];
     selected.messages.forEach((mail, index) => {
       const key = command === "UID" ? mail.uid : index + 1;
-      if (ranges.some(([low, high]) => key >= low && key <= high)) lines.push(...fetchResponse(mail, index));
+      if (ranges.some(([low, high]) => key >= low && key <= high)) lines.push(...fetchResponse(mail, index, items));
     });
     return [...lines, `${tag} OK FETCH`];
   }

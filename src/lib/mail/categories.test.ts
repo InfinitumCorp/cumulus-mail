@@ -219,7 +219,9 @@ test("a public-looking name that resolves to a private or metadata address is re
   await assertPublicHost("ok.example", async () => ["1.1.1.1"]);
 });
 
-test("one-click on Node connects to the address that was checked, not a second DNS answer", async () => {
+// Bounded: if the request is routed anywhere but the pinned address (e.g. an environment proxy), the local
+// server never sees the hello; that must fail the test, not hang the whole suite.
+test("one-click on Node connects to the address that was checked, not a second DNS answer", { timeout: 15_000 }, async () => {
   const { pinnedLookup, nodePinnedPost } = await import("./categories.ts");
   const v4: unknown[] = [];
   pinnedLookup("93.184.216.34")("x.example", { all: true }, (...args) => v4.push(args));

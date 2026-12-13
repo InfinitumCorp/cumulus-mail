@@ -82,3 +82,57 @@ test("an uploaded key's S2K settings are never run when they could be expensive"
   });
   assert.equal(await privateKeyIsLocked(many.privateKey), false, "too many subkeys: refused like an open key");
 });
+
+// Bounded: if the request goes anywhere but the pinned address the local server never sees the hello; that
+// must fail the test, not hang the suite.
+test(
+  "WKD pinned GET never uses the global https agent (an env proxy would re-resolve the name)",
+  { timeout: 15_000 },
+  async () => {
+    const https = (await import("node:https")).default;
+    const net = await import("node:net");
+    const { pinnedGet } = await import("./pgp-keys.ts");
+    const original = https.globalAgent;
+    // Stand-in for NODE_USE_ENV_PROXY: a global agent that would hand the request to a proxy.
+    let globalUsed = 0;
+    const proxied = new https.Agent();
+    (proxied as unknown as { createConnection: () => never }).createConnection = () => {
+      globalUsed++;
+      throw new Error("routed through the global (proxy) agent");
+    };
+    https.globalAgent = proxied;
+    try {
+      const hello = await new Promise<string>((resolve, reject) => {
+        const server = net.createServer((socket) => {
+          socket.once("data", (chunk) => {
+            resolve(chunk.toString("latin1"));
+            socket.destroy();
+            server.close();
+          });
+        });
+        server.listen(0, "127.0.0.1", () => {
+          const port = (server.address() as { port: number }).port;
+          pinnedGet(
+            `https://openpgpkey.rebind.example:${port}/k`,
+            "127.0.0.1",
+            64_000,
+            AbortSignal.timeout(5_000),
+          ).then(
+            () => reject(new Error("expected the TLS handshake to fail")),
+            (error: Error) => {
+              if (globalUsed) {
+                server.close();
+                reject(error);
+              }
+            },
+          );
+        });
+      });
+      // The hello lands on the checked address and still names the URL's host (SNI), so TLS checks the right name.
+      assert.match(hello, /openpgpkey\.rebind\.example/);
+      assert.equal(globalUsed, 0);
+    } finally {
+      https.globalAgent = original;
+    }
+  },
+);

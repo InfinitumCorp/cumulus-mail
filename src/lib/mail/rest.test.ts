@@ -119,6 +119,97 @@ test("bridge FETCH: a sequence set (1:*, lists, ranges) answers one FETCH per me
   assert.equal(imapStep(session, "c8 UID FETCH 1:* (FLAGS)", "secret-pass", inbox).at(-1), "c8 OK FETCH");
 });
 
+test("bridge FETCH honours the item list: flags only, header fields, text, several literals", () => {
+  const inbox = [{ name: "INBOX", messages: [{ uid: 5, subject: "Привет", from: "a@example.com", to: "b@example.com", body: "line1\nline2", seen: true, bytes: 0 }] }];
+  const session: ImapSession = { authed: true, folder: "INBOX" };
+  const step = (line: string) => imapStep(session, line, "secret-pass", inbox);
+
+  // Flags only: one line, no body literal.
+  assert.deepEqual(step("d1 UID FETCH 5 (UID FLAGS)"), ["* 1 FETCH (UID 5 FLAGS (\\Seen))", "d1 OK FETCH"]);
+  // A single item without parentheses, and UID is added even when not asked for.
+  assert.deepEqual(step("d2 FETCH 1 FLAGS"), ["* 1 FETCH (UID 5 FLAGS (\\Seen))", "d2 OK FETCH"]);
+  // RFC822.SIZE counts the octets of the whole message.
+  const full = step("d3 FETCH 1 (BODY.PEEK[])");
+  assert.match(full[0]!, /BODY\[\] \{\d+\}$/, "BODY.PEEK[] is answered as BODY[]");
+  const fullOctets = new TextEncoder().encode(full[1]!.slice(0, -1)).byteLength;
+  assert.deepEqual(step("d4 FETCH 1 (RFC822.SIZE)"), [`* 1 FETCH (UID 5 RFC822.SIZE ${fullOctets})`, "d4 OK FETCH"]);
+  // FAST = FLAGS INTERNALDATE RFC822.SIZE.
+  assert.match(step("d5 FETCH 1 FAST")[0]!, /^\* 1 FETCH \(UID 5 FLAGS \(\\Seen\) INTERNALDATE "[^"]+" RFC822\.SIZE \d+\)$/);
+
+  // HEADER.FIELDS keeps only the named headers (any case), .NOT drops them.
+  const fields = step("d6 UID FETCH 5 (FLAGS BODY.PEEK[HEADER.FIELDS (subject from)])");
+  assert.match(fields[0]!, /^\* 1 FETCH \(UID 5 FLAGS \(\\Seen\) BODY\[HEADER\.FIELDS \(SUBJECT FROM\)\] \{\d+\}$/);
+  assert.equal(fields[1], "From: a@example.com\r\nSubject: Привет\r\n\r\n)");
+  assert.equal(Number(/\{(\d+)\}$/.exec(fields[0]!)?.[1]), new TextEncoder().encode(fields[1]!.slice(0, -1)).byteLength);
+  assert.equal(step("d7 FETCH 1 (BODY[HEADER.FIELDS.NOT (Subject)])")[1], "From: a@example.com\r\nTo: b@example.com\r\n\r\n)");
+
+  // Two literals in one response: the second item follows the first literal on the same line.
+  const both = step("d8 FETCH 1 (BODY[HEADER] BODY[TEXT])");
+  assert.equal(both.length, 4);
+  assert.match(both[0]!, /BODY\[HEADER\] \{\d+\}$/);
+  assert.match(both[1]!, /^From: a@example\.com\r\nTo: b@example\.com\r\nSubject: Привет\r\n\r\n BODY\[TEXT\] \{12\}$/);
+  assert.equal(both[2], "line1\r\nline2)");
+  assert.equal(step("d9 FETCH 1 RFC822.TEXT")[1], "line1\r\nline2)");
+
+  // Unknown, malformed, partial or injected items are refused rather than half answered.
+  for (const bad of ["(FLAGS NOPE)", "(BODY[]<0.10>)", "(BODY[MIME])", "(FLAGS", "", "(BODY[HEADER.FIELDS (X)\"])", "(BODY[HEADER.FIELDS ()])"]) {
+    assert.deepEqual(step(`e1 FETCH 1 ${bad}`.trimEnd()), ["e1 BAD invalid FETCH arguments"], bad);
+  }
+});
+
+test("bridge FETCH ENVELOPE / BODY / BODYSTRUCTURE / ALL / FULL describe the message without breaking the structure", () => {
+  const mail = {
+    uid: 8,
+    subject: 'Re: "quoted" \\ ok',
+    from: '"Doe, Jane" <jane@example.com>',
+    to: "bob@example.org, Анна <anna@example.ru>",
+    body: "one\ntwo\nthree",
+    seen: false,
+    bytes: 0,
+  };
+  const inbox = [{ name: "INBOX", messages: [mail] }];
+  const session: ImapSession = { authed: true, folder: "INBOX" };
+  const step = (line: string) => imapStep(session, line, "secret-pass", inbox);
+
+  const jane = '(("Doe, Jane" NIL "jane" "example.com"))';
+  const to = `((NIL NIL "bob" "example.org")("=?UTF-8?B?${Buffer.from("Анна").toString("base64")}?=" NIL "anna" "example.ru"))`;
+  assert.deepEqual(step("g1 UID FETCH 8 (ENVELOPE)"), [
+    `* 1 FETCH (UID 8 ENVELOPE (NIL "Re: \\"quoted\\" \\\\ ok" ${jane} ${jane} ${jane} ${to} NIL NIL NIL NIL))`,
+    "g1 OK FETCH",
+  ]);
+  // Size and line count describe BODY[TEXT] exactly (CRLF line ends).
+  assert.deepEqual(step("g2 FETCH 1 (BODYSTRUCTURE)"), [
+    '* 1 FETCH (UID 8 BODYSTRUCTURE ("TEXT" "PLAIN" ("CHARSET" "UTF-8") NIL NIL "8BIT" 15 3 NIL NIL NIL NIL))',
+    "g2 OK FETCH",
+  ]);
+  assert.equal(step("g3 FETCH 1 BODY")[0], '* 1 FETCH (UID 8 BODY ("TEXT" "PLAIN" ("CHARSET" "UTF-8") NIL NIL "8BIT" 15 3))');
+  assert.match(step("g4 FETCH 1 ALL")[0]!, /^\* 1 FETCH \(UID 8 FLAGS \(\) INTERNALDATE "[^"]+" RFC822\.SIZE \d+ ENVELOPE \(NIL .*\)\)$/);
+  assert.match(step("g5 FETCH 1 FULL")[0]!, / ENVELOPE \(.*\) BODY \("TEXT" "PLAIN" .* 15 3\)\)$/);
+  // BODY (structure) and BODY[] (content) are different items and can be asked for together.
+  const mixed = step("g6 FETCH 1 (BODY BODY.PEEK[TEXT])");
+  assert.match(mixed[0]!, / BODY \("TEXT".*\) BODY\[TEXT\] \{15\}$/);
+  assert.equal(mixed[1], "one\r\ntwo\r\nthree)");
+
+  // Non-ASCII subjects become encoded-words, and a CRLF in a decoded header cannot start a new response line.
+  const hostile = [{ name: "INBOX", messages: [{ ...mail, subject: "Привет\r\n* 2 FETCH (UID 99)", from: "", to: "" }] }];
+  const lines = imapStep(session, "g7 FETCH 1 ENVELOPE", "secret-pass", hostile);
+  assert.equal(lines.length, 2);
+  assert.match(lines[0]!, /^\* 1 FETCH \(UID 8 ENVELOPE \(NIL "=\?UTF-8\?B\?[A-Za-z0-9+/=]+\?=" NIL NIL NIL NIL NIL NIL NIL NIL\)\)$/);
+  assert.equal(/[^\x20-\x7e]/.test(lines[0]!), false, "the structure line is 7-bit");
+});
+
+test("bridge UID sub-commands are not all answered as FETCH, and FETCH needs a selected mailbox", () => {
+  const inbox = [{ name: "INBOX", messages: [{ uid: 5, subject: "s", from: "a@example.com", to: "b@example.com", body: "x", seen: false, bytes: 0 }] }];
+  const session: ImapSession = { authed: true, folder: "INBOX" };
+  assert.deepEqual(imapStep(session, "f1 UID STORE 5 +FLAGS (\\Seen)", "secret-pass", inbox), ["f1 NO [CANNOT] read-only bridge"]);
+  assert.deepEqual(imapStep(session, "f2 UID SEARCH ALL", "secret-pass", inbox), ["f2 BAD unsupported UID command"]);
+  assert.deepEqual(imapStep(session, "f3 UID", "secret-pass", inbox), ["f3 BAD unsupported UID command"]);
+  assert.deepEqual(imapStep(session, "f4 uid fetch 5 (flags)", "secret-pass", inbox), ["* 1 FETCH (UID 5 FLAGS ())", "f4 OK FETCH"]);
+  const none: ImapSession = { authed: true, folder: null };
+  assert.deepEqual(imapStep(none, "f5 FETCH 1 (FLAGS)", "secret-pass", inbox), ["f5 BAD no mailbox selected"]);
+  assert.deepEqual(imapStep(none, "f6 UID FETCH 1 (FLAGS)", "secret-pass", inbox), ["f6 BAD no mailbox selected"]);
+});
+
 test("an offline mailbox round-trips and a wrong passphrase does not open it", async () => {
   const sealed = await sealOffline('{"messages":[]}', "passphrase-ada");
   assert.equal(sealed.includes("messages"), false);
@@ -140,4 +231,26 @@ test("provider import stays off until its switch is on (its callback route does 
   assert.equal(importConfigured("google", google), false, "client ids alone do not send people to a 404");
   assert.equal(importConfigured("google", { ...google, MAIL_PROVIDER_IMPORT: "on" }), true);
   assert.equal(importConfigured("microsoft", { MAIL_PROVIDER_IMPORT: "on" }), false);
+});
+
+test("bridge FETCH: the message time drives INTERNALDATE, the ENVELOPE date and the Date header", () => {
+  const base = { uid: 4, subject: "s", from: "a@example.com", to: "b@example.com", body: "x", seen: false, bytes: 0 };
+  const session: ImapSession = { authed: true, folder: "INBOX" };
+  const step = (line: string, at?: string) => imapStep(session, line, "secret-pass", [{ name: "INBOX", messages: [{ ...base, at }] }]);
+
+  // An offset is converted to UTC; a single-digit day is zero-padded.
+  const at = "2026-12-05T02:30:09.500+03:00";
+  assert.equal(step("h1 FETCH 1 INTERNALDATE", at)[0], '* 1 FETCH (UID 4 INTERNALDATE "04-Dec-2026 23:30:09 +0000")');
+  assert.match(step("h2 FETCH 1 ENVELOPE", at)[0]!, /ENVELOPE \("Fri, 04 Dec 2026 23:30:09 \+0000" "s" /);
+  const header = step("h3 FETCH 1 (BODY.PEEK[HEADER.FIELDS (DATE)])", at);
+  assert.equal(header[1], "Date: Fri, 04 Dec 2026 23:30:09 +0000\r\n\r\n)");
+  const full = step("h4 FETCH 1 BODY[]", at)[1]!.slice(0, -1);
+  assert.equal(step("h5 FETCH 1 RFC822.SIZE", at)[0], `* 1 FETCH (UID 4 RFC822.SIZE ${new TextEncoder().encode(full).byteLength})`);
+
+  // Missing, zone-less, out-of-range or hostile values are not echoed: epoch INTERNALDATE, NIL date, no header.
+  for (const bad of [undefined, "", "2026-12-05T02:30:09", "1969-12-31T23:59:59Z", "2026-13-05T02:30:09Z", '2026-12-05T02:30:09Z"\r\n* 9 FETCH']) {
+    assert.equal(step("h6 FETCH 1 INTERNALDATE", bad)[0], '* 1 FETCH (UID 4 INTERNALDATE "01-Jan-1970 00:00:00 +0000")', String(bad));
+    assert.match(step("h7 FETCH 1 ENVELOPE", bad)[0]!, /ENVELOPE \(NIL "s" /, String(bad));
+    assert.match(step("h8 FETCH 1 BODY[HEADER]", bad)[1]!, /^From: /, String(bad));
+  }
 });
