@@ -180,10 +180,10 @@ export function bridgeConnection(mailbox: BridgeMailbox, password: string, repor
   const session: ImapSession = { authed: false, folder: null };
   const folders: BridgeFolder[] = BRIDGE_MAILBOXES.map(([name]) => ({ name, messages: [] }));
 
-  return async function step(line: string): Promise<string[]> {
+  async function step(line: string): Promise<string[]> {
     const parsed = parseImap(line);
     // Nothing is asked of the server for a client that has not logged in.
-    if (session.authed && parsed && ["SELECT", "EXAMINE", "STATUS"].includes(parsed.command)) {
+    if (session.authed && !session.closed && parsed && ["SELECT", "EXAMINE", "STATUS"].includes(parsed.command)) {
       const status = parsed.command === "STATUS";
       const wanted = mailboxArgument(parsed.rest)?.name.toLowerCase();
       const index = BRIDGE_MAILBOXES.findIndex(([name]) => name.toLowerCase() === wanted);
@@ -209,5 +209,8 @@ export function bridgeConnection(mailbox: BridgeMailbox, password: string, repor
       }
     }
     return imapStep(session, line, password, folders);
-  };
+  }
+
+  /** `session` is for the socket owner: whether the client has logged in, and whether to hang up. */
+  return Object.assign(step, { session: session as Readonly<ImapSession> });
 }

@@ -115,7 +115,13 @@ refused, so the token goes nowhere else.
 or `EXAMINE` brings the folder up to date (changes only, after the first read) and reports the server's
 UIDVALIDITY and UIDNEXT. `STATUS` (MESSAGES, RECENT, UIDNEXT, UIDVALIDITY, UNSEEN) refreshes a folder the same
 way without selecting it. `LOGIN` and mailbox names may be quoted (`\"` and `\\` escapes); `{n}` literals are
-not accepted. Each connection keeps the copy it selected until it selects again. A rate limit is waited out. If
+not accepted.
+
+Connection limits (`bridge/local-server.ts`): 20 connections at once; a client has one minute to log in; an idle
+client is dropped after 30 minutes; the third wrong password, `LOGOUT` or a line over 64 KB closes the
+connection. Reconnecting is not throttled, so use a long random bridge password.
+
+Each connection keeps the copy it selected until it selects again. A rate limit is waited out. If
 the server cannot be reached the last copy is served; a refused token serves nothing. The cache is in memory.
 
 `SEARCH` and `UID SEARCH` run on the connection's copy: `ALL`, the flag keys, sequence sets, `UID`, `FROM`,

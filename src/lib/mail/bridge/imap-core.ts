@@ -3,7 +3,11 @@
 export type BridgeFolder = { name: string; messages: BridgeMail[]; uidvalidity?: number; uidnext?: number };
 export type BridgeMail = { uid: number; subject: string; from: string; to: string; body: string; seen: boolean; bytes: number; at?: string };
 
-export type ImapSession = { authed: boolean; folder: string | null };
+/** `failures` counts wrong passwords on this connection; `closed` tells the socket owner to hang up. */
+export type ImapSession = { authed: boolean; folder: string | null; failures?: number; closed?: boolean };
+
+/** Wrong passwords allowed on one connection before the bridge hangs up. */
+export const MAX_LOGIN_FAILURES = 3;
 
 export function assertLoopback(host: string): void {
   if (host !== "127.0.0.1" && host !== "::1" && host !== "localhost") {
@@ -464,17 +468,27 @@ export function imapStep(
   password: string,
   folders: BridgeFolder[],
 ): string[] {
+  // Nothing is answered after LOGOUT or a hang-up, not even to lines already sent behind it.
+  if (session.closed) return [];
   const parsed = parseImap(line);
   if (!parsed) return ["* BAD command"];
   const { tag, command, rest } = parsed;
   if (command === "CAPABILITY") return ["* CAPABILITY IMAP4rev1 UNSELECT", `${tag} OK CAPABILITY`];
   if (command === "NOOP") return [`${tag} OK NOOP`];
-  if (command === "LOGOUT") return ["* BYE", `${tag} OK LOGOUT`];
+  if (command === "LOGOUT") {
+    session.closed = true;
+    return ["* BYE", `${tag} OK LOGOUT`];
+  }
   if (command === "LOGIN") {
     const user = takeArgument(rest);
     const offered = user ? takeArgument(user.rest) : null;
     if (!offered || offered.rest !== "") return [`${tag} BAD invalid LOGIN arguments`];
-    if (!sameSecret(offered.value, password)) return [`${tag} NO LOGIN`];
+    if (!sameSecret(offered.value, password)) {
+      session.failures = (session.failures ?? 0) + 1;
+      if (session.failures < MAX_LOGIN_FAILURES) return [`${tag} NO LOGIN`];
+      session.closed = true;
+      return [`${tag} NO LOGIN`, "* BYE too many failed logins"];
+    }
     session.authed = true;
     return [`${tag} OK LOGIN`];
   }
