@@ -193,3 +193,77 @@ test("local bridge: wrong passwords sent as literals count like any other", boun
   }
   assert.ok((await client.closed).includes("* BYE too many failed logins"));
 });
+
+test("local bridge: IDLE pushes updates until DONE, and polls no more after it", bounded, async (t) => {
+  const mail = (uid: number) => ({ uid, subject: "s", from: "a@example.test", to: "b@example.test", body: "x", seen: false, bytes: 1 });
+  let count = 1;
+  let refreshed = 0;
+  const server = createLocalImapServer(
+    {
+      refresh: async () => void (refreshed += 1),
+      snapshot: () => ({ uidvalidity: 7, uidnext: count + 1, messages: Array.from({ length: count }, (_, i) => mail(i + 1)) }),
+    },
+    PASSWORD,
+    { idlePollMs: 50 },
+  );
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const socket = net.connect((server.address() as net.AddressInfo).port, "127.0.0.1");
+  t.after(() => {
+    socket.destroy();
+    server.close();
+  });
+  let text = "";
+  socket.setEncoding("utf8");
+  socket.on("data", (chunk) => (text += chunk));
+  const until = async (part: string) => {
+    while (!text.includes(part)) await new Promise((resolve) => setTimeout(resolve, 10));
+  };
+  socket.write(`a LOGIN me ${PASSWORD}\r\nb SELECT INBOX\r\nc IDLE\r\n`);
+  await until("+ idling");
+  count = 2;
+  await until("* 2 EXISTS");
+  socket.write("DONE\r\n");
+  await until("c OK IDLE");
+  const after = refreshed;
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(refreshed, after);
+  // A second IDLE polls again.
+  socket.write("d IDLE\r\n");
+  count = 3;
+  await until("* 3 EXISTS");
+});
+
+test("local bridge: a poll still running across DONE does not start a second polling loop", bounded, async (t) => {
+  let refreshed = 0;
+  let release = () => {};
+  const server = createLocalImapServer(
+    {
+      // The first call is SELECT's, the second is a poll that hangs until released.
+      refresh: async () => {
+        refreshed += 1;
+        if (refreshed === 2) await new Promise<void>((resolve) => (release = resolve));
+      },
+      snapshot: () => ({ uidvalidity: 7, uidnext: 1, messages: [] }),
+    },
+    PASSWORD,
+    { idlePollMs: 200 },
+  );
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const socket = net.connect((server.address() as net.AddressInfo).port, "127.0.0.1");
+  t.after(() => {
+    socket.destroy();
+    server.close();
+  });
+  let text = "";
+  socket.setEncoding("utf8");
+  socket.on("data", (chunk) => (text += chunk));
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  socket.write(`a LOGIN me ${PASSWORD}\r\nb SELECT INBOX\r\nc IDLE\r\n`);
+  while (refreshed < 2) await wait(10);
+  socket.write("DONE\r\nd IDLE\r\n");
+  while (!text.includes("c OK IDLE\r\n+ idling")) await wait(10);
+  release();
+  await wait(1_000);
+  // One loop makes about 5 calls in this second, two loops about 10.
+  assert.ok(refreshed >= 4 && refreshed <= 8, String(refreshed));
+});

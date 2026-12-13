@@ -3,8 +3,11 @@
 export type BridgeFolder = { name: string; messages: BridgeMail[]; uidvalidity?: number; uidnext?: number };
 export type BridgeMail = { uid: number; subject: string; from: string; to: string; body: string; seen: boolean; bytes: number; at?: string };
 
-/** `failures` counts wrong passwords on this connection; `closed` tells the socket owner to hang up. */
-export type ImapSession = { authed: boolean; folder: string | null; failures?: number; closed?: boolean };
+/**
+ * `failures` counts wrong passwords on this connection; `closed` tells the socket owner to hang up. `idle` is
+ * set from IDLE until the client's next line, and is a new object for every IDLE.
+ */
+export type ImapSession = { authed: boolean; folder: string | null; failures?: number; closed?: boolean; idle?: { tag: string } };
 
 /** Wrong passwords allowed on one connection before the bridge hangs up. */
 export const MAX_LOGIN_FAILURES = 3;
@@ -460,6 +463,29 @@ function searchResponse(tag: string, messages: BridgeMail[], args: string, byUid
 }
 
 /**
+ * The untagged responses that take a client from `before` to `after`, two copies of one folder in UID order:
+ * EXPUNGE (highest sequence number first, so the lower ones stay valid), changed FLAGS, then EXISTS. Null when
+ * no responses can say it: the folder was renumbered, or a message appeared below one the client already has.
+ */
+export function folderUpdates(before: BridgeFolder, after: BridgeFolder): string[] | null {
+  if (before.uidvalidity !== after.uidvalidity) return null;
+  const remaining = new Set(after.messages.map((mail) => mail.uid));
+  const lines: string[] = [];
+  for (let i = before.messages.length - 1; i >= 0; i -= 1) {
+    if (!remaining.has(before.messages[i]!.uid)) lines.push(`* ${i + 1} EXPUNGE`);
+  }
+  const kept = before.messages.filter((mail) => remaining.has(mail.uid));
+  // Both are in UID order, so the messages the client has must be the first ones of the new copy.
+  if (kept.some((mail, i) => after.messages[i]!.uid !== mail.uid)) return null;
+  kept.forEach((mail, i) => {
+    const now = after.messages[i]!;
+    if (now.seen !== mail.seen) lines.push(`* ${i + 1} FETCH (UID ${now.uid} FLAGS (${now.seen ? "\\Seen" : ""}))`);
+  });
+  if (after.messages.length > kept.length) lines.push(`* ${after.messages.length} EXISTS`);
+  return lines;
+}
+
+/**
  * One client line in, zero or more server lines out.
  * LOGIN checks the local bridge password. It is not the Cumulus ID password and not the mailbox key.
  */
@@ -471,10 +497,16 @@ export function imapStep(
 ): string[] {
   // Nothing is answered after LOGOUT or a hang-up, not even to lines already sent behind it.
   if (session.closed) return [];
+  if (session.idle) {
+    // RFC 2177: the only thing a client may send while idling is DONE.
+    const { tag } = session.idle;
+    session.idle = undefined;
+    return [line.trim().toUpperCase() === "DONE" ? `${tag} OK IDLE` : `${tag} BAD expected DONE`];
+  }
   const parsed = parseImap(line);
   if (!parsed) return ["* BAD command"];
   const { tag, command, rest } = parsed;
-  if (command === "CAPABILITY") return ["* CAPABILITY IMAP4rev1 UNSELECT", `${tag} OK CAPABILITY`];
+  if (command === "CAPABILITY") return ["* CAPABILITY IMAP4rev1 IDLE UNSELECT", `${tag} OK CAPABILITY`];
   if (command === "NOOP") return [`${tag} OK NOOP`];
   if (command === "LOGOUT") {
     session.closed = true;
@@ -494,6 +526,11 @@ export function imapStep(
     return [`${tag} OK LOGIN`];
   }
   if (!session.authed) return [`${tag} NO login required`];
+  if (command === "IDLE") {
+    if (rest !== "") return [`${tag} BAD invalid IDLE arguments`];
+    session.idle = { tag };
+    return ["+ idling"];
+  }
   if (command === "LIST" || command === "LSUB") {
     return [...folders.map((folder) => `* LIST () "/" ${quote(folder.name)}`), `${tag} OK LIST`];
   }

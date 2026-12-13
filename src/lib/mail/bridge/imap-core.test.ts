@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { imapStep, type BridgeFolder, type BridgeMail, type ImapSession } from "./imap-core.ts";
+import { folderUpdates, imapStep, type BridgeFolder, type BridgeMail, type ImapSession } from "./imap-core.ts";
 
 const PASSWORD = 'pa ss"wo\\rd';
 
@@ -105,4 +105,26 @@ test("imap: CHECK, CLOSE and UNSELECT need a mailbox; CLOSE and UNSELECT only de
     assert.deepEqual(run(session, `c ${command}`), [`c OK ${command}`]);
     assert.equal(session.folder, null);
   }
+});
+
+test("imap: IDLE needs a login, takes only DONE, and is advertised", () => {
+  const session: ImapSession = { authed: false, folder: null };
+  assert.match(run(session, "a CAPABILITY")[0]!, / IDLE /);
+  assert.deepEqual(run(session, "a IDLE"), ["a NO login required"]);
+  session.authed = true;
+  assert.deepEqual(run(session, "a IDLE now"), ["a BAD invalid IDLE arguments"]);
+  assert.deepEqual(run(session, "b IDLE"), ["+ idling"]);
+  assert.deepEqual(run(session, "c LOGOUT"), ["b BAD expected DONE"]);
+  assert.equal(session.closed, undefined);
+  assert.deepEqual(run(session, "d IDLE"), ["+ idling"]);
+  assert.deepEqual(run(session, "DONE"), ["d OK IDLE"]);
+  assert.equal(session.idle, undefined);
+});
+
+test("imap: folderUpdates refuses changes that sequence numbers cannot express", () => {
+  const folder = (uidvalidity: number, ...uids: number[]): BridgeFolder => ({ name: "INBOX", uidvalidity, messages: uids.map((uid) => mail(uid, false)) });
+  assert.deepEqual(folderUpdates(folder(7, 1, 2, 3, 4), folder(7, 2, 4)), ["* 3 EXPUNGE", "* 1 EXPUNGE"]);
+  assert.deepEqual(folderUpdates(folder(7, 1), folder(7, 1)), []);
+  assert.equal(folderUpdates(folder(7, 1), folder(8, 1)), null);
+  assert.equal(folderUpdates(folder(7, 2, 5), folder(7, 2, 3, 5)), null);
 });

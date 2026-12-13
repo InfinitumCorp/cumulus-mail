@@ -18,6 +18,8 @@ export const LOCAL_LIMITS = {
   loginMs: 60_000,
   /** RFC 3501 §5.4: an idle client may be dropped after no less than 30 minutes. */
   idleMs: 30 * 60_000,
+  /** How often an idling client's folder is brought up to date. Each time is one or more server calls. */
+  idlePollMs: 30_000,
   /** Wrong passwords, over all connections, before LOGIN is slowed down. */
   freeFailures: 5,
   /** Then the wait before each LOGIN, one at a time. maxConnections of these must fit inside loginMs. */
@@ -90,6 +92,34 @@ export function createLocalImapServer(mailbox: BridgeMailbox, password: string, 
     };
     const gone = () => ending || socket.destroyed;
 
+    // Outside the command queue, so that a slow server never holds up DONE.
+    let polling: NodeJS.Timeout | undefined;
+    // Kept across IDLEs: a client that ends and restarts IDLE neither postpones the next poll nor hurries it.
+    let polled = Date.now();
+    const stopPolling = () => {
+      clearTimeout(polling);
+      polling = undefined;
+    };
+    socket.once("close", stopPolling);
+    function watch(): void {
+      if (polling || gone() || !step.session.idle) return;
+      const timer = setTimeout(() => {
+        polled = Date.now();
+        void step
+          .poll()
+          .then((updates) => {
+            // DONE came while this one was running: the next IDLE has its own timer, and there is nothing to say.
+            if (polling !== timer || gone()) return;
+            polling = undefined;
+            for (const update of updates) socket.write(`${update}\r\n`);
+            if (step.session.closed) hangUp();
+            else watch();
+          })
+          .catch(() => socket.destroy());
+      }, Math.max(0, polled + limits.idlePollMs - Date.now()));
+      polling = timer;
+    }
+
     /** A complete command: answer it, after its turn when it is a password guess. */
     async function answer(line: string): Promise<void> {
       const guess = !step.session.authed && parseImap(line)?.command === "LOGIN";
@@ -98,6 +128,8 @@ export function createLocalImapServer(mailbox: BridgeMailbox, password: string, 
       for (const reply of replies) socket.write(`${reply}\r\n`);
       if (step.session.authed) clearTimeout(login);
       if (step.session.closed) hangUp();
+      else if (step.session.idle) watch();
+      else stopPolling();
     }
 
     /** Use up what has arrived: whole literals and whole lines, in order. */

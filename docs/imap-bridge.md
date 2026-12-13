@@ -133,7 +133,11 @@ the server cannot be reached the last copy is served; a refused token serves not
 parentheses and other keys get `BAD`; a charset other than US-ASCII or UTF-8 gets
 `NO [BADCHARSET]`. `CHECK`, `CLOSE` and `UNSELECT` work; `CLOSE` expunges nothing.
 
-Missing for real desktop clients: STARTTLS, `IDLE`, `OR` in `SEARCH`, keychain storage.
+`IDLE` (RFC 2177) brings the selected folder up to date every 30 seconds and reports `EXPUNGE`, changed
+`FLAGS` and `EXISTS` until `DONE`. It polls `/api/bridge/sync`; the server's long poll (below) is not used yet. A
+failed poll is skipped, a refused token closes the connection, and so does a folder that was renumbered.
+
+Missing for real desktop clients: STARTTLS, `OR` in `SEARCH`, keychain storage.
 
 ## What phase 2 added (server side)
 

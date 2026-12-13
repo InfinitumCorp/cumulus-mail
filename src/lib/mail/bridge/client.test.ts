@@ -175,3 +175,40 @@ test("bridge client: STATUS sees new mail without renumbering the selected folde
     await harness.close();
   }
 });
+
+test("bridge client: while idling, poll() reports expunged, read and new mail until DONE", async () => {
+  const { harness, add, mailbox, fail } = await setup();
+  try {
+    for (const id of ["m1", "m2", "m3"]) await add(id);
+    const step = bridgeConnection(mailbox, PASSWORD);
+    await step(`a LOGIN bridge ${PASSWORD}`);
+    await step("b SELECT INBOX");
+    assert.deepEqual(await step.poll(), [], "nothing is reported outside IDLE");
+    assert.deepEqual(await step("c IDLE"), ["+ idling"]);
+    assert.deepEqual(await step.poll(), []);
+
+    await expungeMessage(harness.db, TENANT, "inbox", "m1");
+    await harness.db.query(`update cumulus_mail.messages set unread = false where tenant_id = $1 and id = 'm3'`, [TENANT]);
+    await touchMessage(harness.db, TENANT, "inbox", "m3");
+    await add("m4");
+    fail.status = 500;
+    assert.deepEqual(await step.poll(), [], "a failed poll changes nothing");
+    fail.status = 0;
+    assert.deepEqual(await step.poll(), ["* 1 EXPUNGE", "* 2 FETCH (UID 3 FLAGS (\\Seen))", "* 3 EXISTS"]);
+
+    // DONE while the server is being asked: the answer is dropped, and reported in the next IDLE.
+    await add("m5");
+    const late = step.poll();
+    assert.deepEqual(await step("done"), ["c OK IDLE"]);
+    assert.deepEqual(await late, []);
+    assert.match((await step("d FETCH 1:* (UID)")).join(" "), /^\* 1 FETCH \(UID 2\) .*\* 3 FETCH \(UID 4\) d OK FETCH$/);
+    await step("e IDLE");
+    assert.deepEqual(await step.poll(), ["* 4 EXISTS"]);
+
+    fail.status = 401;
+    assert.deepEqual(await step.poll(), ["* BYE the server answered 401"]);
+    assert.equal(step.session.closed, true);
+  } finally {
+    await harness.close();
+  }
+});
