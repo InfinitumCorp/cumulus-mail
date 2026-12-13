@@ -119,7 +119,9 @@ not accepted.
 
 Connection limits (`bridge/local-server.ts`): 20 connections at once; a client has one minute to log in; an idle
 client is dropped after 30 minutes; the third wrong password, `LOGOUT` or a line over 64 KB closes the
-connection. Reconnecting is not throttled, so use a long random bridge password.
+connection. After 5 wrong passwords, counted over all connections, each `LOGIN` is checked one at a time, 2 seconds
+apart, until 10 minutes pass without a wrong one; this slows guessing but never locks the owner out. Use a long
+random bridge password all the same.
 
 Each connection keeps the copy it selected until it selects again. A rate limit is waited out. If
 the server cannot be reached the last copy is served; a refused token serves nothing. The cache is in memory.

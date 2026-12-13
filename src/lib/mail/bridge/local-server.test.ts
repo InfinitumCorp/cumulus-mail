@@ -91,3 +91,39 @@ test("local bridge: an endless line closes the connection", bounded, async (t) =
   client.socket.write("x".repeat(101));
   assert.ok((await client.closed).includes("* BYE line too long"));
 });
+
+test("local bridge: the default login queue fits inside the login deadline", () => {
+  assert.ok(LOCAL_LIMITS.maxConnections * LOCAL_LIMITS.failureDelayMs < LOCAL_LIMITS.loginMs);
+});
+
+/** Send one LOGIN on a new connection; resolves with the time the answer took. */
+async function timedLogin(connect: Awaited<ReturnType<typeof start>>, password: string): Promise<number> {
+  const client = connect();
+  await client.until("* OK");
+  const began = performance.now();
+  client.socket.write(`a LOGIN me ${password}\r\n`);
+  await client.until(password === PASSWORD ? "a OK LOGIN" : "a NO LOGIN");
+  return performance.now() - began;
+}
+
+test("local bridge: wrong passwords on earlier connections slow every later LOGIN", bounded, async (t) => {
+  const connect = await start(t, { freeFailures: 2, failureDelayMs: 300 });
+  await timedLogin(connect, "wrong");
+  await timedLogin(connect, "wrong");
+  // Timers may fire a millisecond or so early.
+  assert.ok((await timedLogin(connect, "wrong")) >= 290);
+  assert.ok((await timedLogin(connect, PASSWORD)) >= 290);
+});
+
+test("local bridge: parallel guesses are checked one after another", bounded, async (t) => {
+  const connect = await start(t, { freeFailures: 1, failureDelayMs: 200 });
+  const times = await Promise.all([1, 2, 3, 4].map(() => timedLogin(connect, "wrong")));
+  assert.ok(Math.max(...times) >= 590, String(times));
+});
+
+test("local bridge: wrong passwords are forgotten after a quiet period", bounded, async (t) => {
+  const connect = await start(t, { freeFailures: 1, failureDelayMs: 5_000, failureMemoryMs: 100 });
+  await timedLogin(connect, "wrong");
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.ok((await timedLogin(connect, PASSWORD)) < 4_000);
+});
