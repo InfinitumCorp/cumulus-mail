@@ -4,6 +4,8 @@
  *
  *   MAIL_BRIDGE_PASSWORD=... MAIL_BRIDGE_TOKEN=cmb_... node bridge/cumulus-bridge.mjs
  *
+ * MAIL_BRIDGE_URL picks the server (default https://mail.cumuluscloud.app).
+ *
  * The password is the one Thunderbird uses against localhost. The token is an
  * app password from the account dialog. The mailbox key never leaves the browser.
  * SMTP submission is not opened: sending stays in the web app, which can seal mail.
@@ -12,7 +14,8 @@
  * SyntaxError. The imported .ts module is loaded with Node's built-in type stripping (Node 22.18+ / 23.6+).
  */
 import net from "node:net";
-import { assertLoopback, imapStep } from "../src/lib/mail/bridge/imap-core.ts";
+import { bridgeConnection, bridgeServer, createBridgeMailbox } from "../src/lib/mail/bridge/client.ts";
+import { assertLoopback } from "../src/lib/mail/bridge/imap-core.ts";
 
 /** An IMAP command line longer than this closes the connection instead of growing the buffer forever. */
 const MAX_LINE = 64 * 1024;
@@ -26,28 +29,38 @@ if (password.length < 8) {
   process.exit(1);
 }
 
-/** @type {import("../src/lib/mail/bridge/imap-core.ts").BridgeFolder[]} */
-const folders = [{ name: "INBOX", messages: [] }];
+const token = process.env.MAIL_BRIDGE_TOKEN || "";
+if (!token.startsWith("cmb_")) {
+  console.error("Set MAIL_BRIDGE_TOKEN to an app password (cmb_...).");
+  process.exit(1);
+}
+
+const mailbox = createBridgeMailbox({ server: bridgeServer(process.env.MAIL_BRIDGE_URL), token });
 const server = net.createServer((socket) => {
-  /** @type {import("../src/lib/mail/bridge/imap-core.ts").ImapSession} */
-  const session = { authed: false, folder: null };
+  const step = bridgeConnection(mailbox, password, (message) => console.error(message));
   // A client that resets the connection must not take the whole bridge down (unhandled 'error').
   socket.on("error", () => socket.destroy());
   socket.write("* OK Cumulus Mail bridge\r\n");
   let buffer = "";
+  // Lines are answered in order: a SELECT waits for the server before the next command is read.
+  let queue = Promise.resolve();
   socket.on("data", (chunk) => {
     buffer += chunk.toString("utf8");
-    let nl = buffer.indexOf("\n");
-    while (nl >= 0) {
-      const line = buffer.slice(0, nl);
-      buffer = buffer.slice(nl + 1);
-      for (const reply of imapStep(session, line, password, folders)) socket.write(`${reply}\r\n`);
-      nl = buffer.indexOf("\n");
-    }
-    if (buffer.length > MAX_LINE) {
-      socket.end("* BYE line too long\r\n");
-      buffer = "";
-    }
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+    const tooLong = buffer.length > MAX_LINE;
+    if (tooLong) buffer = "";
+    socket.pause();
+    queue = queue
+      .then(async () => {
+        for (const line of lines) {
+          if (socket.destroyed) return;
+          for (const reply of await step(line)) socket.write(`${reply}\r\n`);
+        }
+        if (tooLong) socket.end("* BYE line too long\r\n");
+        else socket.resume();
+      })
+      .catch(() => socket.destroy());
   });
 });
 server.on("error", (error) => {

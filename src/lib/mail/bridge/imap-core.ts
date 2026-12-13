@@ -1,6 +1,6 @@
 /** IMAP4rev1 subset for the local bridge. Loopback only. Reads the mailbox the token can see. */
 
-export type BridgeFolder = { name: string; messages: BridgeMail[] };
+export type BridgeFolder = { name: string; messages: BridgeMail[]; uidvalidity?: number };
 export type BridgeMail = { uid: number; subject: string; from: string; to: string; body: string; seen: boolean; bytes: number; at?: string };
 
 export type ImapSession = { authed: boolean; folder: string | null };
@@ -330,7 +330,7 @@ export function imapStep(
     const folder = folders.find((item) => item.name.toLowerCase() === name.toLowerCase());
     if (!folder) return [`${tag} NO no such mailbox`];
     session.folder = folder.name;
-    return [`* ${folder.messages.length} EXISTS`, `* OK [UIDVALIDITY 1]`, `${tag} OK [READ-ONLY] ${command}`];
+    return [`* ${folder.messages.length} EXISTS`, `* OK [UIDVALIDITY ${folder.uidvalidity || 1}]`, `${tag} OK [READ-ONLY] ${command}`];
   }
   const selected = folders.find((item) => item.name === session.folder);
   if (command === "UID") {

@@ -1,6 +1,6 @@
 # Read-only IMAP bridge: scope
 
-Status: **the server API is off unless `MAIL_BRIDGE=on`** (`src/lib/mail/bridge/config.ts`). Writes still need `MAIL_BRIDGE_WRITE=on`. The local program is `bridge/cumulus-bridge.mjs` (127.0.0.1 only; still a stub that serves an empty INBOX). `src/lib/mail/bridge.ts` holds the design
+Status: **the server API is off unless `MAIL_BRIDGE=on`** (`src/lib/mail/bridge/config.ts`). Writes still need `MAIL_BRIDGE_WRITE=on`. The local program is `bridge/cumulus-bridge.mjs` (127.0.0.1 only; reads message text, see "The local program"). `src/lib/mail/bridge.ts` holds the design
 (IMAP on `127.0.0.1:1143`, STARTTLS) that the account dialog shows, and the parity table lists the bridge as
 deferred. This page says what a first, **read-only** bridge would take, so it can be planned and estimated.
 
@@ -99,8 +99,25 @@ Read scope, at most 50 UIDs (`bridge/read.ts`). Answers `{folder, uidvalidity, m
 message with `uid`, `subject`, `from`, `to`, `body` (plain text), `seen`, `bytes` and `at`, which is what the
 IMAP core renders. A UID that was expunged or moved away is left out. Once the bodies pass 4 MB the rest of
 the UIDs come back in `deferred`, to ask for again. Text sealed to the mailbox key in the hybrid format is
-replaced by a short notice (the server cannot open it); OpenPGP armor is passed through. The local program
-does not call this yet.
+replaced by a short notice (the server cannot open it); OpenPGP armor is passed through.
+
+### The local program
+
+```
+MAIL_BRIDGE_PASSWORD=... MAIL_BRIDGE_TOKEN=cmb_... node bridge/cumulus-bridge.mjs
+```
+
+`MAIL_BRIDGE_URL` picks the server (default `https://mail.cumuluscloud.app`; Russia sets
+`https://ru.mail.cumuluscloud.app`). It must be HTTPS, except a loopback development server, and redirects are
+refused, so the token goes nowhere else.
+
+`bridge/client.ts` serves INBOX, Sent, Drafts, Archive and Trash (not Quarantine, not custom folders). `SELECT`
+or `EXAMINE` brings the folder up to date (changes only, after the first read) and reports the server's
+UIDVALIDITY. Each connection keeps the copy it selected until it selects again. A rate limit is waited out. If
+the server cannot be reached the last copy is served; a refused token serves nothing. The cache is in memory.
+
+Missing for real desktop clients: STARTTLS, `STATUS`, `SEARCH`, `IDLE`, quoted LOGIN arguments, keychain
+storage.
 
 ## What phase 2 added (server side)
 
