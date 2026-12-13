@@ -65,6 +65,10 @@ export const ROUTES = {
     { method: "POST", path: "/api/bridge/idle", ok: (s) => s === 401 },
     { method: "POST", path: "/api/bridge/idle", headers: { authorization: "Bearer forged" }, ok: (s) => s === 401 },
   ],
+  "bridge/messages": [
+    { method: "POST", path: "/api/bridge/messages", ok: (s) => s === 401 },
+    { method: "POST", path: "/api/bridge/messages", headers: { authorization: "Bearer forged" }, ok: (s) => s === 401 },
+  ],
   "bridge/move": [
     { method: "POST", path: "/api/bridge/move", ok: (s) => s === 401 },
     { method: "POST", path: "/api/bridge/move", headers: { authorization: "Bearer forged" }, ok: (s) => s === 401 },

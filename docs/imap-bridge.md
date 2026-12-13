@@ -90,8 +90,17 @@ better end state (it reuses the signed-in devices list), but it needs changes on
 password is revocable, read-only by scope, and enough for a local bridge to be built against. S1 stays
 on the list for when the ID flow exists.
 
-Not in phase 1: raw RFC 822 bodies (S4) and search (S5), which the bridge needs before it can serve
-`FETCH BODY[]` or `SEARCH`.
+Not in phase 1: raw RFC 822 bodies (S4) and search (S5). The bridge can now read message text (below); the
+stored original bytes are still not served, and `SEARCH` is not built.
+
+### Message read — `POST /api/bridge/messages` `{folder, uids}`
+
+Read scope, at most 50 UIDs (`bridge/read.ts`). Answers `{folder, uidvalidity, messages, deferred}`, each
+message with `uid`, `subject`, `from`, `to`, `body` (plain text), `seen`, `bytes` and `at`, which is what the
+IMAP core renders. A UID that was expunged or moved away is left out. Once the bodies pass 4 MB the rest of
+the UIDs come back in `deferred`, to ask for again. Text sealed to the mailbox key in the hybrid format is
+replaced by a short notice (the server cannot open it); OpenPGP armor is passed through. The local program
+does not call this yet.
 
 ## What phase 2 added (server side)
 
