@@ -1,6 +1,6 @@
 # Read-only IMAP bridge: scope
 
-Status: **the server API is off unless `MAIL_BRIDGE=on`** (`src/lib/mail/bridge/config.ts`). Writes still need `MAIL_BRIDGE_WRITE=on`. The local program is `bridge/cumulus-bridge.mjs` (127.0.0.1 only; still a stub that serves an empty INBOX). `src/lib/mail/bridge.ts` holds the design
+Status: **the server API is off unless `MAIL_BRIDGE=on`** (`src/lib/mail/bridge/config.ts`). Writes still need `MAIL_BRIDGE_WRITE=on`. The local program is `bridge/cumulus-bridge.mjs` (127.0.0.1 only; with `MAIL_BRIDGE_TOKEN` and `MAIL_BRIDGE_ORIGIN` set it polls `POST /api/bridge/sync` for every system folder (Inbox, Sent, Drafts, Archive, Trash, and Quarantine shown as Junk) through `src/lib/mail/bridge/client-sync.ts` and serves the UID lists with RFC 6154 special-use flags in LIST (a 429 pauses the whole round until Retry-After), with placeholder subjects until S4 bodies exist; without them it serves an empty INBOX). `src/lib/mail/bridge.ts` holds the design
 (IMAP on `127.0.0.1:1143`, STARTTLS) that the account dialog shows, and the parity table lists the bridge as
 deferred. This page says what a first, **read-only** bridge would take, so it can be planned and estimated.
 

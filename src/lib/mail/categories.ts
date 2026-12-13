@@ -326,6 +326,9 @@ export async function nodePinnedPost(): Promise<PinnedPost | null> {
         url,
         {
           method: "POST",
+          // A fresh agent: the global one may send this through an env proxy (NODE_USE_ENV_PROXY),
+          // which resolves the name itself and never calls `lookup`.
+          agent: false,
           lookup: pinnedLookup(address) as never,
           headers: { "content-type": "application/x-www-form-urlencoded", "content-length": String(Buffer.byteLength(body)) },
           signal,

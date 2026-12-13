@@ -259,7 +259,11 @@ test("one-click on Node connects to the address that was checked, not a second D
       assert.ok(post);
       post(new URL(`https://unsub.rebind.example:${port}/u`), "127.0.0.1", "x", AbortSignal.timeout(5_000)).then(
         () => reject(new Error("expected the TLS handshake to fail")),
-        () => undefined,
+        // Ignored once the hello has arrived; without it, fail here instead of waiting forever.
+        (error) => {
+          server.close();
+          reject(error);
+        },
       );
     });
   });
