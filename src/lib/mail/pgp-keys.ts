@@ -217,7 +217,7 @@ async function resolvesPublic(host: string, resolve: ((host: string) => Promise<
  * so the name cannot be rebound to a private or metadata address between the check and the request. At most `max`
  * bytes; any status other than 2xx, or a longer body, is null. Null too where node:https is missing.
  */
-async function pinnedGet(url: string, address: string, max: number, signal: AbortSignal): Promise<Uint8Array | null> {
+export async function pinnedGet(url: string, address: string, max: number, signal: AbortSignal): Promise<Uint8Array | null> {
   let https: typeof import("node:https");
   try {
     https = await import("node:https");
@@ -226,7 +226,11 @@ async function pinnedGet(url: string, address: string, max: number, signal: Abor
   }
   const { pinnedLookup } = await import("./categories.ts");
   return new Promise<Uint8Array | null>((resolve, reject) => {
-    const request = https.request(url, { method: "GET", lookup: pinnedLookup(address) as never, signal }, (response) => {
+    // A dedicated agent, never the global one: with NODE_USE_ENV_PROXY set, the global agent sends the request
+    // through HTTPS_PROXY, which resolves the name again and so undoes the pin (DNS rebinding to a private or
+    // metadata address). A fresh Agent ignores the environment proxy.
+    const agent = new https.Agent({ keepAlive: false });
+    const request = https.request(url, { method: "GET", lookup: pinnedLookup(address) as never, agent, signal }, (response) => {
       const status = response.statusCode ?? 0;
       if (status < 200 || status >= 300) {
         response.resume();
