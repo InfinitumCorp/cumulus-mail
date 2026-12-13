@@ -54,3 +54,55 @@ test("imap: SELECT reports UIDNEXT, never at or below a listed UID", () => {
   assert.ok(imapStep(session, "a EXAMINE INBOX", PASSWORD, stale).includes("* OK [UIDNEXT 13]"));
   assert.deepEqual(run(session, "a SELECT INBOX extra"), ["a BAD invalid SELECT arguments"]);
 });
+
+test("imap: SEARCH and UID SEARCH match flags, sets, text and dates", () => {
+  const list: BridgeFolder[] = [
+    {
+      name: "INBOX",
+      messages: [
+        { ...mail(3, true), subject: "Invoice March", from: '"Ann Lee" <ann@example.test>', at: "2026-03-05T23:30:00-02:00" },
+        { ...mail(9, false), subject: "Lunch", body: "see the INVOICE attached", at: "2026-04-01T10:00:00Z" },
+        { ...mail(12, false), subject: "Привет" },
+      ],
+    },
+  ];
+  const session: ImapSession = { authed: true, folder: null };
+  const ask = (line: string) => imapStep(session, line, PASSWORD, list);
+  assert.deepEqual(ask("a UID SEARCH ALL"), ["a BAD no mailbox selected"]);
+  ask("s SELECT INBOX");
+  const cases: Array<[string, string]> = [
+    ["UID SEARCH ALL", " 3 9 12"],
+    ["SEARCH UNSEEN", " 2 3"],
+    ["UID SEARCH UNSEEN UID 10:*", " 12"],
+    ["SEARCH CHARSET UTF-8 1:2 SEEN", " 1"],
+    ["UID SEARCH UNDELETED NOT SEEN", " 9 12"],
+    ["UID SEARCH DELETED", ""],
+    ['UID SEARCH FROM "ann lee"', " 3"],
+    ['UID SEARCH SUBJECT "привет"', " 12"],
+    ["UID SEARCH BODY invoice", " 9"],
+    ["UID SEARCH TEXT invoice", " 3 9"],
+    ["UID SEARCH SINCE 6-Mar-2026 BEFORE 1-Apr-2026", " 3"],
+    ['UID SEARCH ON "1-Apr-2026"', " 9"],
+    ["UID SEARCH BEFORE 2-Jan-1970", " 12"],
+  ];
+  for (const [command, hits] of cases) {
+    assert.deepEqual(ask(`a ${command}`), [`* SEARCH${hits}`, "a OK SEARCH"], command);
+  }
+  for (const args of ["", "OR SEEN UNSEEN", "(SEEN)", "FROM", "NOT", "UID x", "SINCE yesterday", 'SUBJECT "open', "SUBJECT {3}", "ALL ".repeat(60)]) {
+    assert.deepEqual(ask(`b SEARCH ${args}`), ["b BAD invalid SEARCH arguments"], args);
+  }
+  assert.deepEqual(ask("c SEARCH CHARSET KOI8-R ALL"), ["c NO [BADCHARSET (US-ASCII UTF-8)] SEARCH"]);
+});
+
+test("imap: CHECK, CLOSE and UNSELECT need a mailbox; CLOSE and UNSELECT only deselect", () => {
+  const session: ImapSession = { authed: true, folder: null };
+  for (const command of ["CHECK", "CLOSE", "UNSELECT", "SEARCH ALL"]) {
+    assert.deepEqual(run(session, `a ${command}`), ["a BAD no mailbox selected"], command);
+  }
+  for (const command of ["CLOSE", "UNSELECT"]) {
+    run(session, "s SELECT INBOX");
+    assert.deepEqual(run(session, "b CHECK"), ["b OK CHECK"]);
+    assert.deepEqual(run(session, `c ${command}`), [`c OK ${command}`]);
+    assert.equal(session.folder, null);
+  }
+});

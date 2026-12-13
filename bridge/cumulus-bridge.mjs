@@ -40,12 +40,14 @@ const server = net.createServer((socket) => {
   const step = bridgeConnection(mailbox, password, (message) => console.error(message));
   // A client that resets the connection must not take the whole bridge down (unhandled 'error').
   socket.on("error", () => socket.destroy());
+  // Decode across packets: a UTF-8 character (a SEARCH word) may be split between two.
+  socket.setEncoding("utf8");
   socket.write("* OK Cumulus Mail bridge\r\n");
   let buffer = "";
   // Lines are answered in order: a SELECT waits for the server before the next command is read.
   let queue = Promise.resolve();
   socket.on("data", (chunk) => {
-    buffer += chunk.toString("utf8");
+    buffer += chunk;
     const lines = buffer.split("\n");
     buffer = lines.pop() ?? "";
     const tooLong = buffer.length > MAX_LINE;
