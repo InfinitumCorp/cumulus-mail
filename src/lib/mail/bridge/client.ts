@@ -5,7 +5,7 @@
  * Runs on the user's computer under plain Node (type stripping), so: relative imports only, and nothing from
  * the server side of the app. It calls no write route.
  */
-import { imapStep, parseImap, type BridgeFolder, type BridgeMail, type ImapSession } from "./imap-core.ts";
+import { imapStep, mailboxArgument, parseImap, type BridgeFolder, type BridgeMail, type ImapSession } from "./imap-core.ts";
 
 export const DEFAULT_SERVER = "https://mail.cumuluscloud.app";
 
@@ -47,7 +47,7 @@ export class BridgeApiError extends Error {
   }
 }
 
-type Cached = { uidvalidity: number; modseq: number; messages: Map<number, BridgeMail> };
+type Cached = { uidvalidity: number; uidnext: number; modseq: number; messages: Map<number, BridgeMail> };
 
 type ApiOptions = {
   server: string;
@@ -127,7 +127,7 @@ export function createBridgeMailbox(options: ApiOptions) {
       let state = cache.get(folder);
       const since = state?.modseq ?? 0;
       const answer = await call("/api/bridge/sync", { folder, sinceModseq: since });
-      const { uidvalidity, modseq, changes } = answer;
+      const { uidvalidity, uidNext, modseq, changes } = answer;
       if (!Number.isSafeInteger(uidvalidity) || !Number.isSafeInteger(modseq) || !Array.isArray(changes)) {
         throw new BridgeApiError(0, "the server sent an unreadable answer");
       }
@@ -136,8 +136,9 @@ export function createBridgeMailbox(options: ApiOptions) {
         cache.delete(folder);
         continue;
       }
-      state ??= { uidvalidity: uidvalidity as number, modseq: 0, messages: new Map() };
+      state ??= { uidvalidity: uidvalidity as number, uidnext: 1, modseq: 0, messages: new Map() };
       cache.set(folder, state);
+      if (isUid(uidNext)) state.uidnext = uidNext;
       const changed: number[] = [];
       for (const row of changes as Array<{ uid?: unknown; expunged?: unknown } | null>) {
         if (!row || !isUid(row.uid)) continue;
@@ -152,10 +153,10 @@ export function createBridgeMailbox(options: ApiOptions) {
   }
 
   /** What is cached for a folder, in UID order, or null when it has never been read. A copy. */
-  function snapshot(folder: string): { uidvalidity: number; messages: BridgeMail[] } | null {
+  function snapshot(folder: string): { uidvalidity: number; uidnext: number; messages: BridgeMail[] } | null {
     const state = cache.get(folder);
     if (!state) return null;
-    return { uidvalidity: state.uidvalidity, messages: [...state.messages.values()].sort((a, b) => a.uid - b.uid) };
+    return { uidvalidity: state.uidvalidity, uidnext: state.uidnext, messages: [...state.messages.values()].sort((a, b) => a.uid - b.uid) };
   }
 
   /** Bring a folder up to date. One refresh of a folder runs at a time. */
@@ -171,19 +172,20 @@ export function createBridgeMailbox(options: ApiOptions) {
 export type BridgeMailbox = ReturnType<typeof createBridgeMailbox>;
 
 /**
- * One IMAP connection: a line in, server lines out. SELECT and EXAMINE refresh the folder first. Each
- * connection holds its own copy of what it selected, so a refresh made for one client cannot shift the
- * sequence numbers another is using. Feed lines one at a time, awaiting each.
+ * One IMAP connection: a line in, server lines out. SELECT, EXAMINE and STATUS refresh the folder first. Each
+ * connection holds its own copy of what it selected, so neither a refresh made for another client nor its own
+ * STATUS can shift the sequence numbers it is using. Feed lines one at a time, awaiting each.
  */
 export function bridgeConnection(mailbox: BridgeMailbox, password: string, report: (message: string) => void = () => {}) {
   const session: ImapSession = { authed: false, folder: null };
   const folders: BridgeFolder[] = BRIDGE_MAILBOXES.map(([name]) => ({ name, messages: [] }));
 
-  return async function step(line: string): Promise<string[]> {
+  async function step(line: string): Promise<string[]> {
     const parsed = parseImap(line);
     // Nothing is asked of the server for a client that has not logged in.
-    if (session.authed && parsed && (parsed.command === "SELECT" || parsed.command === "EXAMINE")) {
-      const wanted = parsed.rest.replace(/^"|"$/g, "").toLowerCase();
+    if (session.authed && !session.closed && parsed && ["SELECT", "EXAMINE", "STATUS"].includes(parsed.command)) {
+      const status = parsed.command === "STATUS";
+      const wanted = mailboxArgument(parsed.rest)?.name.toLowerCase();
       const index = BRIDGE_MAILBOXES.findIndex(([name]) => name.toLowerCase() === wanted);
       if (index >= 0) {
         const [name, id] = BRIDGE_MAILBOXES[index]!;
@@ -197,12 +199,18 @@ export function bridgeConnection(mailbox: BridgeMailbox, password: string, repor
         const copy = mailbox.snapshot(id);
         // Offline or busy: the last copy is still useful. A refused token (revoked, expired) shows nothing.
         if (!copy || failure?.status === 401 || failure?.status === 403) {
-          session.folder = null;
+          if (!status) session.folder = null;
           return [`${parsed.tag} NO ${failure?.message ?? "the folder could not be read"}`];
         }
-        folders[index] = { name, ...copy };
+        const fresh = { name, ...copy };
+        // STATUS answers from the new copy without replacing the one this connection may have selected.
+        if (status) return imapStep(session, line, password, folders.map((folder, i) => (i === index ? fresh : folder)));
+        folders[index] = fresh;
       }
     }
     return imapStep(session, line, password, folders);
-  };
+  }
+
+  /** `session` is for the socket owner: whether the client has logged in, and whether to hang up. */
+  return Object.assign(step, { session: session as Readonly<ImapSession> });
 }

@@ -90,8 +90,8 @@ better end state (it reuses the signed-in devices list), but it needs changes on
 password is revocable, read-only by scope, and enough for a local bridge to be built against. S1 stays
 on the list for when the ID flow exists.
 
-Not in phase 1: raw RFC 822 bodies (S4) and search (S5). The bridge can now read message text (below); the
-stored original bytes are still not served, and `SEARCH` is not built.
+Not in phase 1: raw RFC 822 bodies (S4) and server-side search (S5). The bridge can now read message text
+(below); the stored original bytes are still not served, and `SEARCH` runs locally on the cached text.
 
 ### Message read — `POST /api/bridge/messages` `{folder, uids}`
 
@@ -113,11 +113,25 @@ refused, so the token goes nowhere else.
 
 `bridge/client.ts` serves INBOX, Sent, Drafts, Archive and Trash (not Quarantine, not custom folders). `SELECT`
 or `EXAMINE` brings the folder up to date (changes only, after the first read) and reports the server's
-UIDVALIDITY. Each connection keeps the copy it selected until it selects again. A rate limit is waited out. If
+UIDVALIDITY and UIDNEXT. `STATUS` (MESSAGES, RECENT, UIDNEXT, UIDVALIDITY, UNSEEN) refreshes a folder the same
+way without selecting it. `LOGIN` and mailbox names may be quoted (`\"` and `\\` escapes); `{n}` literals are
+not accepted.
+
+Connection limits (`bridge/local-server.ts`): 20 connections at once; a client has one minute to log in; an idle
+client is dropped after 30 minutes; the third wrong password, `LOGOUT` or a line over 64 KB closes the
+connection. After 5 wrong passwords, counted over all connections, each `LOGIN` is checked one at a time, 2 seconds
+apart, until 10 minutes pass without a wrong one; this slows guessing but never locks the owner out. Use a long
+random bridge password all the same.
+
+Each connection keeps the copy it selected until it selects again. A rate limit is waited out. If
 the server cannot be reached the last copy is served; a refused token serves nothing. The cache is in memory.
 
-Missing for real desktop clients: STARTTLS, `STATUS`, `SEARCH`, `IDLE`, quoted LOGIN arguments, keychain
-storage.
+`SEARCH` and `UID SEARCH` run on the connection's copy: `ALL`, the flag keys, sequence sets, `UID`, `FROM`,
+`TO`, `SUBJECT`, `BODY`, `TEXT` (case-insensitive substring), `SINCE`, `BEFORE`, `ON` and `NOT`. `OR`,
+parentheses, other keys and `{n}` literals get `BAD`; a charset other than US-ASCII or UTF-8 gets
+`NO [BADCHARSET]`. `CHECK`, `CLOSE` and `UNSELECT` work; `CLOSE` expunges nothing.
+
+Missing for real desktop clients: STARTTLS, `IDLE`, literals, `OR` in `SEARCH`, keychain storage.
 
 ## What phase 2 added (server side)
 

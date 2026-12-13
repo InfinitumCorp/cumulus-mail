@@ -202,7 +202,8 @@ test("bridge UID sub-commands are not all answered as FETCH, and FETCH needs a s
   const inbox = [{ name: "INBOX", messages: [{ uid: 5, subject: "s", from: "a@example.com", to: "b@example.com", body: "x", seen: false, bytes: 0 }] }];
   const session: ImapSession = { authed: true, folder: "INBOX" };
   assert.deepEqual(imapStep(session, "f1 UID STORE 5 +FLAGS (\\Seen)", "secret-pass", inbox), ["f1 NO [CANNOT] read-only bridge"]);
-  assert.deepEqual(imapStep(session, "f2 UID SEARCH ALL", "secret-pass", inbox), ["f2 BAD unsupported UID command"]);
+  assert.deepEqual(imapStep(session, "f2 UID SEARCH ALL", "secret-pass", inbox), ["* SEARCH 5", "f2 OK SEARCH"]);
+  assert.deepEqual(imapStep(session, "f2b UID THREAD REFERENCES UTF-8 ALL", "secret-pass", inbox), ["f2b BAD unsupported UID command"]);
   assert.deepEqual(imapStep(session, "f3 UID", "secret-pass", inbox), ["f3 BAD unsupported UID command"]);
   assert.deepEqual(imapStep(session, "f4 uid fetch 5 (flags)", "secret-pass", inbox), ["* 1 FETCH (UID 5 FLAGS ())", "f4 OK FETCH"]);
   const none: ImapSession = { authed: true, folder: null };

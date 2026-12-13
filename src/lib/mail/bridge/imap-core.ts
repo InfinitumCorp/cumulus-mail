@@ -1,9 +1,13 @@
 /** IMAP4rev1 subset for the local bridge. Loopback only. Reads the mailbox the token can see. */
 
-export type BridgeFolder = { name: string; messages: BridgeMail[]; uidvalidity?: number };
+export type BridgeFolder = { name: string; messages: BridgeMail[]; uidvalidity?: number; uidnext?: number };
 export type BridgeMail = { uid: number; subject: string; from: string; to: string; body: string; seen: boolean; bytes: number; at?: string };
 
-export type ImapSession = { authed: boolean; folder: string | null };
+/** `failures` counts wrong passwords on this connection; `closed` tells the socket owner to hang up. */
+export type ImapSession = { authed: boolean; folder: string | null; failures?: number; closed?: boolean };
+
+/** Wrong passwords allowed on one connection before the bridge hangs up. */
+export const MAX_LOGIN_FAILURES = 3;
 
 export function assertLoopback(host: string): void {
   if (host !== "127.0.0.1" && host !== "::1" && host !== "localhost") {
@@ -22,9 +26,54 @@ function quote(value: string): string {
 }
 
 /**
- * One client line in, zero or more server lines out.
- * LOGIN checks the local bridge password. It is not the Cumulus ID password and not the mailbox key.
+ * The first argument of a command line and what follows it: a quoted string (RFC 3501 §9: only `\"` and `\\`
+ * are escapes) or a bare word. Null for nothing, an unterminated or badly escaped string, a `{n}` literal
+ * (not served), or a quoted string that runs into the next argument.
  */
+function takeArgument(text: string): { value: string; rest: string } | null {
+  const input = text.trimStart();
+  if (input === "" || input.startsWith("{")) return null;
+  if (!input.startsWith('"')) {
+    const word = /^\S+/.exec(input)![0];
+    return { value: word, rest: input.slice(word.length).trim() };
+  }
+  let value = "";
+  for (let i = 1; i < input.length; i += 1) {
+    let char = input[i]!;
+    if (char === '"') {
+      const after = input.slice(i + 1);
+      return after === "" || /^\s/.test(after) ? { value, rest: after.trim() } : null;
+    }
+    if (char === "\\") {
+      char = input[++i] ?? "";
+      if (char !== '"' && char !== "\\") return null;
+    }
+    value += char;
+  }
+  return null;
+}
+
+/** The mailbox a SELECT, EXAMINE or STATUS names, and what follows it (the STATUS item list). */
+export function mailboxArgument(rest: string): { name: string; rest: string } | null {
+  const argument = takeArgument(rest);
+  return argument ? { name: argument.value, rest: argument.rest } : null;
+}
+
+const STATUS_ITEMS = ["MESSAGES", "RECENT", "UIDNEXT", "UIDVALIDITY", "UNSEEN"];
+
+/** The STATUS item list `(MESSAGES UNSEEN ...)`, upper-cased, or null when it is malformed or has an unknown item. */
+function statusItems(spec: string): string[] | null {
+  const list = /^\(([^()]{1,200})\)$/.exec(spec);
+  if (!list) return null;
+  const items = [...new Set(list[1]!.trim().toUpperCase().split(/\s+/))];
+  return items.every((item) => STATUS_ITEMS.includes(item)) ? items : null;
+}
+
+/** The UID the folder's next message will get, never at or below one already listed. */
+function uidNext(folder: BridgeFolder): number {
+  return folder.messages.reduce((next, mail) => Math.max(next, mail.uid + 1), folder.uidnext || 1);
+}
+
 /** Constant-time comparison of the offered password, whatever its length. */
 function sameSecret(offered: string, expected: string): boolean {
   const a = new TextEncoder().encode(offered);
@@ -303,21 +352,143 @@ function fetchResponse(mail: BridgeMail, index: number, items: FetchItem[]): str
   return lines;
 }
 
+const SET_ITEM = "(?:\\d{1,10}|\\*)(?::(?:\\d{1,10}|\\*))?";
+const SEQUENCE_SET = new RegExp(`^${SET_ITEM}(?:,${SET_ITEM}){0,99}$`);
+/** Flag keys for flags this read-only bridge never sets: no message has them, so every message lacks them. */
+const NEVER_SET = ["ANSWERED", "DELETED", "DRAFT", "FLAGGED", "RECENT", "NEW"];
+const ALWAYS_TRUE = ["ALL", "OLD", "UNANSWERED", "UNDELETED", "UNDRAFT", "UNFLAGGED"];
+const MAX_SEARCH_WORDS = 50;
+
+type SearchTest = (mail: BridgeMail, seq: number) => boolean;
+
+/** A SEARCH date (`5-Feb-2026`) as `2026-02-05`, or null. */
+function searchDay(value: string): string | null {
+  const match = /^(\d{1,2})-([A-Za-z]{3})-(\d{4})$/.exec(value);
+  if (!match) return null;
+  const month = MONTHS.findIndex((name) => name.toLowerCase() === match[2]!.toLowerCase()) + 1;
+  return month > 0 ? `${match[3]}-${String(month).padStart(2, "0")}-${match[1]!.padStart(2, "0")}` : null;
+}
+
+/** The UTC day of the message's INTERNALDATE (the epoch without a usable time, as FETCH reports it). */
+function internalDay(mail: BridgeMail): string {
+  return messageTime(mail) ? new Date(mail.at!).toISOString().slice(0, 10) : "1970-01-01";
+}
+
+/**
+ * The SEARCH criteria (RFC 3501 §6.4.4) as tests that must all pass: flag keys, sequence sets, UID, FROM, TO,
+ * SUBJECT, BODY, TEXT, SINCE, BEFORE, ON and NOT. Null for anything else (OR, parentheses, literals, ...), so
+ * the client gets BAD instead of a wrong answer. Text matching is a case-insensitive substring match.
+ */
+function searchTests(criteria: string, maxUid: number, count: number): SearchTest[] | null {
+  const words: string[] = [];
+  for (let text = criteria.trim(); text !== ""; ) {
+    const word = takeArgument(text);
+    if (!word || words.length >= MAX_SEARCH_WORDS) return null;
+    words.push(word.value);
+    text = word.rest;
+  }
+  let at = 0;
+  const inSet = (set: string, max: number) => {
+    const ranges = sequenceSet(set, max);
+    return (value: number) => ranges.some(([low, high]) => value >= low && value <= high);
+  };
+  const next = (): SearchTest | null => {
+    const word = words[at++];
+    if (word === undefined) return null;
+    const key = word.toUpperCase();
+    if (ALWAYS_TRUE.includes(key)) return () => true;
+    if (NEVER_SET.includes(key)) return () => false;
+    if (key === "SEEN") return (mail) => mail.seen;
+    if (key === "UNSEEN") return (mail) => !mail.seen;
+    if (key === "NOT") {
+      const inner = next();
+      return inner ? (mail, seq) => !inner(mail, seq) : null;
+    }
+    if (SEQUENCE_SET.test(word)) {
+      const has = inSet(word, count);
+      return (_mail, seq) => has(seq);
+    }
+    const value = words[at++];
+    if (value === undefined) return null;
+    if (key === "UID") {
+      if (!SEQUENCE_SET.test(value)) return null;
+      const has = inSet(value, maxUid);
+      return (mail) => has(mail.uid);
+    }
+    if (key === "SINCE" || key === "BEFORE" || key === "ON") {
+      const day = searchDay(value);
+      if (!day) return null;
+      if (key === "SINCE") return (mail) => internalDay(mail) >= day;
+      if (key === "BEFORE") return (mail) => internalDay(mail) < day;
+      return (mail) => internalDay(mail) === day;
+    }
+    const needle = value.toLowerCase();
+    const holds = (text: string) => text.toLowerCase().includes(needle);
+    if (key === "FROM") return (mail) => holds(mail.from);
+    if (key === "TO") return (mail) => holds(mail.to);
+    if (key === "SUBJECT") return (mail) => holds(mail.subject);
+    if (key === "BODY") return (mail) => holds(mail.body);
+    if (key === "TEXT") return (mail) => holds(fullMessage(mail));
+    return null;
+  };
+  const tests: SearchTest[] = [];
+  while (at < words.length) {
+    const test = next();
+    if (!test) return null;
+    tests.push(test);
+  }
+  return tests.length > 0 ? tests : null;
+}
+
+/** SEARCH and UID SEARCH: matching sequence numbers, or UIDs for the latter. */
+function searchResponse(tag: string, messages: BridgeMail[], args: string, byUid: boolean): string[] {
+  let criteria = args.trim();
+  const charset = /^CHARSET\s+(\S+)\s*/i.exec(criteria);
+  if (charset) {
+    if (!/^"?(?:US-ASCII|UTF-8)"?$/i.test(charset[1]!)) return [`${tag} NO [BADCHARSET (US-ASCII UTF-8)] SEARCH`];
+    criteria = criteria.slice(charset[0].length);
+  }
+  const maxUid = messages.reduce((top, item) => Math.max(top, item.uid), 0);
+  const tests = searchTests(criteria, maxUid, messages.length);
+  if (!tests) return [`${tag} BAD invalid SEARCH arguments`];
+  let hits = "";
+  messages.forEach((mail, index) => {
+    if (tests.every((test) => test(mail, index + 1))) hits += ` ${byUid ? mail.uid : index + 1}`;
+  });
+  return [`* SEARCH${hits}`, `${tag} OK SEARCH`];
+}
+
+/**
+ * One client line in, zero or more server lines out.
+ * LOGIN checks the local bridge password. It is not the Cumulus ID password and not the mailbox key.
+ */
 export function imapStep(
   session: ImapSession,
   line: string,
   password: string,
   folders: BridgeFolder[],
 ): string[] {
+  // Nothing is answered after LOGOUT or a hang-up, not even to lines already sent behind it.
+  if (session.closed) return [];
   const parsed = parseImap(line);
   if (!parsed) return ["* BAD command"];
   const { tag, command, rest } = parsed;
-  if (command === "CAPABILITY") return ["* CAPABILITY IMAP4rev1", `${tag} OK CAPABILITY`];
+  if (command === "CAPABILITY") return ["* CAPABILITY IMAP4rev1 UNSELECT", `${tag} OK CAPABILITY`];
   if (command === "NOOP") return [`${tag} OK NOOP`];
-  if (command === "LOGOUT") return ["* BYE", `${tag} OK LOGOUT`];
+  if (command === "LOGOUT") {
+    session.closed = true;
+    return ["* BYE", `${tag} OK LOGOUT`];
+  }
   if (command === "LOGIN") {
-    const offered = rest.split(/\s+/).slice(1).join(" ").replace(/^"|"$/g, "");
-    if (!sameSecret(offered, password)) return [`${tag} NO LOGIN`];
+    const user = takeArgument(rest);
+    const offered = user ? takeArgument(user.rest) : null;
+    if (!offered || offered.rest !== "") return [`${tag} BAD invalid LOGIN arguments`];
+    if (!sameSecret(offered.value, password)) {
+      session.failures = (session.failures ?? 0) + 1;
+      if (session.failures < MAX_LOGIN_FAILURES) return [`${tag} NO LOGIN`];
+      session.closed = true;
+      return [`${tag} NO LOGIN`, "* BYE too many failed logins"];
+    }
     session.authed = true;
     return [`${tag} OK LOGIN`];
   }
@@ -325,12 +496,34 @@ export function imapStep(
   if (command === "LIST" || command === "LSUB") {
     return [...folders.map((folder) => `* LIST () "/" ${quote(folder.name)}`), `${tag} OK LIST`];
   }
-  if (command === "SELECT" || command === "EXAMINE") {
-    const name = rest.replace(/^"|"$/g, "");
-    const folder = folders.find((item) => item.name.toLowerCase() === name.toLowerCase());
+  if (command === "SELECT" || command === "EXAMINE" || command === "STATUS") {
+    const target = mailboxArgument(rest);
+    const items = target && command === "STATUS" ? statusItems(target.rest) : null;
+    if (!target || (command === "STATUS" ? !items : target.rest !== "")) return [`${tag} BAD invalid ${command} arguments`];
+    const folder = folders.find((item) => item.name.toLowerCase() === target.name.toLowerCase());
     if (!folder) return [`${tag} NO no such mailbox`];
+    const validity = folder.uidvalidity || 1;
+    if (items) {
+      // STATUS asks about a mailbox without selecting it: the selected one stays as it is.
+      const values: Record<string, number> = {
+        MESSAGES: folder.messages.length,
+        RECENT: 0,
+        UIDNEXT: uidNext(folder),
+        UIDVALIDITY: validity,
+        UNSEEN: folder.messages.filter((mail) => !mail.seen).length,
+      };
+      const answer = items.map((item) => `${item} ${values[item]}`).join(" ");
+      return [`* STATUS ${quote(folder.name)} (${answer})`, `${tag} OK STATUS`];
+    }
     session.folder = folder.name;
-    return [`* ${folder.messages.length} EXISTS`, `* OK [UIDVALIDITY ${folder.uidvalidity || 1}]`, `${tag} OK [READ-ONLY] ${command}`];
+    return [
+      `* ${folder.messages.length} EXISTS`,
+      `* OK [UIDVALIDITY ${validity}]`,
+      `* OK [UIDNEXT ${uidNext(folder)}]`,
+      "* 0 RECENT",
+      "* FLAGS (\\Seen)",
+      `${tag} OK [READ-ONLY] ${command}`,
+    ];
   }
   const selected = folders.find((item) => item.name === session.folder);
   if (command === "UID") {
@@ -338,7 +531,18 @@ export function imapStep(
     // what happens: `UID SEARCH` or `UID STORE` must not be answered as a FETCH.
     const sub = /^([A-Za-z]+)/.exec(rest)?.[1]?.toUpperCase() ?? "";
     if (["STORE", "COPY", "MOVE", "EXPUNGE"].includes(sub)) return [`${tag} NO [CANNOT] read-only bridge`];
+    if (sub === "SEARCH") {
+      if (!selected) return [`${tag} BAD no mailbox selected`];
+      return searchResponse(tag, selected.messages, rest.slice(sub.length), true);
+    }
     if (sub !== "FETCH") return [`${tag} BAD unsupported UID command`];
+  }
+  if (command === "SEARCH" || command === "CHECK" || command === "CLOSE" || command === "UNSELECT") {
+    if (!selected) return [`${tag} BAD no mailbox selected`];
+    if (command === "SEARCH") return searchResponse(tag, selected.messages, rest, false);
+    // Read-only: CLOSE expunges nothing (RFC 3501 §6.4.2), so it only deselects, like UNSELECT (RFC 3691).
+    if (command !== "CHECK") session.folder = null;
+    return [`${tag} OK ${command}`];
   }
   if (command === "FETCH" || command === "UID") {
     if (!selected) return [`${tag} BAD no mailbox selected`];
