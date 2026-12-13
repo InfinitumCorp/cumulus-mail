@@ -327,6 +327,10 @@ export async function nodePinnedPost(): Promise<PinnedPost | null> {
         {
           method: "POST",
           lookup: pinnedLookup(address) as never,
+          // A dedicated agent, never the global one: with NODE_USE_ENV_PROXY set, the global agent sends the
+          // request through HTTPS_PROXY, which resolves the name again and so undoes the pin (DNS rebinding
+          // to a private or metadata address). A fresh Agent ignores the environment proxy.
+          agent: new https.Agent({ keepAlive: false }),
           headers: { "content-type": "application/x-www-form-urlencoded", "content-length": String(Buffer.byteLength(body)) },
           signal,
         },
