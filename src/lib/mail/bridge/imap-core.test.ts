@@ -50,7 +50,7 @@ test("SELECT reports the folder's own UIDVALIDITY and UIDNEXT; a failed SELECT d
   assert.ok(archive.includes("* OK [UIDNEXT 1]"));
   assert.deepEqual(imapStep(session, "c SELECT Nope", PASS, folders), ["c NO no such mailbox"]);
   assert.equal(session.folder, null);
-  assert.deepEqual(imapStep(session, "d FETCH 1 (FLAGS)", PASS, folders), ["d BAD unsupported"], "no folder selected");
+  assert.deepEqual(imapStep(session, "d FETCH 1 (FLAGS)", PASS, folders), ["d BAD no mailbox selected"], "no folder selected");
 });
 
 test("SELECT ignores a bogus uidValidity", () => {
@@ -90,4 +90,34 @@ test("LIST shows RFC 6154 special-use flags and drops anything else", () => {
     '* LIST () "/" "Odd"',
     "b OK LIST",
   ]);
+});
+
+test("UID sub-commands: SEARCH answers, STORE is refused, junk is BAD, none are treated as FETCH", () => {
+  const folders: BridgeFolder[] = [{ name: "INBOX", messages: [mail(3, true), mail(9, false), mail(12, false)] }];
+  const session: ImapSession = { authed: true, folder: null };
+  imapStep(session, "s SELECT INBOX", PASS, folders);
+  assert.deepEqual(imapStep(session, "a UID SEARCH ALL", PASS, folders), ["* SEARCH 3 9 12", "a OK SEARCH"]);
+  assert.deepEqual(imapStep(session, "b UID SEARCH UNSEEN UID 10:*", PASS, folders), ["* SEARCH 12", "b OK SEARCH"]);
+  assert.deepEqual(imapStep(session, "c SEARCH UNSEEN", PASS, folders), ["* SEARCH 2 3", "c OK SEARCH"]);
+  assert.deepEqual(imapStep(session, "d SEARCH CHARSET UTF-8 1:2 SEEN", PASS, folders), ["* SEARCH 1", "d OK SEARCH"]);
+  assert.deepEqual(imapStep(session, "e SEARCH FROM evil", PASS, folders), ["e BAD SEARCH"]);
+  assert.deepEqual(imapStep(session, "f UID STORE 3 +FLAGS (\\Seen)", PASS, folders), ["f NO [CANNOT] read-only bridge"]);
+  assert.deepEqual(imapStep(session, "g UID BOGUS 1", PASS, folders), ["g BAD UID"]);
+  assert.deepEqual(imapStep(session, "h UID", PASS, folders), ["h BAD UID"]);
+  assert.equal(imapStep(session, "i UID FETCH 9 (BODY[])", PASS, folders).at(-1), "i OK FETCH");
+});
+
+test("CHECK, CLOSE and UNSELECT need a selected mailbox; CLOSE/UNSELECT deselect without expunging", () => {
+  const folders: BridgeFolder[] = [{ name: "INBOX", messages: [mail(1, false)] }];
+  const session: ImapSession = { authed: true, folder: null };
+  assert.deepEqual(imapStep(session, "a CLOSE", PASS, folders), ["a BAD no mailbox selected"]);
+  assert.deepEqual(imapStep(session, "b SEARCH ALL", PASS, folders), ["b BAD no mailbox selected"]);
+  imapStep(session, "s SELECT INBOX", PASS, folders);
+  assert.deepEqual(imapStep(session, "c CHECK", PASS, folders), ["c OK CHECK"]);
+  assert.deepEqual(imapStep(session, "d UNSELECT", PASS, folders), ["d OK UNSELECT"]);
+  assert.equal(session.folder, null);
+  imapStep(session, "s SELECT INBOX", PASS, folders);
+  assert.deepEqual(imapStep(session, "e CLOSE", PASS, folders), ["e OK CLOSE"]);
+  assert.equal(session.folder, null);
+  assert.equal(folders[0]!.messages.length, 1);
 });

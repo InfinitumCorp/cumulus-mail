@@ -89,6 +89,39 @@ function fetchResponse(mail: BridgeMail, index: number): string[] {
   ];
 }
 
+/**
+ * SEARCH keys a mail client needs to sync a read-only folder: ALL, SEEN, UNSEEN, UID <set> and a bare
+ * sequence set, ANDed together. Returns sequence numbers (or UIDs for UID SEARCH), or null for anything
+ * else so the client gets BAD instead of a wrong answer. Capped at 20 keys.
+ */
+function searchMessages(messages: BridgeMail[], criteria: string, byUid: boolean): number[] | null {
+  const keys = criteria.trim().replace(/^CHARSET\s+(US-ASCII|UTF-8)\s+/i, "").split(/\s+/).filter(Boolean);
+  if (keys.length === 0 || keys.length > 20) return null;
+  const maxUid = messages.reduce((top, item) => Math.max(top, item.uid), 0);
+  const tests: Array<(mail: BridgeMail, seq: number) => boolean> = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!.toUpperCase();
+    if (key === "ALL") continue;
+    if (key === "SEEN") tests.push((mail) => mail.seen);
+    else if (key === "UNSEEN") tests.push((mail) => !mail.seen);
+    else if (key === "UID") {
+      const ranges = sequenceSet(keys[i + 1] ?? "", maxUid);
+      if (ranges.length === 0) return null;
+      i += 1;
+      tests.push((mail) => ranges.some(([low, high]) => mail.uid >= low && mail.uid <= high));
+    } else {
+      const ranges = sequenceSet(keys[i]!, messages.length);
+      if (ranges.length === 0) return null;
+      tests.push((_mail, seq) => ranges.some(([low, high]) => seq >= low && seq <= high));
+    }
+  }
+  const hits: number[] = [];
+  messages.forEach((mail, index) => {
+    if (tests.every((check) => check(mail, index + 1))) hits.push(byUid ? mail.uid : index + 1);
+  });
+  return hits;
+}
+
 export function imapStep(
   session: ImapSession,
   line: string,
@@ -99,7 +132,7 @@ export function imapStep(
   if (!parsed) return ["* BAD command"];
   const { tag, command, rest } = parsed;
   if (session.closed) return [];
-  if (command === "CAPABILITY") return ["* CAPABILITY IMAP4rev1", `${tag} OK CAPABILITY`];
+  if (command === "CAPABILITY") return ["* CAPABILITY IMAP4rev1 UNSELECT", `${tag} OK CAPABILITY`];
   if (command === "NOOP") return [`${tag} OK NOOP`];
   if (command === "LOGOUT") {
     session.closed = true;
@@ -159,21 +192,40 @@ export function imapStep(
     return [`* STATUS ${quote(folder.name)} (${items.map((item) => `${item} ${values[item]}`).join(" ")})`, `${tag} OK STATUS`];
   }
   const selected = folders.find((item) => item.name === session.folder);
-  if ((command === "FETCH" || command === "UID") && selected) {
-    // `UID FETCH 1:* (...)` arrives as command UID with rest "FETCH 1:* (...)"; `FETCH 2,4:6 (...)` as rest "2,4:6 (...)".
+  // `UID FETCH 1:* (...)` arrives as command UID with rest "FETCH 1:* (...)": split off the sub-command so
+  // `UID SEARCH` or `UID STORE` is never answered as if it were a FETCH.
+  const byUid = command === "UID";
+  const sub = byUid ? (/^([A-Za-z]+)\s*(.*)$/.exec(rest) ?? []) : [];
+  const verb = byUid ? (sub[1] ?? "").toUpperCase() : command;
+  const args = byUid ? (sub[2] ?? "") : rest;
+  if (byUid && !["FETCH", "SEARCH", "STORE", "COPY", "MOVE", "EXPUNGE"].includes(verb)) return [`${tag} BAD UID`];
+  if (["FETCH", "SEARCH", "CHECK", "CLOSE", "UNSELECT"].includes(verb) && !selected) return [`${tag} BAD no mailbox selected`];
+  if (selected && (verb === "CHECK")) return [`${tag} OK CHECK`];
+  if (selected && (verb === "CLOSE" || verb === "UNSELECT")) {
+    // Read-only bridge: CLOSE expunges nothing (RFC 3501 §6.4.2), it only deselects, like UNSELECT (RFC 3691).
+    session.folder = null;
+    return [`${tag} OK ${verb}`];
+  }
+  if (verb === "SEARCH" && selected) {
+    const hits = searchMessages(selected.messages, args, byUid);
+    if (!hits) return [`${tag} BAD SEARCH`];
+    return [`* SEARCH${hits.map((item) => ` ${item}`).join("")}`, `${tag} OK SEARCH`];
+  }
+  if (verb === "FETCH" && selected) {
     // A plain FETCH names message sequence numbers (RFC 3501 §6.4.5), a UID FETCH names UIDs; either may be a
     // sequence set (RFC 3501 §9: n, a:b, a:*, comma lists), answered with one FETCH response per message.
-    const set = command === "UID" ? /^FETCH\s+(\S+)/i.exec(rest)?.[1] : /^(\S+)/.exec(rest)?.[1];
-    const max = command === "UID" ? selected.messages.reduce((top, item) => Math.max(top, item.uid), 0) : selected.messages.length;
+    const set = /^(\S+)/.exec(args)?.[1];
+    const max = byUid ? selected.messages.reduce((top, item) => Math.max(top, item.uid), 0) : selected.messages.length;
     const ranges = sequenceSet(set ?? "", max);
     // An unknown UID or sequence number returns nothing, never another message.
     const lines: string[] = [];
     selected.messages.forEach((mail, index) => {
-      const key = command === "UID" ? mail.uid : index + 1;
+      const key = byUid ? mail.uid : index + 1;
       if (ranges.some(([low, high]) => key >= low && key <= high)) lines.push(...fetchResponse(mail, index));
     });
     return [...lines, `${tag} OK FETCH`];
   }
+  if (byUid) return [`${tag} NO [CANNOT] read-only bridge`];
   if (["STORE", "COPY", "MOVE", "APPEND", "EXPUNGE", "CREATE", "DELETE", "RENAME"].includes(command)) {
     return [`${tag} NO [CANNOT] read-only bridge`];
   }
