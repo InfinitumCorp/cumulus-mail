@@ -147,3 +147,31 @@ test("bridge client: rate limits are waited out, and a failed read is asked for 
   assert.deepEqual(since, [0, 0], "the change whose read failed is asked for again");
   assert.deepEqual(mailbox.snapshot("inbox")!.messages.map((mail) => mail.uid), [1]);
 });
+
+test("bridge client: STATUS sees new mail without renumbering the selected folder; UIDNEXT comes from the server", async () => {
+  const { harness, add, mailbox, fail } = await setup();
+  try {
+    await add("m1");
+    await add("m2");
+    const step = bridgeConnection(mailbox, PASSWORD);
+    await step(`a1 LOGIN bridge ${PASSWORD}`);
+    await step("a2 SELECT INBOX");
+    await expungeMessage(harness.db, TENANT, "inbox", "m2");
+    await add("m3");
+
+    const status = await step('a3 STATUS "INBOX" (MESSAGES UIDNEXT)');
+    assert.deepEqual(status, ['* STATUS "INBOX" (MESSAGES 2 UIDNEXT 4)', "a3 OK STATUS"]);
+    // Sequence number 2 is still the message this connection selected, not the one STATUS found.
+    assert.match((await step("a4 FETCH 2 (UID)"))[0]!, /UID 2\)/);
+
+    // The highest message leaves: UIDNEXT must not fall back to reuse its UID.
+    await expungeMessage(harness.db, TENANT, "inbox", "m3");
+    assert.ok((await step("a5 SELECT INBOX")).includes("* OK [UIDNEXT 4]"));
+
+    fail.status = 401;
+    assert.deepEqual(await step("a6 STATUS Sent (MESSAGES)"), ["a6 NO the server answered 401"]);
+    assert.match((await step("a7 FETCH 1 (UID)"))[0]!, /UID 1\)/, "a failed STATUS keeps the selection");
+  } finally {
+    await harness.close();
+  }
+});

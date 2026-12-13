@@ -113,11 +113,12 @@ refused, so the token goes nowhere else.
 
 `bridge/client.ts` serves INBOX, Sent, Drafts, Archive and Trash (not Quarantine, not custom folders). `SELECT`
 or `EXAMINE` brings the folder up to date (changes only, after the first read) and reports the server's
-UIDVALIDITY. Each connection keeps the copy it selected until it selects again. A rate limit is waited out. If
+UIDVALIDITY and UIDNEXT. `STATUS` (MESSAGES, RECENT, UIDNEXT, UIDVALIDITY, UNSEEN) refreshes a folder the same
+way without selecting it. `LOGIN` and mailbox names may be quoted (`\"` and `\\` escapes); `{n}` literals are
+not accepted. Each connection keeps the copy it selected until it selects again. A rate limit is waited out. If
 the server cannot be reached the last copy is served; a refused token serves nothing. The cache is in memory.
 
-Missing for real desktop clients: STARTTLS, `STATUS`, `SEARCH`, `IDLE`, quoted LOGIN arguments, keychain
-storage.
+Missing for real desktop clients: STARTTLS, `SEARCH`, `IDLE`, literals, keychain storage.
 
 ## What phase 2 added (server side)
 
