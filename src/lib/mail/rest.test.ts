@@ -119,6 +119,56 @@ test("bridge FETCH: a sequence set (1:*, lists, ranges) answers one FETCH per me
   assert.equal(imapStep(session, "c8 UID FETCH 1:* (FLAGS)", "secret-pass", inbox).at(-1), "c8 OK FETCH");
 });
 
+test("bridge FETCH honours the item list: flags only, header fields, text, several literals", () => {
+  const inbox = [{ name: "INBOX", messages: [{ uid: 5, subject: "Привет", from: "a@example.com", to: "b@example.com", body: "line1\nline2", seen: true, bytes: 0 }] }];
+  const session: ImapSession = { authed: true, folder: "INBOX" };
+  const step = (line: string) => imapStep(session, line, "secret-pass", inbox);
+
+  // Flags only: one line, no body literal.
+  assert.deepEqual(step("d1 UID FETCH 5 (UID FLAGS)"), ["* 1 FETCH (UID 5 FLAGS (\\Seen))", "d1 OK FETCH"]);
+  // A single item without parentheses, and UID is added even when not asked for.
+  assert.deepEqual(step("d2 FETCH 1 FLAGS"), ["* 1 FETCH (UID 5 FLAGS (\\Seen))", "d2 OK FETCH"]);
+  // RFC822.SIZE counts the octets of the whole message.
+  const full = step("d3 FETCH 1 (BODY.PEEK[])");
+  assert.match(full[0]!, /BODY\[\] \{\d+\}$/, "BODY.PEEK[] is answered as BODY[]");
+  const fullOctets = new TextEncoder().encode(full[1]!.slice(0, -1)).byteLength;
+  assert.deepEqual(step("d4 FETCH 1 (RFC822.SIZE)"), [`* 1 FETCH (UID 5 RFC822.SIZE ${fullOctets})`, "d4 OK FETCH"]);
+  // FAST = FLAGS INTERNALDATE RFC822.SIZE.
+  assert.match(step("d5 FETCH 1 FAST")[0]!, /^\* 1 FETCH \(UID 5 FLAGS \(\\Seen\) INTERNALDATE "[^"]+" RFC822\.SIZE \d+\)$/);
+
+  // HEADER.FIELDS keeps only the named headers (any case), .NOT drops them.
+  const fields = step("d6 UID FETCH 5 (FLAGS BODY.PEEK[HEADER.FIELDS (subject from)])");
+  assert.match(fields[0]!, /^\* 1 FETCH \(UID 5 FLAGS \(\\Seen\) BODY\[HEADER\.FIELDS \(SUBJECT FROM\)\] \{\d+\}$/);
+  assert.equal(fields[1], "From: a@example.com\r\nSubject: Привет\r\n\r\n)");
+  assert.equal(Number(/\{(\d+)\}$/.exec(fields[0]!)?.[1]), new TextEncoder().encode(fields[1]!.slice(0, -1)).byteLength);
+  assert.equal(step("d7 FETCH 1 (BODY[HEADER.FIELDS.NOT (Subject)])")[1], "From: a@example.com\r\nTo: b@example.com\r\n\r\n)");
+
+  // Two literals in one response: the second item follows the first literal on the same line.
+  const both = step("d8 FETCH 1 (BODY[HEADER] BODY[TEXT])");
+  assert.equal(both.length, 4);
+  assert.match(both[0]!, /BODY\[HEADER\] \{\d+\}$/);
+  assert.match(both[1]!, /^From: a@example\.com\r\nTo: b@example\.com\r\nSubject: Привет\r\n\r\n BODY\[TEXT\] \{12\}$/);
+  assert.equal(both[2], "line1\r\nline2)");
+  assert.equal(step("d9 FETCH 1 RFC822.TEXT")[1], "line1\r\nline2)");
+
+  // Unknown, malformed, partial or injected items are refused rather than half answered.
+  for (const bad of ["(FLAGS NOPE)", "(BODY[]<0.10>)", "(BODY[MIME])", "(FLAGS", "", "(BODY[HEADER.FIELDS (X)\"])", "(BODY[HEADER.FIELDS ()])"]) {
+    assert.deepEqual(step(`e1 FETCH 1 ${bad}`.trimEnd()), ["e1 BAD invalid FETCH arguments"], bad);
+  }
+});
+
+test("bridge UID sub-commands are not all answered as FETCH, and FETCH needs a selected mailbox", () => {
+  const inbox = [{ name: "INBOX", messages: [{ uid: 5, subject: "s", from: "a@example.com", to: "b@example.com", body: "x", seen: false, bytes: 0 }] }];
+  const session: ImapSession = { authed: true, folder: "INBOX" };
+  assert.deepEqual(imapStep(session, "f1 UID STORE 5 +FLAGS (\\Seen)", "secret-pass", inbox), ["f1 NO [CANNOT] read-only bridge"]);
+  assert.deepEqual(imapStep(session, "f2 UID SEARCH ALL", "secret-pass", inbox), ["f2 BAD unsupported UID command"]);
+  assert.deepEqual(imapStep(session, "f3 UID", "secret-pass", inbox), ["f3 BAD unsupported UID command"]);
+  assert.deepEqual(imapStep(session, "f4 uid fetch 5 (flags)", "secret-pass", inbox), ["* 1 FETCH (UID 5 FLAGS ())", "f4 OK FETCH"]);
+  const none: ImapSession = { authed: true, folder: null };
+  assert.deepEqual(imapStep(none, "f5 FETCH 1 (FLAGS)", "secret-pass", inbox), ["f5 BAD no mailbox selected"]);
+  assert.deepEqual(imapStep(none, "f6 UID FETCH 1 (FLAGS)", "secret-pass", inbox), ["f6 BAD no mailbox selected"]);
+});
+
 test("an offline mailbox round-trips and a wrong passphrase does not open it", async () => {
   const sealed = await sealOffline('{"messages":[]}', "passphrase-ada");
   assert.equal(sealed.includes("messages"), false);

@@ -48,22 +48,130 @@ function sequenceSet(set: string, max: number): Array<[number, number]> {
   return ranges;
 }
 
-/** One `* n FETCH (...)` response: the message as a literal, then the closing parenthesis. */
-function fetchResponse(mail: BridgeMail, index: number): string[] {
+/** The message's header fields, each on one line. */
+function headerFields(mail: BridgeMail): Array<[string, string]> {
   // A header field cannot carry a line break: a decoded encoded-word ("=?utf-8?b?...?=") holding CRLF
   // would otherwise add a forged header (a second From:) to the message the mail client shows.
   const field = (value: string) => value.replace(/[\r\n]+/g, " ");
-  const body = mail.body.replace(/\r?\n/g, "\r\n");
-  const literal = `From: ${field(mail.from)}\r\nTo: ${field(mail.to)}\r\nSubject: ${field(mail.subject)}\r\n\r\n${body}`;
-  // An IMAP literal {n} counts octets. `literal.length` counts UTF-16 units, so any non-ASCII text made
-  // the client read the wrong number of bytes, and the rest of a crafted message as IMAP responses.
-  const octets = new TextEncoder().encode(literal).byteLength;
   return [
-    `* ${index + 1} FETCH (UID ${mail.uid} FLAGS (${mail.seen ? "\\Seen" : ""}) RFC822.SIZE ${octets} BODY[] {${octets}}`,
-    // The response continues right after the literal's last octet: a line break there would end the
-    // FETCH response early and leave a stray ")" line for the client to choke on.
-    `${literal})`,
+    ["From", field(mail.from)],
+    ["To", field(mail.to)],
+    ["Subject", field(mail.subject)],
   ];
+}
+
+function headerBlock(fields: Array<[string, string]>): string {
+  return `${fields.map(([name, value]) => `${name}: ${value}\r\n`).join("")}\r\n`;
+}
+
+function bodyText(mail: BridgeMail): string {
+  return mail.body.replace(/\r?\n/g, "\r\n");
+}
+
+function fullMessage(mail: BridgeMail): string {
+  return `${headerBlock(headerFields(mail))}${bodyText(mail)}`;
+}
+
+/** An IMAP literal {n} counts octets, not UTF-16 units: non-ASCII text would otherwise desync the client. */
+function octetsOf(text: string): number {
+  return new TextEncoder().encode(text).byteLength;
+}
+
+/** One requested FETCH data item (RFC 3501 §6.4.5), normalised. */
+type FetchItem =
+  | { kind: "UID" | "FLAGS" | "RFC822.SIZE" | "INTERNALDATE" }
+  | { kind: "literal"; name: string; render: (mail: BridgeMail) => string };
+
+const HEADER_NAME = /^[A-Za-z0-9-]{1,76}$/;
+
+/** A BODY[section] / BODY.PEEK[section] item, or null when the section is not one this bridge serves. */
+function bodySection(section: string): FetchItem | null {
+  const upper = section.toUpperCase();
+  if (upper === "") return { kind: "literal", name: "BODY[]", render: fullMessage };
+  if (upper === "HEADER") return { kind: "literal", name: "BODY[HEADER]", render: (mail) => headerBlock(headerFields(mail)) };
+  if (upper === "TEXT") return { kind: "literal", name: "BODY[TEXT]", render: bodyText };
+  const fields = /^HEADER\.FIELDS(\.NOT)?\s+\(([^()]*)\)$/i.exec(section);
+  if (!fields) return null;
+  const names = fields[2]!.trim().split(/\s+/).filter(Boolean);
+  // The names are echoed back in the response: only plain header names, so nothing can break out of it.
+  if (names.length === 0 || names.length > 50 || !names.every((name) => HEADER_NAME.test(name))) return null;
+  const wanted = new Set(names.map((name) => name.toLowerCase()));
+  const not = Boolean(fields[1]);
+  const label = `BODY[HEADER.FIELDS${not ? ".NOT" : ""} (${names.map((name) => name.toUpperCase()).join(" ")})]`;
+  return {
+    kind: "literal",
+    name: label,
+    render: (mail) => headerBlock(headerFields(mail).filter(([name]) => wanted.has(name.toLowerCase()) !== not)),
+  };
+}
+
+/**
+ * The FETCH item list: one item or a parenthesised list, plus the FAST macro. Returns null when any item is
+ * unknown or malformed, so the client gets BAD instead of a response that silently lacks what it asked for.
+ * Partial fetches (`BODY[]<0.1024>`) are refused: slicing octets could split a UTF-8 character.
+ */
+export function parseFetchItems(spec: string): FetchItem[] | null {
+  let text = spec.trim();
+  if (text.startsWith("(")) {
+    if (!text.endsWith(")")) return null;
+    text = text.slice(1, -1).trim();
+  }
+  if (text === "" || text.length > 1000) return null;
+  const items: FetchItem[] = [];
+  const token = /\s*(BODY(?:\.PEEK)?\[([^\]]*)\](<[^>]*>)?|[A-Za-z0-9.]+)/iy;
+  let match: RegExpExecArray | null;
+  let consumed = 0;
+  while (consumed < text.length && (match = token.exec(text))) {
+    consumed = token.lastIndex;
+    const word = match[1]!.toUpperCase();
+    if (match[2] !== undefined) {
+      if (match[3] !== undefined) return null;
+      const item = bodySection(match[2]);
+      if (!item) return null;
+      items.push(item);
+    } else if (word === "UID" || word === "FLAGS" || word === "RFC822.SIZE" || word === "INTERNALDATE") {
+      items.push({ kind: word });
+    } else if (word === "FAST") {
+      items.push({ kind: "FLAGS" }, { kind: "INTERNALDATE" }, { kind: "RFC822.SIZE" });
+    } else if (word === "RFC822") {
+      items.push({ kind: "literal", name: "RFC822", render: fullMessage });
+    } else if (word === "RFC822.HEADER") {
+      items.push({ kind: "literal", name: "RFC822.HEADER", render: (mail) => headerBlock(headerFields(mail)) });
+    } else if (word === "RFC822.TEXT") {
+      items.push({ kind: "literal", name: "RFC822.TEXT", render: bodyText });
+    } else {
+      return null;
+    }
+  }
+  if (consumed !== text.length || items.length === 0) return null;
+  return items;
+}
+
+/**
+ * One `* n FETCH (...)` response holding the requested items. UID always comes first (RFC 3501 requires it
+ * for UID FETCH, and it is harmless otherwise). Each literal's text continues on the line after its {n}; the
+ * response continues right after the literal's last octet, so the closing parenthesis sits on that same line.
+ */
+function fetchResponse(mail: BridgeMail, index: number, items: FetchItem[]): string[] {
+  const lines: string[] = [];
+  let current = `* ${index + 1} FETCH (UID ${mail.uid}`;
+  const done = new Set<string>(["UID"]);
+  for (const item of items) {
+    const name = item.kind === "literal" ? item.name : item.kind;
+    if (done.has(name)) continue;
+    done.add(name);
+    if (item.kind === "FLAGS") current += ` FLAGS (${mail.seen ? "\\Seen" : ""})`;
+    else if (item.kind === "RFC822.SIZE") current += ` RFC822.SIZE ${octetsOf(fullMessage(mail))}`;
+    // The bridge mail model has no arrival time yet; a fixed date keeps clients that always ask for it working.
+    else if (item.kind === "INTERNALDATE") current += ` INTERNALDATE "01-Jan-1970 00:00:00 +0000"`;
+    else if (item.kind === "literal") {
+      const literal = item.render(mail);
+      lines.push(`${current} ${item.name} {${octetsOf(literal)}}`);
+      current = literal;
+    }
+  }
+  lines.push(`${current})`);
+  return lines;
 }
 
 export function imapStep(
@@ -96,18 +204,27 @@ export function imapStep(
     return [`* ${folder.messages.length} EXISTS`, `* OK [UIDVALIDITY 1]`, `${tag} OK [READ-ONLY] ${command}`];
   }
   const selected = folders.find((item) => item.name === session.folder);
-  if ((command === "FETCH" || command === "UID") && selected) {
-    // `UID FETCH 1:* (...)` arrives as command UID with rest "FETCH 1:* (...)"; `FETCH 2,4:6 (...)` as rest "2,4:6 (...)".
+  if (command === "UID") {
+    // `UID FETCH 1:* (...)` arrives as command UID with rest "FETCH 1:* (...)". Only the sub-command decides
+    // what happens: `UID SEARCH` or `UID STORE` must not be answered as a FETCH.
+    const sub = /^([A-Za-z]+)/.exec(rest)?.[1]?.toUpperCase() ?? "";
+    if (["STORE", "COPY", "MOVE", "EXPUNGE"].includes(sub)) return [`${tag} NO [CANNOT] read-only bridge`];
+    if (sub !== "FETCH") return [`${tag} BAD unsupported UID command`];
+  }
+  if (command === "FETCH" || command === "UID") {
+    if (!selected) return [`${tag} BAD no mailbox selected`];
     // A plain FETCH names message sequence numbers (RFC 3501 §6.4.5), a UID FETCH names UIDs; either may be a
     // sequence set (RFC 3501 §9: n, a:b, a:*, comma lists), answered with one FETCH response per message.
-    const set = command === "UID" ? /^FETCH\s+(\S+)/i.exec(rest)?.[1] : /^(\S+)/.exec(rest)?.[1];
+    const args = /^(?:FETCH\s+)?(\S+)\s+(.+)$/i.exec(command === "UID" ? rest : `FETCH ${rest}`);
+    const items = args ? parseFetchItems(args[2]!) : null;
+    if (!args || !items) return [`${tag} BAD invalid FETCH arguments`];
     const max = command === "UID" ? selected.messages.reduce((top, item) => Math.max(top, item.uid), 0) : selected.messages.length;
-    const ranges = sequenceSet(set ?? "", max);
+    const ranges = sequenceSet(args[1]!, max);
     // An unknown UID or sequence number returns nothing, never another message.
     const lines: string[] = [];
     selected.messages.forEach((mail, index) => {
       const key = command === "UID" ? mail.uid : index + 1;
-      if (ranges.some(([low, high]) => key >= low && key <= high)) lines.push(...fetchResponse(mail, index));
+      if (ranges.some(([low, high]) => key >= low && key <= high)) lines.push(...fetchResponse(mail, index, items));
     });
     return [...lines, `${tag} OK FETCH`];
   }
