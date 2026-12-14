@@ -53,7 +53,11 @@ function expandIf32(master: Uint8Array): Uint8Array {
 export function openText(tenantId: string, stored: string | null, master?: Keys): string {
   if (!stored) return "";
   if (stored.startsWith(INF512_PREFIX)) {
-    const envelope = Buffer.from(stored.slice(INF512_PREFIX.length), "base64url");
+    const text = stored.slice(INF512_PREFIX.length);
+    const envelope = Buffer.from(text, "base64url");
+    // Node ignores unused trailing bits and stray characters, so an altered value could decode to the same
+    // bytes. Only the exact form sealText writes is accepted.
+    if (envelope.toString("base64url") !== text) throw new Inf5Error("authentication failed");
     return new TextDecoder().decode(openInf512With(tenantId, envelope, master));
   }
   if (!stored.startsWith(PREFIX)) return stored;

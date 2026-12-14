@@ -87,3 +87,16 @@ test("migration on read+write: pre-existing plaintext and cm1 values survive a r
   );
   assert.equal((await readSnapshot(harness.db, "fc-mig")).messages[0]!.subject, "Legacy plain subject");
 });
+
+test("any change to the last character fails, also one that decodes to the same bytes", () => {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  // Three lengths in a row, so that both kinds of unused trailing bits are covered.
+  for (const value of ["a", "ab", "abc"]) {
+    const sealed = sealText("fc-b", value);
+    for (const last of alphabet) {
+      if (!sealed.endsWith(last)) assert.throws(() => openText("fc-b", sealed.slice(0, -1) + last));
+    }
+    assert.throws(() => openText("fc-b", `${sealed}=`));
+    assert.equal(openText("fc-b", sealed), value);
+  }
+});
