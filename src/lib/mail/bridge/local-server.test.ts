@@ -288,3 +288,14 @@ test("local bridge: a partial FETCH that cuts a character sends exactly those by
   const reply = Buffer.concat([Buffer.from("BODY[TEXT]<1> {3}\r\n"), Buffer.from([0xa9, 0xe2, 0x82]), Buffer.from(")\r\nc OK FETCH\r\n")]);
   assert.ok(Buffer.concat(chunks).includes(reply), Buffer.concat(chunks).toString("hex"));
 });
+
+test("local bridge: an HTTP request is hung up on before its body is read as commands", bounded, async (t) => {
+  const connect = await start(t);
+  for (const request of ["POST / HTTP/1.1", "GET /x?y=1 HTTP/1.0", "OPTIONS * HTTP/1.1"]) {
+    const client = connect();
+    client.socket.write(`${request}\r\nHost: 127.0.0.1\r\n\r\na LOGIN me ${PASSWORD}\r\n`);
+    const text = await client.closed;
+    assert.ok(text.endsWith("* BYE this is an IMAP server, not HTTP\r\n"), text);
+    assert.ok(!text.includes("a OK LOGIN"), text);
+  }
+});
