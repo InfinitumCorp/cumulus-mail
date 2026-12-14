@@ -8,11 +8,14 @@
  *
  * The password is the one Thunderbird uses against localhost. The token is an
  * app password from the account dialog. The mailbox key never leaves the browser.
+ * MAIL_BRIDGE_TLS_CERT and MAIL_BRIDGE_TLS_KEY (PEM file paths, both or neither) turn on
+ * STARTTLS, and then LOGIN is refused until the client has used it.
  * SMTP submission is not opened: sending stays in the web app, which can seal mail.
  *
  * Plain JavaScript (types in JSDoc): Node runs .mjs as JavaScript, so TypeScript syntax here is a
  * SyntaxError. The imported .ts module is loaded with Node's built-in type stripping (Node 22.18+ / 23.6+).
  */
+import { readFileSync } from "node:fs";
 import { bridgeServer, createBridgeMailbox } from "../src/lib/mail/bridge/client.ts";
 import { assertLoopback } from "../src/lib/mail/bridge/imap-core.ts";
 import { createLocalImapServer } from "../src/lib/mail/bridge/local-server.ts";
@@ -33,11 +36,25 @@ if (!token.startsWith("cmb_")) {
 }
 
 const mailbox = createBridgeMailbox({ server: bridgeServer(process.env.MAIL_BRIDGE_URL), token });
-const server = createLocalImapServer(mailbox, password, { report: (message) => console.error(message) });
+const certFile = process.env.MAIL_BRIDGE_TLS_CERT || "";
+const keyFile = process.env.MAIL_BRIDGE_TLS_KEY || "";
+if (!certFile !== !keyFile) {
+  console.error("Set both MAIL_BRIDGE_TLS_CERT and MAIL_BRIDGE_TLS_KEY, or neither.");
+  process.exit(1);
+}
+
+let server;
+try {
+  const tls = certFile ? { cert: readFileSync(certFile), key: readFileSync(keyFile) } : undefined;
+  server = createLocalImapServer(mailbox, password, { tls, report: (message) => console.error(message) });
+} catch (error) {
+  console.error(`IMAP bridge could not use the TLS certificate or key: ${error.code ?? "unreadable"}`);
+  process.exit(1);
+}
 server.on("error", (error) => {
   console.error(`IMAP bridge could not listen on ${host}:${port}: ${error.message}`);
   process.exit(1);
 });
 server.listen(port, host, () => {
-  console.log(`IMAP on ${host}:${port}`);
+  console.log(`IMAP on ${host}:${port}${certFile ? " (STARTTLS required)" : ""}`);
 });

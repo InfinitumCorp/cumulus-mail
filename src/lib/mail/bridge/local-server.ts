@@ -3,6 +3,7 @@
  * Runs under plain Node (type stripping), so relative imports only. The caller listens, on loopback.
  */
 import net from "node:net";
+import tls from "node:tls";
 import { bridgeConnection, type BridgeMailbox } from "./client.ts";
 import { parseImap } from "./imap-core.ts";
 import { wireData } from "./wire.ts";
@@ -29,10 +30,16 @@ export const LOCAL_LIMITS = {
   failureMemoryMs: 10 * 60_000,
 };
 
-type Options = Partial<typeof LOCAL_LIMITS> & { report?: (message: string) => void };
+type Options = Partial<typeof LOCAL_LIMITS> & {
+  report?: (message: string) => void;
+  /** PEM certificate and private key. With them LOGIN is refused until the client has done STARTTLS. */
+  tls?: { cert: string | Buffer; key: string | Buffer };
+};
 
 export function createLocalImapServer(mailbox: BridgeMailbox, password: string, options: Options = {}): net.Server {
   const limits = { ...LOCAL_LIMITS, ...options };
+  // Made once, so that an unusable certificate or key fails here and not on a client's connection.
+  const secureContext = options.tls ? tls.createSecureContext({ ...options.tls, minVersion: "TLSv1.2" }) : null;
   // Shared by all connections, so that reconnecting or connecting in parallel does not buy more guesses.
   let failures = 0;
   let lastFailure = 0;
@@ -65,13 +72,16 @@ export function createLocalImapServer(mailbox: BridgeMailbox, password: string, 
   const server = net.createServer((socket) => {
     const step = bridgeConnection(mailbox, password, options.report);
     let ending = false;
+    if (secureContext) step.requireTls();
+    // What is read from and written to: the socket itself, then the TLS layer over it after STARTTLS.
+    let stream: net.Socket = socket;
     /** Say goodbye and free the slot, even if the client never closes its side. */
     const hangUp = (reply?: string) => {
       if (ending) return;
       ending = true;
       const force = setTimeout(() => socket.destroy(), 5_000);
       socket.once("close", () => clearTimeout(force));
-      socket.end(reply ? `${reply}\r\n` : "", () => socket.destroy());
+      stream.end(reply ? `${reply}\r\n` : "", () => socket.destroy());
     };
     const login = setTimeout(() => hangUp("* BYE login timeout"), limits.loginMs);
     socket.once("close", () => clearTimeout(login));
@@ -112,7 +122,7 @@ export function createLocalImapServer(mailbox: BridgeMailbox, password: string, 
             // DONE came while this one was running: the next IDLE has its own timer, and there is nothing to say.
             if (polling !== timer || gone()) return;
             polling = undefined;
-            for (const update of updates) socket.write(`${update}\r\n`);
+            for (const update of updates) stream.write(`${update}\r\n`);
             if (step.session.closed) hangUp();
             else watch();
           })
@@ -123,10 +133,10 @@ export function createLocalImapServer(mailbox: BridgeMailbox, password: string, 
 
     /** A complete command: answer it, after its turn when it is a password guess. */
     async function answer(line: string): Promise<void> {
-      const guess = !step.session.authed && parseImap(line)?.command === "LOGIN";
+      const guess = !step.session.authed && !step.session.starttls && parseImap(line)?.command === "LOGIN";
       const replies = await (guess ? loginTurn(step, line, gone) : step(line));
       if (gone()) return;
-      for (const reply of replies) socket.write(wireData(`${reply}\r\n`));
+      for (const reply of replies) stream.write(wireData(`${reply}\r\n`));
       if (step.session.authed) clearTimeout(login);
       if (step.session.closed) hangUp();
       else if (step.session.idle) watch();
@@ -162,40 +172,64 @@ export function createLocalImapServer(mailbox: BridgeMailbox, password: string, 
         const parsed = parseImap(command + (marker ? "{}" : ""));
         // The go-ahead is only for a command that may use it: nothing but LOGIN before login, and never APPEND,
         // which is refused here without the client sending the message.
-        const wanted = marker && parsed && (step.session.authed ? parsed.command !== "APPEND" : parsed.command === "LOGIN");
+        const wanted =
+          marker &&
+          parsed &&
+          (step.session.authed ? parsed.command !== "APPEND" : parsed.command === "LOGIN" && !step.session.starttls);
         if (marker && wanted) {
           const size = Number(marker[1]);
           if (badLiteral || octets + size > limits.maxLine) {
-            socket.write(`${parsed.tag} BAD ${badLiteral ? "invalid literal" : "literal too large"}\r\n`);
+            stream.write(`${parsed.tag} BAD ${badLiteral ? "invalid literal" : "literal too large"}\r\n`);
             reset();
           } else {
             literal = size;
-            socket.write("+ Ready\r\n");
+            stream.write("+ Ready\r\n");
           }
           continue;
         }
         const complete = marker ? `${command}{${marker[1]}}` : command;
         const tag = badLiteral ? parseImap(complete)?.tag : undefined;
         reset();
-        if (tag) socket.write(`${tag} BAD invalid literal\r\n`);
+        if (tag) stream.write(`${tag} BAD invalid literal\r\n`);
         else await answer(complete);
+        if (step.session.starttls === "begin") return upgrade();
       }
     }
 
     // In order: a SELECT waits for the server before the next command is read.
     let queue = Promise.resolve();
-    socket.on("data", (chunk: Buffer) => {
-      buffer = Buffer.concat([buffer, chunk]);
-      socket.pause();
-      queue = queue
-        .then(async () => {
-          await drain();
-          if (!gone()) socket.resume();
-        })
-        .catch(() => {
-          socket.destroy();
-        });
-    });
+    function read(source: net.Socket): void {
+      source.on("data", (chunk: Buffer) => {
+        buffer = Buffer.concat([buffer, chunk]);
+        source.pause();
+        queue = queue
+          .then(async () => {
+            await drain();
+            // After STARTTLS the socket underneath belongs to the TLS layer.
+            if (!gone() && source === stream) source.resume();
+          })
+          .catch(() => {
+            socket.destroy();
+          });
+      });
+    }
+    read(socket);
+
+    /** The OK for STARTTLS has been written: everything from here on is TLS. */
+    function upgrade(): void {
+      if (gone() || !secureContext) return;
+      // Anything already received was sent in the clear and must not pass as part of the encrypted session.
+      if (buffer.length > 0 || socket.readableLength > 0) return hangUp("* BYE data after STARTTLS");
+      step.tlsStarted();
+      socket.removeAllListeners("data");
+      // The TLS layer reads the connection from now on, so the idle time is counted there.
+      socket.setTimeout(0);
+      const secure = new tls.TLSSocket(socket, { isServer: true, secureContext });
+      secure.on("error", () => socket.destroy());
+      secure.setTimeout(limits.idleMs, () => hangUp("* BYE idle timeout"));
+      stream = secure;
+      read(secure);
+    }
   });
   server.maxConnections = limits.maxConnections;
   return server;

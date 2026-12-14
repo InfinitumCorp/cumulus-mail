@@ -145,7 +145,20 @@ failed poll is skipped, a refused token closes the connection, and so does a fol
 `LIST` and `LSUB` honour the reference and pattern (`*`, `%`, and the empty pattern for the delimiter). `LIST` marks
 Sent, Drafts, Archive and Trash with their RFC 6154 special-use flags, so a client maps them to its own folders.
 
-Missing for real desktop clients: STARTTLS, keychain storage.
+`STARTTLS` is off unless both `MAIL_BRIDGE_TLS_CERT` and `MAIL_BRIDGE_TLS_KEY` name PEM files. With them the bridge
+advertises `STARTTLS LOGINDISABLED`, answers `LOGIN` with `NO [PRIVACYREQUIRED]` until the connection is encrypted
+(TLS 1.2 or later), and hangs up on anything sent in the clear behind `STARTTLS`. Without them the connection stays
+unencrypted on 127.0.0.1. The bridge does not make a certificate itself; a self-signed one can be made with OpenSSL,
+then trusted in the mail client:
+
+```
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 825 \
+  -subj /CN=localhost -addext subjectAltName=DNS:localhost,IP:127.0.0.1 \
+  -keyout bridge-key.pem -out bridge-cert.pem
+chmod 600 bridge-key.pem
+```
+
+Missing for real desktop clients: a certificate generated on install, keychain storage.
 
 ## What phase 2 added (server side)
 

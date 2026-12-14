@@ -8,7 +8,8 @@ export type BridgeMail = { uid: number; subject: string; from: string; to: strin
  * `failures` counts wrong passwords on this connection; `closed` tells the socket owner to hang up. `idle` is
  * set from IDLE until the client's next line, and is a new object for every IDLE.
  */
-export type ImapSession = { authed: boolean; folder: string | null; failures?: number; closed?: boolean; idle?: { tag: string } };
+export type ImapSession = { authed: boolean; folder: string | null; failures?: number; closed?: boolean; idle?: { tag: string }; starttls?: "required" | "begin" };
+// starttls: "required" until the client asks for TLS, "begin" while the socket side switches over, then unset.
 
 /** Wrong passwords allowed on one connection before the bridge hangs up. */
 export const MAX_LOGIN_FAILURES = 3;
@@ -20,7 +21,8 @@ export function assertLoopback(host: string): void {
 }
 
 export function parseImap(line: string): { tag: string; command: string; rest: string } | null {
-  const match = /^([A-Za-z0-9]{1,20})\s+([A-Za-z]+)\s*(.*)$/.exec(line.trim());
+  // RFC 3501 tag: printable ASCII except ( ) { % * " \\ and +. `openssl s_client -starttls imap` sends ".".
+  const match = /^((?:(?![(){%*"\\+])[!-~]){1,20})\s+([A-Za-z]+)\s*(.*)$/.exec(line.trim());
   if (!match) return null;
   return { tag: match[1]!, command: match[2]!.toUpperCase(), rest: match[3] ?? "" };
 }
@@ -634,13 +636,23 @@ export function imapStep(
   const parsed = parseImap(line);
   if (!parsed) return ["* BAD command"];
   const { tag, command, rest } = parsed;
-  if (command === "CAPABILITY") return ["* CAPABILITY IMAP4rev1 IDLE UNSELECT SPECIAL-USE", `${tag} OK CAPABILITY`];
+  if (command === "CAPABILITY") {
+    const tls = session.starttls ? " STARTTLS LOGINDISABLED" : "";
+    return [`* CAPABILITY IMAP4rev1 IDLE UNSELECT SPECIAL-USE${tls}`, `${tag} OK CAPABILITY`];
+  }
+  if (command === "STARTTLS") {
+    if (session.starttls !== "required" || session.authed || rest !== "") return [`${tag} BAD STARTTLS not available`];
+    session.starttls = "begin";
+    return [`${tag} OK begin TLS negotiation now`];
+  }
   if (command === "NOOP") return [`${tag} OK NOOP`];
   if (command === "LOGOUT") {
     session.closed = true;
     return ["* BYE", `${tag} OK LOGOUT`];
   }
   if (command === "LOGIN") {
+    // RFC 3501 §6.2.3: the password is not even looked at on a connection that still has to be encrypted.
+    if (session.starttls) return [`${tag} NO [PRIVACYREQUIRED] STARTTLS first`];
     const user = takeArgument(rest);
     const offered = user ? takeArgument(user.rest) : null;
     if (!offered || offered.rest !== "") return [`${tag} BAD invalid LOGIN arguments`];

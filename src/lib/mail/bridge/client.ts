@@ -244,5 +244,14 @@ export function bridgeConnection(mailbox: BridgeMailbox, password: string, repor
   }
 
   /** `session` is for the socket owner: whether the client has logged in or idles, and whether to hang up. */
-  return Object.assign(step, { poll, session: session as Readonly<ImapSession> });
+  /** Before the greeting: refuse LOGIN until STARTTLS. */
+  function requireTls(): void {
+    session.starttls = "required";
+  }
+  /** The socket is now read through TLS. */
+  function tlsStarted(): void {
+    session.starttls = undefined;
+  }
+
+  return Object.assign(step, { poll, requireTls, tlsStarted, session: session as Readonly<ImapSession> });
 }
