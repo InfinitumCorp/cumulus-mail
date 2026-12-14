@@ -747,7 +747,11 @@ export function imapStep(
     const items = target && command === "STATUS" ? statusItems(target.rest) : null;
     if (!target || (command === "STATUS" ? !items : target.rest !== "")) return [`${tag} BAD invalid ${command} arguments`];
     const folder = folders.find((item) => item.name.toLowerCase() === target.name.toLowerCase());
-    if (!folder) return [`${tag} NO no such mailbox`];
+    if (!folder) {
+      // RFC 3501 §6.3.1: a SELECT or EXAMINE that fails leaves no mailbox selected.
+      if (command !== "STATUS") session.folder = null;
+      return [`${tag} NO no such mailbox`];
+    }
     const validity = folder.uidvalidity || 1;
     if (items) {
       // STATUS asks about a mailbox without selecting it: the selected one stays as it is.
@@ -762,12 +766,17 @@ export function imapStep(
       return [`* STATUS ${quote(folder.name)} (${answer})`, `${tag} OK STATUS`];
     }
     session.folder = folder.name;
+    const unseen = folder.messages.findIndex((mail) => !mail.seen) + 1;
     return [
       `* ${folder.messages.length} EXISTS`,
       `* OK [UIDVALIDITY ${validity}]`,
       `* OK [UIDNEXT ${uidNext(folder)}]`,
       "* 0 RECENT",
       "* FLAGS (\\Seen)",
+      // Without this a client takes every flag to be permanently changeable (RFC 3501 §7.1).
+      "* OK [PERMANENTFLAGS ()] no flags can be changed",
+      // The sequence number of the first unread message; left out when there is none.
+      ...(unseen ? [`* OK [UNSEEN ${unseen}]`] : []),
       `${tag} OK [READ-ONLY] ${command}`,
     ];
   }

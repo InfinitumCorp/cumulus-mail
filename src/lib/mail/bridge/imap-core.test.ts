@@ -49,11 +49,27 @@ test("imap: SELECT reports UIDNEXT, never at or below a listed UID", () => {
     "* OK [UIDNEXT 9]",
     "* 0 RECENT",
     "* FLAGS (\\Seen)",
+    "* OK [PERMANENTFLAGS ()] no flags can be changed",
+    "* OK [UNSEEN 2]",
     "a OK [READ-ONLY] SELECT",
   ]);
   const stale: BridgeFolder[] = [{ name: "INBOX", messages: [mail(12, true)], uidnext: 3 }];
   assert.ok(imapStep(session, "a EXAMINE INBOX", PASSWORD, stale).includes("* OK [UIDNEXT 13]"));
   assert.deepEqual(run(session, "a SELECT INBOX extra"), ["a BAD invalid SELECT arguments"]);
+});
+
+test("imap: SELECT leaves out UNSEEN when all is read; a failed SELECT or EXAMINE deselects", () => {
+  const session: ImapSession = { authed: true, folder: null };
+  const read: BridgeFolder[] = [{ name: "INBOX", messages: [mail(1, true)] }];
+  const selected = imapStep(session, "a SELECT INBOX", PASSWORD, read);
+  assert.ok(selected.includes("* OK [PERMANENTFLAGS ()] no flags can be changed"));
+  assert.ok(!selected.some((line) => line.includes("[UNSEEN")));
+  for (const command of ["SELECT", "EXAMINE"]) {
+    run(session, "s SELECT INBOX");
+    assert.deepEqual(run(session, `a ${command} Nope`), ["a NO no such mailbox"]);
+    assert.equal(session.folder, null);
+    assert.deepEqual(run(session, "a FETCH 1 (UID)"), ["a BAD no mailbox selected"]);
+  }
 });
 
 test("imap: SEARCH and UID SEARCH match flags, sets, text and dates", () => {

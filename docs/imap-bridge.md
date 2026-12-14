@@ -150,6 +150,10 @@ starts with the rest of it. A range past the end returns an empty literal. At mo
 `FLAGS` and `EXISTS` until `DONE`. It polls `/api/bridge/sync`; the server's long poll (below) is not used yet. A
 failed poll is skipped, a refused token closes the connection, and so does a folder that was renumbered.
 
+`SELECT` and `EXAMINE` open a mailbox read-only: `PERMANENTFLAGS ()` tells the client that no flag change will
+be kept, and `UNSEEN` names the first unread message. As RFC 3501 requires, one that fails leaves no mailbox
+selected.
+
 `LIST` and `LSUB` honour the reference and pattern (`*`, `%`, and the empty pattern for the delimiter). `LIST` marks
 Sent, Drafts, Archive and Trash with their RFC 6154 special-use flags, so a client maps them to its own folders.
 
