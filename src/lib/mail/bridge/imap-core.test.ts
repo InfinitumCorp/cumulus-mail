@@ -293,3 +293,45 @@ test("FETCH serves part 1 by number and declares the text as UTF-8 MIME", () => 
     assert.equal(fetch(missing), "a BAD invalid FETCH arguments", missing);
   }
 });
+
+test("non-ASCII header text is served as folded encoded-words, addresses untouched, SEARCH stays decoded", () => {
+  const subject = "Отчёт за декабрь 📎 ".repeat(8).trim();
+  const mail = {
+    uid: 1,
+    seen: false,
+    from: '"Жанна, \\"Ж\\" Орлова" <zhanna@example.org>',
+    to: "Ada <ada@example.org>, Лев <lev@example.org>, team@example.org",
+    cc: "=?utf-8?q?boss?= <eve@example.org>",
+    subject,
+    body: "Привет",
+  };
+  const folders = [{ name: "INBOX", messages: [{ ...mail, bytes: 1 }] }];
+  const session = { authed: true, folder: "INBOX" };
+  const run = (line: string) => imapStep(session, line, "password1", folders).join("\r\n");
+  const reply = run("a FETCH 1 (BODY.PEEK[HEADER])");
+  const header = reply.slice(reply.indexOf("From:"), reply.indexOf("\r\n\r\n"));
+  assert.match(header, /^[\x20-\x7e\r\n]+$/);
+  for (const line of header.split("\r\n")) assert.ok(line.length <= 76, line);
+
+  const decode = (value: string) =>
+    value
+      .replace(/\?=\r\n =\?/g, "?==?")
+      .replace(/\r\n /g, " ")
+      .replace(/=\?UTF-8\?B\?([^?]*)\?=/g, (_all, data: string) => Buffer.from(data, "base64").toString("utf8"));
+  const unfolded = decode(header);
+  assert.ok(unfolded.includes(`Subject: ${subject}\r\n`), unfolded);
+  assert.ok(unfolded.includes('From: Жанна, "Ж" Орлова <zhanna@example.org>\r\n'), unfolded);
+  assert.ok(unfolded.includes("To: Ada <ada@example.org>, Лев <lev@example.org>, team@example.org\r\n"), unfolded);
+  // A name that only looks like an encoded-word is shown as written, not decoded into another name.
+  assert.ok(unfolded.includes("Cc: =?utf-8?q?boss?= <eve@example.org>\r\n"), unfolded);
+  assert.ok(!header.includes("=?utf-8?q?boss?="), header);
+
+  // ENVELOPE must show the same literal text, and leave the address itself alone.
+  const envelope = run("a FETCH 1 (ENVELOPE)");
+  assert.ok(!envelope.includes("=?utf-8?q?boss?="), envelope);
+  assert.ok(envelope.includes(`"=?UTF-8?B?${Buffer.from("=?utf-8?q?boss?=").toString("base64")}?=" NIL "eve" "example.org"`), envelope);
+
+  for (const criteria of ['SUBJECT "декабрь"', 'TEXT "Орлова"', 'HEADER Subject "Отчёт"', 'TEXT "Привет"']) {
+    assert.ok(run(`a SEARCH CHARSET UTF-8 ${criteria}`).includes("* SEARCH 1"), criteria);
+  }
+});

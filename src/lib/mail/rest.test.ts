@@ -140,7 +140,7 @@ test("bridge FETCH honours the item list: flags only, header fields, text, sever
   // HEADER.FIELDS keeps only the named headers (any case), .NOT drops them.
   const fields = step("d6 UID FETCH 5 (FLAGS BODY.PEEK[HEADER.FIELDS (subject from)])");
   assert.match(fields[0]!, /^\* 1 FETCH \(UID 5 FLAGS \(\\Seen\) BODY\[HEADER\.FIELDS \(SUBJECT FROM\)\] \{\d+\}$/);
-  assert.equal(fields[1], "From: a@example.com\r\nSubject: Привет\r\n\r\n)");
+  assert.equal(fields[1], "From: a@example.com\r\nSubject: =?UTF-8?B?0J/RgNC40LLQtdGC?=\r\n\r\n)");
   assert.equal(Number(/\{(\d+)\}$/.exec(fields[0]!)?.[1]), new TextEncoder().encode(fields[1]!.slice(0, -1)).byteLength);
   assert.equal(step("d7 FETCH 1 (BODY[HEADER.FIELDS.NOT (Subject)])")[1], `From: a@example.com\r\nTo: b@example.com\r\n${mime}\r\n)`);
 
@@ -148,7 +148,7 @@ test("bridge FETCH honours the item list: flags only, header fields, text, sever
   const both = step("d8 FETCH 1 (BODY[HEADER] BODY[TEXT])");
   assert.equal(both.length, 4);
   assert.match(both[0]!, /BODY\[HEADER\] \{\d+\}$/);
-  assert.equal(both[1], `From: a@example.com\r\nTo: b@example.com\r\nSubject: Привет\r\n${mime}\r\n BODY[TEXT] {12}`);
+  assert.equal(both[1], `From: a@example.com\r\nTo: b@example.com\r\nSubject: =?UTF-8?B?0J/RgNC40LLQtdGC?=\r\n${mime}\r\n BODY[TEXT] {12}`);
   assert.equal(both[2], "line1\r\nline2)");
   assert.equal(step("d9 FETCH 1 RFC822.TEXT")[1], "line1\r\nline2)");
 

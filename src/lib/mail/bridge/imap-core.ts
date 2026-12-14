@@ -211,8 +211,54 @@ function headerFields(mail: BridgeMail): Array<[string, string]> {
   ];
 }
 
+/** RFC 2047 encoded-words for `text`, each holding at most `maxOctets` of it; a UTF-8 sequence is never split. */
+function encodedWords(text: string, maxOctets: number): string[] {
+  const chunks: string[] = [];
+  let chunk = "";
+  for (const char of text) {
+    if (chunk && octetsOf(chunk + char) > maxOctets) {
+      chunks.push(chunk);
+      chunk = "";
+    }
+    chunk += char;
+  }
+  if (chunk) chunks.push(chunk);
+  return chunks.map((word) => `=?UTF-8?B?${Buffer.from(word, "utf8").toString("base64")}?=`);
+}
+
+/** Non-ASCII text, or ASCII that a client would decode as an encoded-word and so show as something else. */
+const needsEncoding = (text: string) => /[^\t\x20-\x7e]/.test(text) || text.includes("=?");
+
+/** Encoded-words for a header field, one per line, short enough for the 76-character limit (RFC 2047 §2). */
+const foldedWords = (text: string) => encodedWords(text, 39).join("\r\n ");
+
+/**
+ * An address field as sent: only display names may become encoded-words (RFC 2047 §5), never an address,
+ * which would no longer be one a reply could go to.
+ */
+function encodeAddresses(value: string): string {
+  if (!needsEncoding(value)) return value;
+  return splitAddresses(value)
+    .map((part) => {
+      const angled = /^(.*?)<([^<>]*)>\s*$/.exec(part);
+      if (angled) {
+        if (!needsEncoding(angled[1]!)) return part;
+        return `${foldedWords(displayName(angled[1]!))}\r\n <${angled[2]!}>`;
+      }
+      return part.includes("@") || !needsEncoding(part) ? part : foldedWords(displayName(part));
+    })
+    .join(",\r\n ");
+}
+
+/** A header field value as it goes on the wire (RFC 5322 is ASCII; other text travels as RFC 2047). */
+function wireValue(name: string, value: string): string {
+  if (name === "From" || name === "To" || name === "Cc") return encodeAddresses(value);
+  return name === "Subject" && needsEncoding(value) ? foldedWords(value) : value;
+}
+
+/** The header as served: BODY[], BODY[HEADER...] and the sizes use this form. */
 function headerBlock(fields: Array<[string, string]>): string {
-  return `${fields.map(([name, value]) => `${name}: ${value}\r\n`).join("")}\r\n`;
+  return `${fields.map(([name, value]) => `${name}: ${wireValue(name, value)}\r\n`).join("")}\r\n`;
 }
 
 function bodyText(mail: BridgeMail): string {
@@ -221,6 +267,11 @@ function bodyText(mail: BridgeMail): string {
 
 function fullMessage(mail: BridgeMail): string {
   return `${headerBlock(headerFields(mail))}${bodyText(mail)}`;
+}
+
+/** The message with its header text not encoded: what SEARCH TEXT looks through. */
+function searchableMessage(mail: BridgeMail): string {
+  return `${headerFields(mail).map(([name, value]) => `${name}: ${value}\r\n`).join("")}\r\n${bodyText(mail)}`;
 }
 
 /** An IMAP literal {n} counts octets, not UTF-16 units: non-ASCII text would otherwise desync the client. */
@@ -247,18 +298,19 @@ export function imapNString(value: string | null | undefined): string {
   const text = (value ?? "").replace(/[\r\n]+/g, " ");
   if (text === "") return "NIL";
   if (/^[\x20-\x7e]*$/.test(text)) return `"${text.replace(/[\\"]/g, (c) => `\\${c}`)}"`;
-  const words: string[] = [];
-  let chunk = "";
-  for (const char of text) {
-    // Keep each encoded-word short (RFC 2047: at most 75 characters) and never split a UTF-8 sequence.
-    if (octetsOf(chunk + char) > 45) {
-      words.push(chunk);
-      chunk = "";
-    }
-    chunk += char;
-  }
-  if (chunk) words.push(chunk);
-  return `"${words.map((word) => `=?UTF-8?B?${Buffer.from(word, "utf8").toString("base64")}?=`).join(" ")}"`;
+  return quotedWords(text);
+}
+
+const quotedWords = (text: string) => `"${encodedWords(text, 45).join(" ")}"`;
+
+/** imapNString for text a client decodes (subject, display name), never for the parts of an address. */
+function imapText(value: string): string {
+  return value.includes("=?") ? quotedWords(value.replace(/[\r\n]+/g, " ")) : imapNString(value);
+}
+
+/** A display name without its surrounding quotes and backslash escapes. */
+function displayName(text: string): string {
+  return text.trim().replace(/^"(.*)"$/, "$1").replace(/\\(.)/g, "$1");
 }
 
 /** Split an address header on commas that are outside quotes and angle brackets. */
@@ -267,8 +319,11 @@ function splitAddresses(header: string): string[] {
   let current = "";
   let quoted = false;
   let angle = false;
+  let escaped = false;
   for (const char of header) {
-    if (char === '"') quoted = !quoted;
+    if (escaped) escaped = false;
+    else if (char === "\\" && quoted) escaped = true;
+    else if (char === '"') quoted = !quoted;
     else if (char === "<" && !quoted) angle = true;
     else if (char === ">" && !quoted) angle = false;
     if (char === "," && !quoted && !angle) {
@@ -277,19 +332,19 @@ function splitAddresses(header: string): string[] {
     } else current += char;
   }
   parts.push(current);
-  return parts.map((part) => part.trim()).filter(Boolean).slice(0, 100);
+  return parts.map((part) => part.trim()).filter(Boolean);
 }
 
 /** An ENVELOPE address list: ((name adl mailbox host) ...) or NIL when the header is empty. */
 export function envelopeAddresses(header: string): string {
-  const list = splitAddresses(header.replace(/[\r\n]+/g, " ")).map((part) => {
+  const list = splitAddresses(header.replace(/[\r\n]+/g, " ")).slice(0, 100).map((part) => {
     const angled = /^(.*?)<([^<>]*)>\s*$/.exec(part);
-    const name = angled ? angled[1]!.trim().replace(/^"(.*)"$/, "$1").replace(/\\(.)/g, "$1") : "";
+    const name = angled ? displayName(angled[1]!) : "";
     const address = (angled ? angled[2]! : part).trim();
     const at = address.lastIndexOf("@");
     const mailbox = at > 0 ? address.slice(0, at) : address;
     const host = at > 0 ? address.slice(at + 1) : "";
-    return `(${imapNString(name)} NIL ${imapNString(mailbox)} ${imapNString(host)})`;
+    return `(${imapText(name)} NIL ${imapNString(mailbox)} ${imapNString(host)})`;
   });
   return list.length === 0 ? "NIL" : `(${list.join("")})`;
 }
@@ -301,7 +356,7 @@ export function envelopeAddresses(header: string): string {
  */
 export function envelope(mail: BridgeMail): string {
   const from = envelopeAddresses(mail.from);
-  return `(${imapNString(dateHeader(mail))} ${imapNString(mail.subject)} ${from} ${from} ${from} ${envelopeAddresses(mail.to)} ${envelopeAddresses(mail.cc ?? "")} NIL NIL NIL)`;
+  return `(${imapNString(dateHeader(mail))} ${imapText(mail.subject)} ${from} ${from} ${from} ${envelopeAddresses(mail.to)} ${envelopeAddresses(mail.cc ?? "")} NIL NIL NIL)`;
 }
 
 /**
@@ -577,7 +632,7 @@ function searchTests(criteria: string, maxUid: number, count: number): SearchTes
     if (key === "BCC") return () => false;
     if (key === "SUBJECT") return (mail) => holds(mail.subject);
     if (key === "BODY") return (mail) => holds(mail.body);
-    if (key === "TEXT") return (mail) => holds(fullMessage(mail));
+    if (key === "TEXT") return (mail) => holds(searchableMessage(mail));
     return null;
   };
   const tests: SearchTest[] = [];
