@@ -181,17 +181,23 @@ Sent, Drafts, Archive and Trash with their RFC 6154 special-use flags, so a clie
 `STARTTLS` is off unless both `MAIL_BRIDGE_TLS_CERT` and `MAIL_BRIDGE_TLS_KEY` name PEM files. With them the bridge
 advertises `STARTTLS LOGINDISABLED`, answers `LOGIN` with `NO [PRIVACYREQUIRED]` until the connection is encrypted
 (TLS 1.2 or later), and hangs up on anything sent in the clear behind `STARTTLS`. Without them the connection stays
-unencrypted on 127.0.0.1. The bridge does not make a certificate itself; a self-signed one can be made with OpenSSL,
-then trusted in the mail client:
+unencrypted on 127.0.0.1.
+
+The simplest way to turn it on is `MAIL_BRIDGE_TLS_DIR`, a folder of your own such as `~/.cumulus-bridge`:
 
 ```
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 825 \
-  -subj /CN=localhost -addext subjectAltName=DNS:localhost,IP:127.0.0.1 \
-  -keyout bridge-key.pem -out bridge-cert.pem
-chmod 600 bridge-key.pem
+MAIL_BRIDGE_TLS_DIR="$HOME/.cumulus-bridge" MAIL_BRIDGE_PASSWORD=... MAIL_BRIDGE_TOKEN=cmb_... node bridge/cumulus-bridge.mjs
 ```
 
-Missing for real desktop clients: a certificate generated on install.
+On the first start the bridge uses the installed `openssl` to make `bridge-cert.pem` and `bridge-key.pem` there (RSA 2048,
+825 days, for `localhost`, `127.0.0.1` and `::1` only, not a certificate authority; the key is readable by you alone),
+and reuses them afterwards. It prints the SHA-256 fingerprint at each start: compare it with what the mail client shows
+before trusting the certificate. Existing files are never overwritten. When the certificate expires, or if only one of
+the two files is left, move them away and start again to make a new pair, then trust that one. Without `openssl`
+(usual on Windows) name your own files with `MAIL_BRIDGE_TLS_CERT` and `MAIL_BRIDGE_TLS_KEY`; setting both ways is
+refused.
+
+Not yet tried with a real desktop client.
 
 ## What phase 2 added (server side)
 
