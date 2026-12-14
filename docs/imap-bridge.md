@@ -107,6 +107,27 @@ replaced by a short notice (the server cannot open it); OpenPGP armor is passed 
 MAIL_BRIDGE_PASSWORD=... MAIL_BRIDGE_TOKEN=cmb_... node bridge/cumulus-bridge.mjs
 ```
 
+So that neither secret sits in a shell history or a start-up script, `MAIL_BRIDGE_PASSWORD_COMMAND` and
+`MAIL_BRIDGE_TOKEN_COMMAND` can name a command that prints it, such as the system keychain's. The command runs once
+at start in the system shell, the first line it prints is the secret, and it has 60 seconds. Setting both a variable
+and its `_COMMAND` is refused. Store each secret once (the tool asks for it), then start the bridge:
+
+```
+# macOS (Keychain)
+security add-generic-password -a "$USER" -s cumulus-bridge-token -w
+security add-generic-password -a "$USER" -s cumulus-bridge-password -w
+MAIL_BRIDGE_TOKEN_COMMAND='security find-generic-password -s cumulus-bridge-token -w' \
+MAIL_BRIDGE_PASSWORD_COMMAND='security find-generic-password -s cumulus-bridge-password -w' \
+  node bridge/cumulus-bridge.mjs
+
+# Linux (Secret Service, package libsecret-tools)
+secret-tool store --label='Cumulus bridge token' service cumulus-bridge account token
+secret-tool store --label='Cumulus bridge password' service cumulus-bridge account password
+MAIL_BRIDGE_TOKEN_COMMAND='secret-tool lookup service cumulus-bridge account token' \
+MAIL_BRIDGE_PASSWORD_COMMAND='secret-tool lookup service cumulus-bridge account password' \
+  node bridge/cumulus-bridge.mjs
+```
+
 `MAIL_BRIDGE_URL` picks the server (default `https://mail.cumuluscloud.app`; Russia sets
 `https://ru.mail.cumuluscloud.app`). It must be HTTPS, except a loopback development server, and redirects are
 refused, so the token goes nowhere else.
@@ -170,7 +191,7 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 
 chmod 600 bridge-key.pem
 ```
 
-Missing for real desktop clients: a certificate generated on install, keychain storage.
+Missing for real desktop clients: a certificate generated on install.
 
 ## What phase 2 added (server side)
 

@@ -5,6 +5,8 @@
  *   MAIL_BRIDGE_PASSWORD=... MAIL_BRIDGE_TOKEN=cmb_... node bridge/cumulus-bridge.mjs
  *
  * MAIL_BRIDGE_URL picks the server (default https://mail.cumuluscloud.app).
+ * MAIL_BRIDGE_PASSWORD_COMMAND and MAIL_BRIDGE_TOKEN_COMMAND read either secret from a command instead,
+ * such as the system keychain's (docs/imap-bridge.md).
  *
  * The password is the one Thunderbird uses against localhost. The token is an
  * app password from the account dialog. The mailbox key never leaves the browser.
@@ -19,17 +21,29 @@ import { readFileSync } from "node:fs";
 import { bridgeServer, createBridgeMailbox } from "../src/lib/mail/bridge/client.ts";
 import { assertLoopback } from "../src/lib/mail/bridge/imap-core.ts";
 import { createLocalImapServer } from "../src/lib/mail/bridge/local-server.ts";
+import { bridgeSecret } from "../src/lib/mail/bridge/secrets.ts";
 
 const host = process.env.MAIL_BRIDGE_BIND || "127.0.0.1";
 const port = Number(process.env.MAIL_BRIDGE_IMAP_PORT || 1143);
-const password = process.env.MAIL_BRIDGE_PASSWORD || "";
 assertLoopback(host);
+
+/** @param {string} name */
+function secret(name) {
+  try {
+    return bridgeSecret(process.env, name);
+  } catch (error) {
+    console.error(error.message);
+    process.exit(1);
+  }
+}
+
+const password = secret("MAIL_BRIDGE_PASSWORD");
 if (password.length < 8) {
   console.error("Set MAIL_BRIDGE_PASSWORD to at least 8 characters.");
   process.exit(1);
 }
 
-const token = process.env.MAIL_BRIDGE_TOKEN || "";
+const token = secret("MAIL_BRIDGE_TOKEN");
 if (!token.startsWith("cmb_")) {
   console.error("Set MAIL_BRIDGE_TOKEN to an app password (cmb_...).");
   process.exit(1);
