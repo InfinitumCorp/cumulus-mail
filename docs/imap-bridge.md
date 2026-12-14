@@ -129,9 +129,9 @@ Each connection keeps the copy it selected until it selects again. A rate limit 
 the server cannot be reached the last copy is served; a refused token serves nothing. The cache is in memory.
 
 `SEARCH` and `UID SEARCH` run on the connection's copy: `ALL`, the flag keys, sequence sets, `UID`, `FROM`,
-`TO`, `SUBJECT`, `BODY`, `TEXT` (case-insensitive substring), `SINCE`, `BEFORE`, `ON` and `NOT`. `OR`,
-parentheses and other keys get `BAD`; a charset other than US-ASCII or UTF-8 gets
-`NO [BADCHARSET]`. `CHECK`, `CLOSE` and `UNSELECT` work; `CLOSE` expunges nothing.
+`TO`, `SUBJECT`, `BODY`, `TEXT` (case-insensitive substring), `SINCE`, `BEFORE`, `ON`, `NOT`, `OR` and
+parenthesised lists (at most 50 words and parentheses). Other keys get `BAD`; a charset other than US-ASCII
+or UTF-8 gets `NO [BADCHARSET]`. `CHECK`, `CLOSE` and `UNSELECT` work; `CLOSE` expunges nothing.
 
 `IDLE` (RFC 2177) brings the selected folder up to date every 30 seconds and reports `EXPUNGE`, changed
 `FLAGS` and `EXISTS` until `DONE`. It polls `/api/bridge/sync`; the server's long poll (below) is not used yet. A
@@ -140,7 +140,7 @@ failed poll is skipped, a refused token closes the connection, and so does a fol
 `LIST` and `LSUB` honour the reference and pattern (`*`, `%`, and the empty pattern for the delimiter). `LIST` marks
 Sent, Drafts, Archive and Trash with their RFC 6154 special-use flags, so a client maps them to its own folders.
 
-Missing for real desktop clients: STARTTLS, `OR` in `SEARCH`, keychain storage.
+Missing for real desktop clients: STARTTLS, keychain storage.
 
 ## What phase 2 added (server side)
 

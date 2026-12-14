@@ -84,11 +84,23 @@ test("imap: SEARCH and UID SEARCH match flags, sets, text and dates", () => {
     ["UID SEARCH SINCE 6-Mar-2026 BEFORE 1-Apr-2026", " 3"],
     ['UID SEARCH ON "1-Apr-2026"', " 9"],
     ["UID SEARCH BEFORE 2-Jan-1970", " 12"],
+    ["UID SEARCH OR SEEN UNSEEN", " 3 9 12"],
+    ['UID SEARCH OR FROM "ann lee" SUBJECT lunch', " 3 9"],
+    ["UID SEARCH OR OR UID 3 UID 9 UID 12", " 3 9 12"],
+    ["UID SEARCH UNSEEN OR SUBJECT lunch SUBJECT invoice", " 9"],
+    ["UID SEARCH (SEEN)", " 3"],
+    ["UID SEARCH NOT (UNSEEN SUBJECT lunch)", " 3 12"],
+    ["UID SEARCH OR (SEEN SUBJECT invoice) (UNSEEN BODY invoice)", " 3 9"],
+    ['UID SEARCH ((SUBJECT "lunch"))', " 9"],
+    ['UID SEARCH SUBJECT "("', ""],
+    ["UID SEARCH CHARSET UTF-8 (OR (UID 3) (UID 12))", " 3 12"],
   ];
   for (const [command, hits] of cases) {
     assert.deepEqual(ask(`a ${command}`), [`* SEARCH${hits}`, "a OK SEARCH"], command);
   }
-  for (const args of ["", "OR SEEN UNSEEN", "(SEEN)", "FROM", "NOT", "UID x", "SINCE yesterday", 'SUBJECT "open', "SUBJECT {3}", "ALL ".repeat(60)]) {
+  const lists = ["OR", "OR SEEN", "()", "(SEEN", "SEEN)", "(OR SEEN) UNSEEN", "FROM (x)", 'FROM "x"y', "NOT )"];
+  const deep = `${"(".repeat(5000)}ALL${")".repeat(5000)}`;
+  for (const args of [...lists, deep, "", "FROM", "NOT", "UID x", "SINCE yesterday", 'SUBJECT "open', "SUBJECT {3}", "ALL ".repeat(60)]) {
     assert.deepEqual(ask(`b SEARCH ${args}`), ["b BAD invalid SEARCH arguments"], args);
   }
   assert.deepEqual(ask("c SEARCH CHARSET KOI8-R ALL"), ["c NO [BADCHARSET (US-ASCII UTF-8)] SEARCH"]);

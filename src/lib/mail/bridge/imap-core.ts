@@ -32,9 +32,9 @@ function quote(value: string): string {
  * The first argument of a command line and what follows it: a quoted string (RFC 3501 §9: only `\"` and `\\`
  * are escapes) or a bare word. Null for nothing, an unterminated or badly escaped string, a `{n}` marker (the
  * socket side replaces a literal with a quoted string before the line gets here), or a quoted string that runs
- * into the next argument.
+ * into the next argument. With `inList`, a `)` may also follow the closing quote.
  */
-function takeArgument(text: string): { value: string; rest: string } | null {
+function takeArgument(text: string, inList = false): { value: string; rest: string } | null {
   const input = text.trimStart();
   if (input === "" || input.startsWith("{")) return null;
   if (!input.startsWith('"')) {
@@ -46,7 +46,7 @@ function takeArgument(text: string): { value: string; rest: string } | null {
     let char = input[i]!;
     if (char === '"') {
       const after = input.slice(i + 1);
-      return after === "" || /^\s/.test(after) ? { value, rest: after.trim() } : null;
+      return after === "" || /^\s/.test(after) || (inList && after.startsWith(")")) ? { value, rest: after.trim() } : null;
     }
     if (char === "\\") {
       char = input[++i] ?? "";
@@ -424,27 +424,62 @@ function internalDay(mail: BridgeMail): string {
   return messageTime(mail) ? new Date(mail.at!).toISOString().slice(0, 10) : "1970-01-01";
 }
 
+/** One word of the SEARCH criteria. `paren` marks an unquoted `(` or `)`: a quoted one is just text. */
+type SearchWord = { value: string; paren: boolean };
+
+/** The criteria split into words and parentheses, or null when a word is malformed or there are too many. */
+function searchWords(criteria: string): SearchWord[] | null {
+  const words: SearchWord[] = [];
+  for (let text = criteria.trim(); text !== ""; ) {
+    if (words.length >= MAX_SEARCH_WORDS) return null;
+    if (text.startsWith("(") || text.startsWith(")")) {
+      words.push({ value: text[0]!, paren: true });
+      text = text.slice(1).trim();
+    } else if (text.startsWith('"')) {
+      const quoted = takeArgument(text, true);
+      if (!quoted) return null;
+      words.push({ value: quoted.value, paren: false });
+      text = quoted.rest;
+    } else {
+      // An atom cannot hold a parenthesis (RFC 3501 §9), so one ends the word.
+      const word = /^[^\s()]+/.exec(text)![0];
+      if (word.startsWith("{")) return null;
+      words.push({ value: word, paren: false });
+      text = text.slice(word.length).trim();
+    }
+  }
+  return words;
+}
+
 /**
  * The SEARCH criteria (RFC 3501 §6.4.4) as tests that must all pass: flag keys, sequence sets, UID, FROM, TO,
- * SUBJECT, BODY, TEXT, SINCE, BEFORE, ON and NOT. Null for anything else (OR, parentheses, literals, ...), so
- * the client gets BAD instead of a wrong answer. Text matching is a case-insensitive substring match.
+ * SUBJECT, BODY, TEXT, SINCE, BEFORE, ON, NOT, OR and parenthesised lists. Null for anything else, so the
+ * client gets BAD instead of a wrong answer. Text matching is a case-insensitive substring match. The word
+ * limit also bounds how deep NOT, OR and lists can nest.
  */
 function searchTests(criteria: string, maxUid: number, count: number): SearchTest[] | null {
-  const words: string[] = [];
-  for (let text = criteria.trim(); text !== ""; ) {
-    const word = takeArgument(text);
-    if (!word || words.length >= MAX_SEARCH_WORDS) return null;
-    words.push(word.value);
-    text = word.rest;
-  }
+  const words = searchWords(criteria);
+  if (!words) return null;
   let at = 0;
   const inSet = (set: string, max: number) => {
     const ranges = sequenceSet(set, max);
     return (value: number) => ranges.some(([low, high]) => value >= low && value <= high);
   };
   const next = (): SearchTest | null => {
-    const word = words[at++];
-    if (word === undefined) return null;
+    const token = words[at++];
+    if (token === undefined) return null;
+    if (token.paren) {
+      if (token.value !== "(") return null;
+      const group: SearchTest[] = [];
+      while (!(words[at]?.paren && words[at]!.value === ")")) {
+        const test = next();
+        if (!test) return null;
+        group.push(test);
+      }
+      at += 1;
+      return group.length > 0 ? (mail, seq) => group.every((test) => test(mail, seq)) : null;
+    }
+    const word = token.value;
     const key = word.toUpperCase();
     if (ALWAYS_TRUE.includes(key)) return () => true;
     if (NEVER_SET.includes(key)) return () => false;
@@ -454,12 +489,18 @@ function searchTests(criteria: string, maxUid: number, count: number): SearchTes
       const inner = next();
       return inner ? (mail, seq) => !inner(mail, seq) : null;
     }
+    if (key === "OR") {
+      const left = next();
+      const right = left ? next() : null;
+      return left && right ? (mail, seq) => left(mail, seq) || right(mail, seq) : null;
+    }
     if (SEQUENCE_SET.test(word)) {
       const has = inSet(word, count);
       return (_mail, seq) => has(seq);
     }
-    const value = words[at++];
-    if (value === undefined) return null;
+    const operand = words[at++];
+    if (operand === undefined || operand.paren) return null;
+    const value = operand.value;
     if (key === "UID") {
       if (!SEQUENCE_SET.test(value)) return null;
       const has = inSet(value, maxUid);
