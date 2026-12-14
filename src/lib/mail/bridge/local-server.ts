@@ -30,6 +30,13 @@ export const LOCAL_LIMITS = {
   failureMemoryMs: 10 * 60_000,
 };
 
+/**
+ * A web page can make a browser send an HTTP request to a loopback port. Its body would then be read as IMAP
+ * commands (password guesses among them), so such a connection is closed on its first line. No IMAP command
+ * has this shape.
+ */
+const HTTP_REQUEST_LINE = /^[A-Z]{3,10} \S+ HTTP\/\d(\.\d)?$/;
+
 type Options = Partial<typeof LOCAL_LIMITS> & {
   report?: (message: string) => void;
   /** PEM certificate and private key. With them LOGIN is refused until the client has done STARTTLS. */
@@ -96,6 +103,7 @@ export function createLocalImapServer(mailbox: BridgeMailbox, password: string, 
     let octets = 0;
     let literal: number | null = null;
     let badLiteral = false;
+    let firstLine = true;
     const reset = () => {
       command = "";
       octets = 0;
@@ -165,6 +173,8 @@ export function createLocalImapServer(mailbox: BridgeMailbox, password: string, 
         const line = buffer.toString("utf8", 0, end).replace(/\r$/, "");
         buffer = buffer.subarray(end + 1);
         octets += end;
+        if (firstLine && HTTP_REQUEST_LINE.test(line)) return hangUp("* BYE this is an IMAP server, not HTTP");
+        firstLine = false;
         const marker = / \{(\d{1,10})(\+?)\}$/.exec(line);
         // `{n+}` (LITERAL+) is not offered, and its octets must never be read as commands.
         if (marker?.[2]) return hangUp("* BYE non-synchronizing literals are not supported");

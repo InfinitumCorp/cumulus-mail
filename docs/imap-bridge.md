@@ -124,6 +124,8 @@ client is dropped after 30 minutes; the third wrong password, `LOGOUT` or a line
 connection. After 5 wrong passwords, counted over all connections, each `LOGIN` is checked one at a time, 2 seconds
 apart, until 10 minutes pass without a wrong one; this slows guessing but never locks the owner out. Use a long
 random bridge password all the same.
+A connection that opens with an HTTP request line is closed at once, so a web page in the user's browser cannot
+feed commands or password guesses to the bridge inside a request body.
 
 Each connection keeps the copy it selected until it selects again. A rate limit is waited out. If
 the server cannot be reached the last copy is served; a refused token serves nothing. The cache is in memory.
@@ -136,7 +138,9 @@ or UTF-8 gets `NO [BADCHARSET]`. `CHECK`, `CLOSE` and `UNSELECT` work; `CLOSE` e
 
 Each message is served as one `text/plain; charset=UTF-8` part with `MIME-Version`, `Content-Type` and
 `Content-Transfer-Encoding` headers. `BODY[1]` is its text and `BODY[1.MIME]` its MIME headers; other part numbers
-get `BAD`. Header values are sent as raw UTF-8, not as RFC 2047 encoded-words (`ENVELOPE` does encode them).
+get `BAD`. Header text that is not ASCII is sent as RFC 2047
+encoded-words, both in the header and in `ENVELOPE`. In the header only the Subject and display names are
+encoded: addresses go out unchanged, and `SEARCH` matches the decoded text.
 
 `FETCH` takes partial ranges (`BODY[]<0.1024>`, `BODY.PEEK[TEXT]<1024.1024>`), which clients use to download
 large messages in pieces. Ranges count octets, so a piece may end inside a UTF-8 character; the next piece
@@ -145,6 +149,10 @@ starts with the rest of it. A range past the end returns an empty literal. At mo
 `IDLE` (RFC 2177) brings the selected folder up to date every 30 seconds and reports `EXPUNGE`, changed
 `FLAGS` and `EXISTS` until `DONE`. It polls `/api/bridge/sync`; the server's long poll (below) is not used yet. A
 failed poll is skipped, a refused token closes the connection, and so does a folder that was renumbered.
+
+`SELECT` and `EXAMINE` open a mailbox read-only: `PERMANENTFLAGS ()` tells the client that no flag change will
+be kept, and `UNSEEN` names the first unread message. As RFC 3501 requires, one that fails leaves no mailbox
+selected.
 
 `LIST` and `LSUB` honour the reference and pattern (`*`, `%`, and the empty pattern for the delimiter). `LIST` marks
 Sent, Drafts, Archive and Trash with their RFC 6154 special-use flags, so a client maps them to its own folders.
