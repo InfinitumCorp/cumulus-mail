@@ -267,3 +267,24 @@ test("local bridge: a poll still running across DONE does not start a second pol
   // One loop makes about 5 calls in this second, two loops about 10.
   assert.ok(refreshed >= 4 && refreshed <= 8, String(refreshed));
 });
+
+test("local bridge: a partial FETCH that cuts a character sends exactly those bytes", bounded, async (t) => {
+  const mail = { uid: 1, subject: "s", from: "a@example.test", to: "b@example.test", body: "é€", seen: false, bytes: 5 };
+  const server = createLocalImapServer(
+    { refresh: async () => {}, snapshot: () => ({ uidvalidity: 7, uidnext: 2, messages: [mail] }) },
+    PASSWORD,
+  );
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const socket = net.connect((server.address() as net.AddressInfo).port, "127.0.0.1");
+  t.after(() => {
+    socket.destroy();
+    server.close();
+  });
+  const chunks: Buffer[] = [];
+  socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+  socket.write(`a LOGIN me ${PASSWORD}\r\nb SELECT INBOX\r\nc FETCH 1 (BODY.PEEK[TEXT]<1.3>)\r\n`);
+  while (!Buffer.concat(chunks).includes("c OK FETCH\r\n")) await new Promise((resolve) => setTimeout(resolve, 10));
+  // "é€" is C3 A9 E2 82 AC: from octet 1, three octets are the end of one character and the start of the next.
+  const reply = Buffer.concat([Buffer.from("BODY[TEXT]<1> {3}\r\n"), Buffer.from([0xa9, 0xe2, 0x82]), Buffer.from(")\r\nc OK FETCH\r\n")]);
+  assert.ok(Buffer.concat(chunks).includes(reply), Buffer.concat(chunks).toString("hex"));
+});

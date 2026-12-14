@@ -152,7 +152,7 @@ test("bridge FETCH honours the item list: flags only, header fields, text, sever
   assert.equal(step("d9 FETCH 1 RFC822.TEXT")[1], "line1\r\nline2)");
 
   // Unknown, malformed, partial or injected items are refused rather than half answered.
-  for (const bad of ["(FLAGS NOPE)", "(BODY[]<0.10>)", "(BODY[MIME])", "(FLAGS", "", "(BODY[HEADER.FIELDS (X)\"])", "(BODY[HEADER.FIELDS ()])"]) {
+  for (const bad of ["(FLAGS NOPE)", "(BODY[]<0.0>)", "(BODY[MIME])", "(FLAGS", "", "(BODY[HEADER.FIELDS (X)\"])", "(BODY[HEADER.FIELDS ()])"]) {
     assert.deepEqual(step(`e1 FETCH 1 ${bad}`.trimEnd()), ["e1 BAD invalid FETCH arguments"], bad);
   }
 });

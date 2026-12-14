@@ -5,6 +5,7 @@
 import net from "node:net";
 import { bridgeConnection, type BridgeMailbox } from "./client.ts";
 import { parseImap } from "./imap-core.ts";
+import { wireData } from "./wire.ts";
 
 export const LOCAL_LIMITS = {
   /**
@@ -125,7 +126,7 @@ export function createLocalImapServer(mailbox: BridgeMailbox, password: string, 
       const guess = !step.session.authed && parseImap(line)?.command === "LOGIN";
       const replies = await (guess ? loginTurn(step, line, gone) : step(line));
       if (gone()) return;
-      for (const reply of replies) socket.write(`${reply}\r\n`);
+      for (const reply of replies) socket.write(wireData(`${reply}\r\n`));
       if (step.session.authed) clearTimeout(login);
       if (step.session.closed) hangUp();
       else if (step.session.idle) watch();

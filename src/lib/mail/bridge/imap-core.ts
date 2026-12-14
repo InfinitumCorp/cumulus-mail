@@ -1,4 +1,5 @@
 /** IMAP4rev1 subset for the local bridge. Loopback only. Reads the mailbox the token can see. */
+import { sliceOctets, wellFormed } from "./wire.ts";
 
 export type BridgeFolder = { name: string; messages: BridgeMail[]; uidvalidity?: number; uidnext?: number };
 export type BridgeMail = { uid: number; subject: string; from: string; to: string; body: string; seen: boolean; bytes: number; at?: string };
@@ -186,7 +187,7 @@ function internalDate(mail: BridgeMail): string {
 function headerFields(mail: BridgeMail): Array<[string, string]> {
   // A header field cannot carry a line break: a decoded encoded-word ("=?utf-8?b?...?=") holding CRLF
   // would otherwise add a forged header (a second From:) to the message the mail client shows.
-  const field = (value: string) => value.replace(/[\r\n]+/g, " ");
+  const field = (value: string) => wellFormed(value.replace(/[\r\n]+/g, " "));
   const date = dateHeader(mail);
   return [
     ...(date ? [["Date", date] as [string, string]] : []),
@@ -201,7 +202,7 @@ function headerBlock(fields: Array<[string, string]>): string {
 }
 
 function bodyText(mail: BridgeMail): string {
-  return mail.body.replace(/\r?\n/g, "\r\n");
+  return wellFormed(mail.body.replace(/\r?\n/g, "\r\n"));
 }
 
 function fullMessage(mail: BridgeMail): string {
@@ -217,7 +218,10 @@ function octetsOf(text: string): number {
 type FetchItem =
   | { kind: "UID" | "FLAGS" | "RFC822.SIZE" | "INTERNALDATE" }
   | { kind: "atom"; name: string; render: (mail: BridgeMail) => string }
-  | { kind: "literal"; name: string; render: (mail: BridgeMail) => string };
+  | { kind: "literal"; name: string; render: (mail: BridgeMail) => string; partial?: { start: number; length: number } };
+
+/** Partial items one FETCH may hold: each distinct one can repeat the whole message. */
+const MAX_PARTIALS = 10;
 
 /**
  * An IMAP nstring for a parenthesised structure (ENVELOPE). Empty is NIL. IMAP4rev1 quoted strings are 7-bit
@@ -327,7 +331,8 @@ function bodySection(section: string): FetchItem | null {
 /**
  * The FETCH item list: one item or a parenthesised list, plus the FAST macro. Returns null when any item is
  * unknown or malformed, so the client gets BAD instead of a response that silently lacks what it asked for.
- * Partial fetches (`BODY[]<0.1024>`) are refused: slicing octets could split a UTF-8 character.
+ * A partial fetch (`BODY[]<0.1024>`: first octet and count) is accepted on `BODY[...]` and `BODY.PEEK[...]`,
+ * at most MAX_PARTIALS of them.
  */
 export function parseFetchItems(spec: string): FetchItem[] | null {
   let text = spec.trim();
@@ -340,14 +345,19 @@ export function parseFetchItems(spec: string): FetchItem[] | null {
   const token = /\s*(BODY(?:\.PEEK)?\[([^\]]*)\](<[^>]*>)?|[A-Za-z0-9.]+)/iy;
   let match: RegExpExecArray | null;
   let consumed = 0;
+  let partials = 0;
   while (consumed < text.length && (match = token.exec(text))) {
     consumed = token.lastIndex;
     const word = match[1]!.toUpperCase();
     if (match[2] !== undefined) {
-      if (match[3] !== undefined) return null;
       const item = bodySection(match[2]);
-      if (!item) return null;
-      items.push(item);
+      if (item?.kind !== "literal") return null;
+      if (match[3] === undefined) items.push(item);
+      else {
+        const range = /^<(\d{1,10})\.([1-9]\d{0,9})>$/.exec(match[3]);
+        if (!range || ++partials > MAX_PARTIALS) return null;
+        items.push({ ...item, partial: { start: Number(range[1]), length: Number(range[2]) } });
+      }
     } else if (word === "UID" || word === "FLAGS" || word === "RFC822.SIZE" || word === "INTERNALDATE") {
       items.push({ kind: word });
     } else if (word === "FAST") {
@@ -386,16 +396,21 @@ function fetchResponse(mail: BridgeMail, index: number, items: FetchItem[]): str
   const done = new Set<string>(["UID"]);
   for (const item of items) {
     const name = item.kind === "literal" || item.kind === "atom" ? item.name : item.kind;
-    if (done.has(name)) continue;
-    done.add(name);
+    // Two ranges of one section are two different items.
+    const key = item.kind === "literal" && item.partial ? `${name}<${item.partial.start}.${item.partial.length}>` : name;
+    if (done.has(key)) continue;
+    done.add(key);
     if (item.kind === "FLAGS") current += ` FLAGS (${mail.seen ? "\\Seen" : ""})`;
     else if (item.kind === "RFC822.SIZE") current += ` RFC822.SIZE ${octetsOf(fullMessage(mail))}`;
     else if (item.kind === "INTERNALDATE") current += ` INTERNALDATE "${internalDate(mail)}"`;
     else if (item.kind === "atom") current += ` ${item.name} ${item.render(mail)}`;
     else if (item.kind === "literal") {
-      const literal = item.render(mail);
-      lines.push(`${current} ${item.name} {${octetsOf(literal)}}`);
-      current = literal;
+      const whole = item.render(mail);
+      // The reply names only the first octet; its {n} says how much there is (RFC 3501 §7.4.2).
+      const part = item.partial ? sliceOctets(whole, item.partial.start, item.partial.length) : null;
+      const origin = item.partial ? `<${item.partial.start}>` : "";
+      lines.push(`${current} ${item.name}${origin} {${part ? part.octets : octetsOf(whole)}}`);
+      current = part ? part.text : whole;
     }
   }
   lines.push(`${current})`);

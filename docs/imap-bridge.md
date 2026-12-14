@@ -133,6 +133,10 @@ the server cannot be reached the last copy is served; a refused token serves not
 parenthesised lists (at most 50 words and parentheses). Other keys get `BAD`; a charset other than US-ASCII
 or UTF-8 gets `NO [BADCHARSET]`. `CHECK`, `CLOSE` and `UNSELECT` work; `CLOSE` expunges nothing.
 
+`FETCH` takes partial ranges (`BODY[]<0.1024>`, `BODY.PEEK[TEXT]<1024.1024>`), which clients use to download
+large messages in pieces. Ranges count octets, so a piece may end inside a UTF-8 character; the next piece
+starts with the rest of it. A range past the end returns an empty literal. At most 10 ranges per command.
+
 `IDLE` (RFC 2177) brings the selected folder up to date every 30 seconds and reports `EXPUNGE`, changed
 `FLAGS` and `EXISTS` until `DONE`. It polls `/api/bridge/sync`; the server's long poll (below) is not used yet. A
 failed poll is skipped, a refused token closes the connection, and so does a folder that was renumbered.

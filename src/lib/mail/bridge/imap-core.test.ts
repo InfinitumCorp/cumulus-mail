@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { folderUpdates, imapStep, type BridgeFolder, type BridgeMail, type ImapSession } from "./imap-core.ts";
+import { wireData } from "./wire.ts";
 
 const PASSWORD = 'pa ss"wo\\rd';
 
@@ -177,4 +178,55 @@ test("LIST % stops at the hierarchy delimiter, * does not", () => {
   assert.deepEqual(names("%"), ['* LIST () "/" "Work"']);
   assert.deepEqual(names("*"), ['* LIST () "/" "Work"', '* LIST () "/" "Work/2026"']);
   assert.deepEqual(names("Work/%"), ['* LIST () "/" "Work/2026"']);
+});
+
+/** The octets of a one-literal FETCH reply, as the socket would send them. */
+function literalOctets(lines: string[]): Buffer {
+  const size = Number(/\{(\d+)\}$/.exec(lines[0]!)![1]);
+  const wire = Buffer.from(wireData(lines[1]!));
+  assert.equal(wire.subarray(size).toString(), ")", lines[0]);
+  return wire.subarray(0, size);
+}
+
+test("imap: partial FETCH pieces add up to the message, octet for octet", () => {
+  // A BOM, two-, three- and four-octet characters, so that pieces cut through all of them.
+  const list: BridgeFolder[] = [{ name: "INBOX", messages: [{ ...mail(4, true), subject: "Привет", body: "﻿a é € 😀\nend 😀" }] }];
+  const session: ImapSession = { authed: true, folder: "INBOX" };
+  const ask = (items: string) => imapStep(session, `a UID FETCH 4 (${items})`, PASSWORD, list);
+  for (const section of ["", "TEXT"]) {
+    const whole = literalOctets(ask(`BODY[${section}]`));
+    for (let size = 1; size <= 7; size += 1) {
+      const pieces: Buffer[] = [];
+      for (let start = 0; start < whole.length; start += size) {
+        const lines = ask(`BODY.PEEK[${section}]<${start}.${size}>`);
+        assert.ok(lines[0]!.includes(` BODY[${section}]<${start}> {`), lines[0]);
+        const piece = literalOctets(lines);
+        assert.equal(piece.length, Math.min(size, whole.length - start));
+        pieces.push(piece);
+      }
+      assert.deepEqual(Buffer.concat(pieces), whole, `${section} in pieces of ${size}`);
+    }
+    assert.equal(literalOctets(ask(`BODY[${section}]<${whole.length}.10>`)).length, 0);
+    assert.deepEqual(literalOctets(ask(`BODY[${section}]<0.9999999999>`)), whole);
+  }
+});
+
+test("imap: partial FETCH answers each range, and refuses malformed or too many", () => {
+  const list: BridgeFolder[] = [{ name: "INBOX", messages: [{ ...mail(4, true), body: "hello" }] }];
+  const session: ImapSession = { authed: true, folder: "INBOX" };
+  const ask = (items: string) => imapStep(session, `a FETCH 1 (${items})`, PASSWORD, list);
+  assert.deepEqual(ask("BODY[TEXT]<0.2> BODY[TEXT]<2.3>"), ["* 1 FETCH (UID 4 BODY[TEXT]<0> {2}", "he BODY[TEXT]<2> {3}", "llo)", "a OK FETCH"]);
+  for (const bad of ["<>", "<0>", "<0.0>", "<0.01>", "<-1.5>", "<1.5", "<a.b>", "<0.12345678901>"]) {
+    assert.deepEqual(ask(`BODY[]${bad}`), ["a BAD invalid FETCH arguments"], bad);
+  }
+  assert.deepEqual(ask("RFC822<0.5>"), ["a BAD invalid FETCH arguments"]);
+  const ranges = (count: number) => Array.from({ length: count }, (_, i) => `BODY[]<${i}.1>`).join(" ");
+  assert.equal(ask(ranges(10)).at(-1), "a OK FETCH");
+  assert.deepEqual(ask(ranges(11)), ["a BAD invalid FETCH arguments"]);
+});
+
+test("imap: a lone surrogate in mail text is replaced, never sent as a raw byte", () => {
+  const list: BridgeFolder[] = [{ name: "INBOX", messages: [{ ...mail(4, true), body: "a\udc80b\ud800" }] }];
+  const lines = imapStep({ authed: true, folder: "INBOX" }, "a FETCH 1 (BODY[TEXT])", PASSWORD, list);
+  assert.deepEqual(literalOctets(lines), Buffer.from("a�b�"));
 });
