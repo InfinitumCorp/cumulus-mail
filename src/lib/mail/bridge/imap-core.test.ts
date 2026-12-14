@@ -273,3 +273,23 @@ test("imap: a lone surrogate in mail text is replaced, never sent as a raw byte"
   const lines = imapStep({ authed: true, folder: "INBOX" }, "a FETCH 1 (BODY[TEXT])", PASSWORD, list);
   assert.deepEqual(literalOctets(lines), Buffer.from("a�b�"));
 });
+
+test("FETCH serves part 1 by number and declares the text as UTF-8 MIME", () => {
+  const body = "Привет\nмир";
+  const folders = [{ name: "INBOX", messages: [{ uid: 7, subject: "s", from: "a@b.c", to: "d@e.f", body, seen: false, bytes: 1 }] }];
+  const session = { authed: true, folder: "INBOX" };
+  const fetch = (items: string) => imapStep(session, `a FETCH 1 ${items}`, "password1", folders).join("\r\n");
+  const text = "Привет\r\nмир";
+  const octets = Buffer.byteLength(text);
+  const mime = "MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n";
+
+  assert.equal(fetch("BODY.PEEK[1]"), `* 1 FETCH (UID 7 BODY[1] {${octets}}\r\n${text})\r\na OK FETCH`);
+  assert.equal(fetch("BODY[1]<0.12>"), `* 1 FETCH (UID 7 BODY[1]<0> {12}\r\nПривет)\r\na OK FETCH`);
+  assert.equal(fetch("BODY.PEEK[1.MIME]"), `* 1 FETCH (UID 7 BODY[1.MIME] {${mime.length}}\r\n${mime})\r\na OK FETCH`);
+  assert.ok(fetch("BODY.PEEK[]").includes(`Subject: s\r\n${mime}${text})`));
+  assert.ok(fetch("BODY.PEEK[HEADER.FIELDS (CONTENT-TYPE)]").includes("Content-Type: text/plain; charset=UTF-8\r\n\r\n)"));
+  // There is no other part to ask for.
+  for (const missing of ["BODY[2]", "BODY[0]", "BODY[1.1]", "BODY[1.TEXT]"]) {
+    assert.equal(fetch(missing), "a BAD invalid FETCH arguments", missing);
+  }
+});

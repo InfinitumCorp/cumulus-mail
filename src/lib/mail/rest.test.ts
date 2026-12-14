@@ -93,7 +93,7 @@ test("bridge FETCH: decoded header line breaks cannot forge headers; FETCH n is 
   const session: ImapSession = { authed: true, folder: "INBOX" };
   const forged = imapStep(session, "b1 UID FETCH 40 (BODY[])", "secret-pass", inbox);
   const [head, body] = forged[1]!.slice(0, -1).split("\r\n\r\n");
-  assert.deepEqual(head!.split("\r\n").map((line) => line.split(":")[0]), ["From", "To", "Subject"]);
+  assert.deepEqual(head!.split("\r\n").map((line) => line.split(":")[0]), ["From", "To", "Subject", "MIME-Version", "Content-Type", "Content-Transfer-Encoding"]);
   assert.equal(body, "one\r\ntwo", "bare LF in the body becomes CRLF, as RFC 5322 requires");
   assert.match(forged[0]!, /^\* 1 FETCH \(UID 40 /, "the untagged response carries the sequence number");
 
@@ -136,18 +136,19 @@ test("bridge FETCH honours the item list: flags only, header fields, text, sever
   // FAST = FLAGS INTERNALDATE RFC822.SIZE.
   assert.match(step("d5 FETCH 1 FAST")[0]!, /^\* 1 FETCH \(UID 5 FLAGS \(\\Seen\) INTERNALDATE "[^"]+" RFC822\.SIZE \d+\)$/);
 
+  const mime = "MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: 8bit\r\n";
   // HEADER.FIELDS keeps only the named headers (any case), .NOT drops them.
   const fields = step("d6 UID FETCH 5 (FLAGS BODY.PEEK[HEADER.FIELDS (subject from)])");
   assert.match(fields[0]!, /^\* 1 FETCH \(UID 5 FLAGS \(\\Seen\) BODY\[HEADER\.FIELDS \(SUBJECT FROM\)\] \{\d+\}$/);
   assert.equal(fields[1], "From: a@example.com\r\nSubject: Привет\r\n\r\n)");
   assert.equal(Number(/\{(\d+)\}$/.exec(fields[0]!)?.[1]), new TextEncoder().encode(fields[1]!.slice(0, -1)).byteLength);
-  assert.equal(step("d7 FETCH 1 (BODY[HEADER.FIELDS.NOT (Subject)])")[1], "From: a@example.com\r\nTo: b@example.com\r\n\r\n)");
+  assert.equal(step("d7 FETCH 1 (BODY[HEADER.FIELDS.NOT (Subject)])")[1], `From: a@example.com\r\nTo: b@example.com\r\n${mime}\r\n)`);
 
   // Two literals in one response: the second item follows the first literal on the same line.
   const both = step("d8 FETCH 1 (BODY[HEADER] BODY[TEXT])");
   assert.equal(both.length, 4);
   assert.match(both[0]!, /BODY\[HEADER\] \{\d+\}$/);
-  assert.match(both[1]!, /^From: a@example\.com\r\nTo: b@example\.com\r\nSubject: Привет\r\n\r\n BODY\[TEXT\] \{12\}$/);
+  assert.equal(both[1], `From: a@example.com\r\nTo: b@example.com\r\nSubject: Привет\r\n${mime}\r\n BODY[TEXT] {12}`);
   assert.equal(both[2], "line1\r\nline2)");
   assert.equal(step("d9 FETCH 1 RFC822.TEXT")[1], "line1\r\nline2)");
 

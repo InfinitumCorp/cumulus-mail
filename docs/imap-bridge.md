@@ -134,6 +134,10 @@ the server cannot be reached the last copy is served; a refused token serves not
 parentheses). `BCC` and `KEYWORD` match nothing, as no served message has either. Other keys get `BAD`; a charset other than US-ASCII
 or UTF-8 gets `NO [BADCHARSET]`. `CHECK`, `CLOSE` and `UNSELECT` work; `CLOSE` expunges nothing.
 
+Each message is served as one `text/plain; charset=UTF-8` part with `MIME-Version`, `Content-Type` and
+`Content-Transfer-Encoding` headers. `BODY[1]` is its text and `BODY[1.MIME]` its MIME headers; other part numbers
+get `BAD`. Header values are sent as raw UTF-8, not as RFC 2047 encoded-words (`ENVELOPE` does encode them).
+
 `FETCH` takes partial ranges (`BODY[]<0.1024>`, `BODY.PEEK[TEXT]<1024.1024>`), which clients use to download
 large messages in pieces. Ranges count octets, so a piece may end inside a UTF-8 character; the next piece
 starts with the rest of it. A range past the end returns an empty literal. At most 10 ranges per command.

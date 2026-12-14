@@ -185,6 +185,16 @@ function internalDate(mail: BridgeMail): string {
   return time ? `${time.day}-${time.month}-${time.year} ${time.clock} +0000` : "01-Jan-1970 00:00:00 +0000";
 }
 
+/**
+ * The MIME fields of the one part served. Without them a client reads the message as US-ASCII (RFC 2045 §5.2)
+ * and garbles any other text.
+ */
+const MIME_FIELDS: Array<[string, string]> = [
+  ["MIME-Version", "1.0"],
+  ["Content-Type", "text/plain; charset=UTF-8"],
+  ["Content-Transfer-Encoding", "8bit"],
+];
+
 /** The message's header fields, each on one line. */
 function headerFields(mail: BridgeMail): Array<[string, string]> {
   // A header field cannot carry a line break: a decoded encoded-word ("=?utf-8?b?...?=") holding CRLF
@@ -197,6 +207,7 @@ function headerFields(mail: BridgeMail): Array<[string, string]> {
     ["To", field(mail.to)],
     ...(mail.cc ? [["Cc", field(mail.cc)] as [string, string]] : []),
     ["Subject", field(mail.subject)],
+    ...MIME_FIELDS,
   ];
 }
 
@@ -316,6 +327,10 @@ function bodySection(section: string): FetchItem | null {
   if (upper === "") return { kind: "literal", name: "BODY[]", render: fullMessage };
   if (upper === "HEADER") return { kind: "literal", name: "BODY[HEADER]", render: (mail) => headerBlock(headerFields(mail)) };
   if (upper === "TEXT") return { kind: "literal", name: "BODY[TEXT]", render: bodyText };
+  // A message that is not multipart has exactly one part, 1, which is its text (RFC 3501 §6.4.5). Clients
+  // that read BODYSTRUCTURE ask for the text by that number.
+  if (upper === "1") return { kind: "literal", name: "BODY[1]", render: bodyText };
+  if (upper === "1.MIME") return { kind: "literal", name: "BODY[1.MIME]", render: () => headerBlock(MIME_FIELDS) };
   const fields = /^HEADER\.FIELDS(\.NOT)?\s+\(([^()]*)\)$/i.exec(section);
   if (!fields) return null;
   const names = fields[2]!.trim().split(/\s+/).filter(Boolean);
