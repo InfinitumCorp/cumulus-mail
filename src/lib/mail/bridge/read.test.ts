@@ -71,6 +71,19 @@ test("bridge read: messages come back by UID, decrypted, in a shape the IMAP cor
   }
 });
 
+test("bridge read: Cc recipients come back on one line, and are left out when there are none", async () => {
+  const { harness, add } = await setup();
+  try {
+    await add(TENANT, message("c1", { cc: [{ name: "Carl Roe", email: "carl@example.test" }, { name: "x\r\nBcc: z", email: "d@example.test" }] }));
+    await add(TENANT, message("c2"));
+    const { messages } = await readFolderMessages(harness.db, TENANT, { folder: "inbox", uids: [1, 2] });
+    assert.equal(messages[0]!.cc, '"Carl Roe" <carl@example.test>, "x Bcc: z" <d@example.test>');
+    assert.equal("cc" in messages[1]!, false);
+  } finally {
+    await harness.close();
+  }
+});
+
 test("bridge read: an expunged, moved or unknown UID returns nothing", async () => {
   const { harness, add } = await setup();
   try {

@@ -62,9 +62,9 @@ const isUid = (value: unknown): value is number => Number.isSafeInteger(value) &
 function bridgeMail(value: unknown): BridgeMail | null {
   const mail = value as Partial<BridgeMail> | null;
   if (!mail || !isUid(mail.uid)) return null;
-  const { uid, subject, from, to, body, at } = mail;
+  const { uid, subject, from, to, cc, body, at } = mail;
   if (typeof subject !== "string" || typeof from !== "string" || typeof to !== "string" || typeof body !== "string") return null;
-  return { uid, subject, from, to, body, seen: mail.seen === true, bytes: Number(mail.bytes) || 0, at: typeof at === "string" ? at : undefined };
+  return { uid, subject, from, to, cc: typeof cc === "string" ? cc : undefined, body, seen: mail.seen === true, bytes: Number(mail.bytes) || 0, at: typeof at === "string" ? at : undefined };
 }
 
 /** The mailbox as the server has it, cached per folder and brought up to date on request. */

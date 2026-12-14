@@ -129,8 +129,9 @@ Each connection keeps the copy it selected until it selects again. A rate limit 
 the server cannot be reached the last copy is served; a refused token serves nothing. The cache is in memory.
 
 `SEARCH` and `UID SEARCH` run on the connection's copy: `ALL`, the flag keys, sequence sets, `UID`, `FROM`,
-`TO`, `SUBJECT`, `BODY`, `TEXT` (case-insensitive substring), `SINCE`, `BEFORE`, `ON`, `NOT`, `OR` and
-parenthesised lists (at most 50 words and parentheses). Other keys get `BAD`; a charset other than US-ASCII
+`TO`, `CC`, `SUBJECT`, `BODY`, `TEXT`, `HEADER` (case-insensitive substring), `LARGER`, `SMALLER`, `SINCE`,
+`BEFORE`, `ON`, `SENTSINCE`, `SENTBEFORE`, `SENTON`, `NOT`, `OR` and parenthesised lists (at most 50 words and
+parentheses). `BCC` and `KEYWORD` match nothing, as no served message has either. Other keys get `BAD`; a charset other than US-ASCII
 or UTF-8 gets `NO [BADCHARSET]`. `CHECK`, `CLOSE` and `UNSELECT` work; `CLOSE` expunges nothing.
 
 `FETCH` takes partial ranges (`BODY[]<0.1024>`, `BODY.PEEK[TEXT]<1024.1024>`), which clients use to download

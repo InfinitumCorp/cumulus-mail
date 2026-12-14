@@ -2,7 +2,7 @@
 import { sliceOctets, wellFormed } from "./wire.ts";
 
 export type BridgeFolder = { name: string; messages: BridgeMail[]; uidvalidity?: number; uidnext?: number };
-export type BridgeMail = { uid: number; subject: string; from: string; to: string; body: string; seen: boolean; bytes: number; at?: string };
+export type BridgeMail = { uid: number; subject: string; from: string; to: string; cc?: string; body: string; seen: boolean; bytes: number; at?: string };
 
 /**
  * `failures` counts wrong passwords on this connection; `closed` tells the socket owner to hang up. `idle` is
@@ -193,6 +193,7 @@ function headerFields(mail: BridgeMail): Array<[string, string]> {
     ...(date ? [["Date", date] as [string, string]] : []),
     ["From", field(mail.from)],
     ["To", field(mail.to)],
+    ...(mail.cc ? [["Cc", field(mail.cc)] as [string, string]] : []),
     ["Subject", field(mail.subject)],
   ];
 }
@@ -282,12 +283,12 @@ export function envelopeAddresses(header: string): string {
 
 /**
  * RFC 3501 §7.4.2 ENVELOPE: date, subject, from, sender, reply-to, to, cc, bcc, in-reply-to, message-id.
- * The bridge mail model has no Cc or Message-ID yet, so those are NIL; sender and reply-to default to
+ * The bridge mail model has no Bcc or Message-ID, so those are NIL; sender and reply-to default to
  * from, as the RFC asks of servers when the headers are absent.
  */
 export function envelope(mail: BridgeMail): string {
   const from = envelopeAddresses(mail.from);
-  return `(${imapNString(dateHeader(mail))} ${imapNString(mail.subject)} ${from} ${from} ${from} ${envelopeAddresses(mail.to)} NIL NIL NIL NIL)`;
+  return `(${imapNString(dateHeader(mail))} ${imapNString(mail.subject)} ${from} ${from} ${from} ${envelopeAddresses(mail.to)} ${envelopeAddresses(mail.cc ?? "")} NIL NIL NIL)`;
 }
 
 /**
@@ -468,8 +469,9 @@ function searchWords(criteria: string): SearchWord[] | null {
 
 /**
  * The SEARCH criteria (RFC 3501 §6.4.4) as tests that must all pass: flag keys, sequence sets, UID, FROM, TO,
- * SUBJECT, BODY, TEXT, SINCE, BEFORE, ON, NOT, OR and parenthesised lists. Null for anything else, so the
- * client gets BAD instead of a wrong answer. Text matching is a case-insensitive substring match. The word
+ * CC, BCC, SUBJECT, BODY, TEXT, HEADER, LARGER, SMALLER, KEYWORD, UNKEYWORD, SINCE, BEFORE, ON, their SENT
+ * forms, NOT, OR and parenthesised lists: every key of RFC 3501. Null for anything else, so the client gets
+ * BAD instead of a wrong answer. Text matching is a case-insensitive substring match. The word
  * limit also bounds how deep NOT, OR and lists can nest.
  */
 function searchTests(criteria: string, maxUid: number, count: number): SearchTest[] | null {
@@ -521,17 +523,41 @@ function searchTests(criteria: string, maxUid: number, count: number): SearchTes
       const has = inSet(value, maxUid);
       return (mail) => has(mail.uid);
     }
-    if (key === "SINCE" || key === "BEFORE" || key === "ON") {
+    const date = /^(SENT)?(SINCE|BEFORE|ON)$/.exec(key);
+    if (date) {
       const day = searchDay(value);
       if (!day) return null;
-      if (key === "SINCE") return (mail) => internalDay(mail) >= day;
-      if (key === "BEFORE") return (mail) => internalDay(mail) < day;
-      return (mail) => internalDay(mail) === day;
+      // The SENT forms ask about the Date: header, which a message without a usable time does not have.
+      const sent = date[1] !== undefined;
+      return (mail) => {
+        if (sent && !messageTime(mail)) return false;
+        const own = internalDay(mail);
+        return date[2] === "SINCE" ? own >= day : date[2] === "BEFORE" ? own < day : own === day;
+      };
     }
-    const needle = value.toLowerCase();
+    if (key === "LARGER" || key === "SMALLER") {
+      if (!/^\d{1,10}$/.test(value)) return null;
+      const limit = Number(value);
+      return key === "LARGER" ? (mail) => octetsOf(fullMessage(mail)) > limit : (mail) => octetsOf(fullMessage(mail)) < limit;
+    }
+    // This read-only bridge sets no keywords.
+    if (key === "KEYWORD") return () => false;
+    if (key === "UNKEYWORD") return () => true;
+    let needle = value.toLowerCase();
     const holds = (text: string) => text.toLowerCase().includes(needle);
+    if (key === "HEADER") {
+      // HEADER <field-name> <string>: an empty string matches every message that has the field.
+      const text = words[at++];
+      if (text === undefined || text.paren) return null;
+      const name = needle;
+      needle = text.value.toLowerCase();
+      return (mail) => headerFields(mail).some(([field, content]) => field.toLowerCase() === name && holds(content));
+    }
     if (key === "FROM") return (mail) => holds(mail.from);
     if (key === "TO") return (mail) => holds(mail.to);
+    if (key === "CC") return (mail) => (mail.cc ? holds(mail.cc) : false);
+    // The messages served here carry no Bcc: header.
+    if (key === "BCC") return () => false;
     if (key === "SUBJECT") return (mail) => holds(mail.subject);
     if (key === "BODY") return (mail) => holds(mail.body);
     if (key === "TEXT") return (mail) => holds(fullMessage(mail));

@@ -107,6 +107,49 @@ test("imap: SEARCH and UID SEARCH match flags, sets, text and dates", () => {
   assert.deepEqual(ask("c SEARCH CHARSET KOI8-R ALL"), ["c NO [BADCHARSET (US-ASCII UTF-8)] SEARCH"]);
 });
 
+test("imap: Cc is served in the header and ENVELOPE; SEARCH takes the remaining RFC 3501 keys", () => {
+  const list: BridgeFolder[] = [
+    {
+      name: "INBOX",
+      messages: [
+        { ...mail(1, true), cc: '"Carl Roe" <carl@example.test>', at: "2026-03-05T10:00:00Z" },
+        { ...mail(2, false), body: "x".repeat(500) },
+      ],
+    },
+  ];
+  const session: ImapSession = { authed: true, folder: "INBOX" };
+  const ask = (line: string) => imapStep(session, line, PASSWORD, list);
+  assert.match(ask("a FETCH 1 (BODY.PEEK[HEADER.FIELDS (CC)])").join("\n"), /Cc: "Carl Roe" <carl@example\.test>\r\n/);
+  assert.ok(ask("a FETCH 1 (ENVELOPE)")[0]!.includes('(("Carl Roe" NIL "carl" "example.test")) NIL NIL NIL)'));
+  assert.doesNotMatch(ask("a FETCH 2 (BODY.PEEK[HEADER])").join("\n"), /Cc:/);
+  const cases: Array<[string, string]> = [
+    ['CC "carl roe"', " 1"],
+    ['CC ""', " 1"],
+    ["BCC carl", ""],
+    ['HEADER cc ""', " 1"],
+    ["HEADER Subject S", " 1 2"],
+    ['HEADER Message-ID ""', ""],
+    ['OR HEADER From nobody HEADER Cc "CARL@"', " 1"],
+    ["LARGER 400", " 2"],
+    ["SMALLER 400", " 1"],
+    ["SENTSINCE 1-Jan-1970", " 1"],
+    ["SENTON 5-Mar-2026", " 1"],
+    ["SENTBEFORE 5-Mar-2026", ""],
+    ["BEFORE 5-Mar-2026", " 2"],
+    ["KEYWORD $Junk", ""],
+    ["UNKEYWORD $Junk", " 1 2"],
+  ];
+  for (const [criteria, hits] of cases) {
+    assert.deepEqual(ask(`a SEARCH ${criteria}`), [`* SEARCH${hits}`, "a OK SEARCH"], criteria);
+  }
+  // The size keys agree with RFC822.SIZE to the octet.
+  const size = Number(/RFC822\.SIZE (\d+)/.exec(ask("a FETCH 1 (RFC822.SIZE)")[0]!)![1]);
+  assert.deepEqual(ask(`a SEARCH LARGER ${size - 1} SMALLER ${size + 1}`)[0], "* SEARCH 1");
+  for (const bad of ["HEADER", "HEADER Cc", "HEADER Cc (x)", "LARGER x", "SMALLER -1", "SENTON today", "KEYWORD", "SENTUID 1"]) {
+    assert.deepEqual(ask(`b SEARCH ${bad}`), ["b BAD invalid SEARCH arguments"], bad);
+  }
+});
+
 test("imap: CHECK, CLOSE and UNSELECT need a mailbox; CLOSE and UNSELECT only deselect", () => {
   const session: ImapSession = { authed: true, folder: null };
   for (const command of ["CHECK", "CLOSE", "UNSELECT", "SEARCH ALL"]) {
