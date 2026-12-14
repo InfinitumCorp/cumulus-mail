@@ -388,7 +388,12 @@ function bodySection(section: string): FetchItem | null {
   if (upper === "1.MIME") return { kind: "literal", name: "BODY[1.MIME]", render: () => headerBlock(MIME_FIELDS) };
   const fields = /^HEADER\.FIELDS(\.NOT)?\s+\(([^()]*)\)$/i.exec(section);
   if (!fields) return null;
-  const names = fields[2]!.trim().split(/\s+/).filter(Boolean);
+  // A field name is an astring (RFC 3501 §9), so a client may quote it.
+  const names = fields[2]!
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((name) => /^"(.*)"$/.exec(name)?.[1] ?? name);
   // The names are echoed back in the response: only plain header names, so nothing can break out of it.
   if (names.length === 0 || names.length > 50 || !names.every((name) => HEADER_NAME.test(name))) return null;
   const wanted = new Set(names.map((name) => name.toLowerCase()));
@@ -735,6 +740,8 @@ export function imapStep(
     session.authed = true;
     return [`${tag} OK LOGIN`];
   }
+  // RFC 3501 §6.2.2: a mechanism that is not offered gets NO. None is offered, so the client uses LOGIN.
+  if (command === "AUTHENTICATE") return [`${tag} NO [CANNOT] use LOGIN`];
   if (!session.authed) return [`${tag} NO login required`];
   if (command === "IDLE") {
     if (rest !== "") return [`${tag} BAD invalid IDLE arguments`];
@@ -742,6 +749,13 @@ export function imapStep(
     return ["+ idling"];
   }
   if (command === "LIST" || command === "LSUB") return listResponse(tag, command, rest, folders);
+  if (command === "SUBSCRIBE" || command === "UNSUBSCRIBE") {
+    // Every folder is always subscribed (see LSUB): subscribing to one changes nothing, unsubscribing cannot be kept.
+    const target = mailboxArgument(rest);
+    if (!target || target.rest !== "") return [`${tag} BAD invalid ${command} arguments`];
+    if (!folders.some((item) => item.name.toLowerCase() === target.name.toLowerCase())) return [`${tag} NO no such mailbox`];
+    return [command === "SUBSCRIBE" ? `${tag} OK SUBSCRIBE` : `${tag} NO [CANNOT] every folder stays subscribed`];
+  }
   if (command === "SELECT" || command === "EXAMINE" || command === "STATUS") {
     const target = mailboxArgument(rest);
     const items = target && command === "STATUS" ? statusItems(target.rest) : null;

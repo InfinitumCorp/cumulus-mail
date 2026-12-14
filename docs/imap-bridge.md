@@ -175,6 +175,10 @@ failed poll is skipped, a refused token closes the connection, and so does a fol
 be kept, and `UNSEEN` names the first unread message. As RFC 3501 requires, one that fails leaves no mailbox
 selected.
 
+Every served folder counts as subscribed: `SUBSCRIBE` is accepted and changes nothing, `UNSUBSCRIBE` gets `NO`.
+`AUTHENTICATE` gets `NO` (no SASL mechanism is offered; clients use `LOGIN`). Header names in
+`BODY[HEADER.FIELDS (...)]` may be quoted.
+
 `LIST` and `LSUB` honour the reference and pattern (`*`, `%`, and the empty pattern for the delimiter). `LIST` marks
 Sent, Drafts, Archive and Trash with their RFC 6154 special-use flags, so a client maps them to its own folders.
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { folderUpdates, imapStep, type BridgeFolder, type BridgeMail, type ImapSession } from "./imap-core.ts";
+import { folderUpdates, imapStep, parseFetchItems, type BridgeFolder, type BridgeMail, type ImapSession } from "./imap-core.ts";
 import { wireData } from "./wire.ts";
 
 const PASSWORD = 'pa ss"wo\\rd';
@@ -349,5 +349,34 @@ test("non-ASCII header text is served as folded encoded-words, addresses untouch
 
   for (const criteria of ['SUBJECT "декабрь"', 'TEXT "Орлова"', 'HEADER Subject "Отчёт"', 'TEXT "Привет"']) {
     assert.ok(run(`a SEARCH CHARSET UTF-8 ${criteria}`).includes("* SEARCH 1"), criteria);
+  }
+});
+
+test("imap: SUBSCRIBE is accepted for a served folder; UNSUBSCRIBE is refused, not BAD", () => {
+  const session: ImapSession = { authed: false, folder: null };
+  assert.deepEqual(run(session, "a SUBSCRIBE INBOX"), ["a NO login required"]);
+  session.authed = true;
+  assert.deepEqual(run(session, 'b SUBSCRIBE "inbox"'), ["b OK SUBSCRIBE"]);
+  assert.deepEqual(run(session, "c SUBSCRIBE Nowhere"), ["c NO no such mailbox"]);
+  assert.deepEqual(run(session, "d UNSUBSCRIBE INBOX"), ["d NO [CANNOT] every folder stays subscribed"]);
+  assert.deepEqual(run(session, "e UNSUBSCRIBE Nowhere"), ["e NO no such mailbox"]);
+  for (const bad of ["SUBSCRIBE", "UNSUBSCRIBE", "SUBSCRIBE INBOX extra"]) {
+    assert.match(run(session, `f ${bad}`)[0]!, /^f BAD invalid /, bad);
+  }
+});
+
+test("imap: AUTHENTICATE gets NO before and after login, and never logs in", () => {
+  const session: ImapSession = { authed: false, folder: null };
+  assert.deepEqual(run(session, "a AUTHENTICATE PLAIN"), ["a NO [CANNOT] use LOGIN"]);
+  assert.deepEqual(run(session, "b AUTHENTICATE PLAIN AHVzZXIAc2VjcmV0"), ["b NO [CANNOT] use LOGIN"]);
+  assert.equal(session.authed, false);
+  assert.doesNotMatch(run(session, "c CAPABILITY")[0]!, /AUTH=/);
+});
+
+test("imap: HEADER.FIELDS takes quoted field names and still refuses odd ones", () => {
+  const items = parseFetchItems('BODY.PEEK[HEADER.FIELDS ("From" Subject)]');
+  assert.equal(items?.[0]?.kind === "literal" && items[0].name, "BODY[HEADER.FIELDS (FROM SUBJECT)]");
+  for (const bad of ['BODY[HEADER.FIELDS ("")]', 'BODY[HEADER.FIELDS ("From)]', 'BODY[HEADER.FIELDS ("Fr om")]', 'BODY[HEADER.FIELDS ("a"b")]']) {
+    assert.equal(parseFetchItems(bad), null, bad);
   }
 });
