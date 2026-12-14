@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { imapStep, type BridgeFolder, type BridgeMail, type ImapSession } from "./imap-core.ts";
+import { folderUpdates, imapStep, type BridgeFolder, type BridgeMail, type ImapSession } from "./imap-core.ts";
+import { wireData } from "./wire.ts";
 
 const PASSWORD = 'pa ss"wo\\rd';
 
@@ -84,14 +85,69 @@ test("imap: SEARCH and UID SEARCH match flags, sets, text and dates", () => {
     ["UID SEARCH SINCE 6-Mar-2026 BEFORE 1-Apr-2026", " 3"],
     ['UID SEARCH ON "1-Apr-2026"', " 9"],
     ["UID SEARCH BEFORE 2-Jan-1970", " 12"],
+    ["UID SEARCH OR SEEN UNSEEN", " 3 9 12"],
+    ['UID SEARCH OR FROM "ann lee" SUBJECT lunch', " 3 9"],
+    ["UID SEARCH OR OR UID 3 UID 9 UID 12", " 3 9 12"],
+    ["UID SEARCH UNSEEN OR SUBJECT lunch SUBJECT invoice", " 9"],
+    ["UID SEARCH (SEEN)", " 3"],
+    ["UID SEARCH NOT (UNSEEN SUBJECT lunch)", " 3 12"],
+    ["UID SEARCH OR (SEEN SUBJECT invoice) (UNSEEN BODY invoice)", " 3 9"],
+    ['UID SEARCH ((SUBJECT "lunch"))', " 9"],
+    ['UID SEARCH SUBJECT "("', ""],
+    ["UID SEARCH CHARSET UTF-8 (OR (UID 3) (UID 12))", " 3 12"],
   ];
   for (const [command, hits] of cases) {
     assert.deepEqual(ask(`a ${command}`), [`* SEARCH${hits}`, "a OK SEARCH"], command);
   }
-  for (const args of ["", "OR SEEN UNSEEN", "(SEEN)", "FROM", "NOT", "UID x", "SINCE yesterday", 'SUBJECT "open', "SUBJECT {3}", "ALL ".repeat(60)]) {
+  const lists = ["OR", "OR SEEN", "()", "(SEEN", "SEEN)", "(OR SEEN) UNSEEN", "FROM (x)", 'FROM "x"y', "NOT )"];
+  const deep = `${"(".repeat(5000)}ALL${")".repeat(5000)}`;
+  for (const args of [...lists, deep, "", "FROM", "NOT", "UID x", "SINCE yesterday", 'SUBJECT "open', "SUBJECT {3}", "ALL ".repeat(60)]) {
     assert.deepEqual(ask(`b SEARCH ${args}`), ["b BAD invalid SEARCH arguments"], args);
   }
   assert.deepEqual(ask("c SEARCH CHARSET KOI8-R ALL"), ["c NO [BADCHARSET (US-ASCII UTF-8)] SEARCH"]);
+});
+
+test("imap: Cc is served in the header and ENVELOPE; SEARCH takes the remaining RFC 3501 keys", () => {
+  const list: BridgeFolder[] = [
+    {
+      name: "INBOX",
+      messages: [
+        { ...mail(1, true), cc: '"Carl Roe" <carl@example.test>', at: "2026-03-05T10:00:00Z" },
+        { ...mail(2, false), body: "x".repeat(500) },
+      ],
+    },
+  ];
+  const session: ImapSession = { authed: true, folder: "INBOX" };
+  const ask = (line: string) => imapStep(session, line, PASSWORD, list);
+  assert.match(ask("a FETCH 1 (BODY.PEEK[HEADER.FIELDS (CC)])").join("\n"), /Cc: "Carl Roe" <carl@example\.test>\r\n/);
+  assert.ok(ask("a FETCH 1 (ENVELOPE)")[0]!.includes('(("Carl Roe" NIL "carl" "example.test")) NIL NIL NIL)'));
+  assert.doesNotMatch(ask("a FETCH 2 (BODY.PEEK[HEADER])").join("\n"), /Cc:/);
+  const cases: Array<[string, string]> = [
+    ['CC "carl roe"', " 1"],
+    ['CC ""', " 1"],
+    ["BCC carl", ""],
+    ['HEADER cc ""', " 1"],
+    ["HEADER Subject S", " 1 2"],
+    ['HEADER Message-ID ""', ""],
+    ['OR HEADER From nobody HEADER Cc "CARL@"', " 1"],
+    ["LARGER 400", " 2"],
+    ["SMALLER 400", " 1"],
+    ["SENTSINCE 1-Jan-1970", " 1"],
+    ["SENTON 5-Mar-2026", " 1"],
+    ["SENTBEFORE 5-Mar-2026", ""],
+    ["BEFORE 5-Mar-2026", " 2"],
+    ["KEYWORD $Junk", ""],
+    ["UNKEYWORD $Junk", " 1 2"],
+  ];
+  for (const [criteria, hits] of cases) {
+    assert.deepEqual(ask(`a SEARCH ${criteria}`), [`* SEARCH${hits}`, "a OK SEARCH"], criteria);
+  }
+  // The size keys agree with RFC822.SIZE to the octet.
+  const size = Number(/RFC822\.SIZE (\d+)/.exec(ask("a FETCH 1 (RFC822.SIZE)")[0]!)![1]);
+  assert.deepEqual(ask(`a SEARCH LARGER ${size - 1} SMALLER ${size + 1}`)[0], "* SEARCH 1");
+  for (const bad of ["HEADER", "HEADER Cc", "HEADER Cc (x)", "LARGER x", "SMALLER -1", "SENTON today", "KEYWORD", "SENTUID 1"]) {
+    assert.deepEqual(ask(`b SEARCH ${bad}`), ["b BAD invalid SEARCH arguments"], bad);
+  }
 });
 
 test("imap: CHECK, CLOSE and UNSELECT need a mailbox; CLOSE and UNSELECT only deselect", () => {
@@ -104,5 +160,136 @@ test("imap: CHECK, CLOSE and UNSELECT need a mailbox; CLOSE and UNSELECT only de
     assert.deepEqual(run(session, "b CHECK"), ["b OK CHECK"]);
     assert.deepEqual(run(session, `c ${command}`), [`c OK ${command}`]);
     assert.equal(session.folder, null);
+  }
+});
+
+test("imap: IDLE needs a login, takes only DONE, and is advertised", () => {
+  const session: ImapSession = { authed: false, folder: null };
+  assert.match(run(session, "a CAPABILITY")[0]!, / IDLE /);
+  assert.deepEqual(run(session, "a IDLE"), ["a NO login required"]);
+  session.authed = true;
+  assert.deepEqual(run(session, "a IDLE now"), ["a BAD invalid IDLE arguments"]);
+  assert.deepEqual(run(session, "b IDLE"), ["+ idling"]);
+  assert.deepEqual(run(session, "c LOGOUT"), ["b BAD expected DONE"]);
+  assert.equal(session.closed, undefined);
+  assert.deepEqual(run(session, "d IDLE"), ["+ idling"]);
+  assert.deepEqual(run(session, "DONE"), ["d OK IDLE"]);
+  assert.equal(session.idle, undefined);
+});
+
+test("imap: folderUpdates refuses changes that sequence numbers cannot express", () => {
+  const folder = (uidvalidity: number, ...uids: number[]): BridgeFolder => ({ name: "INBOX", uidvalidity, messages: uids.map((uid) => mail(uid, false)) });
+  assert.deepEqual(folderUpdates(folder(7, 1, 2, 3, 4), folder(7, 2, 4)), ["* 3 EXPUNGE", "* 1 EXPUNGE"]);
+  assert.deepEqual(folderUpdates(folder(7, 1), folder(7, 1)), []);
+  assert.equal(folderUpdates(folder(7, 1), folder(8, 1)), null);
+  assert.equal(folderUpdates(folder(7, 2, 5), folder(7, 2, 3, 5)), null);
+});
+
+test("LIST matches the reference and pattern, shows special-use flags, and LSUB answers as LSUB", () => {
+  const session: ImapSession = { authed: false, folder: null };
+  const folders: BridgeFolder[] = ["INBOX", "Sent", "Drafts", "Archive", "Trash"].map((name) => ({ name, messages: [] }));
+  const run = (line: string) => imapStep(session, line, "secret-pass", folders);
+  assert.deepEqual(run('a LIST "" "*"'), ["a NO login required"]);
+  run("b LOGIN bridge secret-pass");
+
+  assert.deepEqual(run('c LIST "" "*"'), [
+    '* LIST () "/" "INBOX"',
+    '* LIST (\\Sent) "/" "Sent"',
+    '* LIST (\\Drafts) "/" "Drafts"',
+    '* LIST (\\Archive) "/" "Archive"',
+    '* LIST (\\Trash) "/" "Trash"',
+    "c OK LIST",
+  ]);
+  assert.deepEqual(run('d LIST "" ""'), ['* LIST (\\Noselect) "/" ""', "d OK LIST"]);
+  assert.deepEqual(run('e LIST "" inbox'), ['* LIST () "/" "INBOX"', "e OK LIST"]);
+  assert.deepEqual(run("f LIST Se %"), ['* LIST (\\Sent) "/" "Sent"', "f OK LIST"]);
+  assert.deepEqual(run('g LIST "" "*a*"'), ['* LIST (\\Drafts) "/" "Drafts"', '* LIST (\\Archive) "/" "Archive"', '* LIST (\\Trash) "/" "Trash"', "g OK LIST"]);
+  assert.deepEqual(run('h LIST "" "Spam"'), ["h OK LIST"]);
+  assert.deepEqual(run('i LSUB "" "S*"'), ['* LSUB () "/" "Sent"', "i OK LSUB"]);
+  for (const bad of ["j LIST", 'j LIST ""', 'j LIST "" "*" extra', 'j LIST "" "open']) {
+    assert.deepEqual(run(bad), ["j BAD invalid LIST arguments"], bad);
+  }
+  // Many wildcards are matched in one pass: no backtracking.
+  assert.deepEqual(run(`k LIST "" "${"*%".repeat(5000)}z"`), ["k OK LIST"]);
+  assert.match(run("l CAPABILITY")[0]!, / SPECIAL-USE/);
+});
+
+test("LIST % stops at the hierarchy delimiter, * does not", () => {
+  const session: ImapSession = { authed: true, folder: null };
+  const folders: BridgeFolder[] = [{ name: "Work", messages: [] }, { name: "Work/2026", messages: [] }];
+  const names = (pattern: string) => imapStep(session, `a LIST "" "${pattern}"`, "secret-pass", folders).slice(0, -1);
+  assert.deepEqual(names("%"), ['* LIST () "/" "Work"']);
+  assert.deepEqual(names("*"), ['* LIST () "/" "Work"', '* LIST () "/" "Work/2026"']);
+  assert.deepEqual(names("Work/%"), ['* LIST () "/" "Work/2026"']);
+});
+
+/** The octets of a one-literal FETCH reply, as the socket would send them. */
+function literalOctets(lines: string[]): Buffer {
+  const size = Number(/\{(\d+)\}$/.exec(lines[0]!)![1]);
+  const wire = Buffer.from(wireData(lines[1]!));
+  assert.equal(wire.subarray(size).toString(), ")", lines[0]);
+  return wire.subarray(0, size);
+}
+
+test("imap: partial FETCH pieces add up to the message, octet for octet", () => {
+  // A BOM, two-, three- and four-octet characters, so that pieces cut through all of them.
+  const list: BridgeFolder[] = [{ name: "INBOX", messages: [{ ...mail(4, true), subject: "Привет", body: "﻿a é € 😀\nend 😀" }] }];
+  const session: ImapSession = { authed: true, folder: "INBOX" };
+  const ask = (items: string) => imapStep(session, `a UID FETCH 4 (${items})`, PASSWORD, list);
+  for (const section of ["", "TEXT"]) {
+    const whole = literalOctets(ask(`BODY[${section}]`));
+    for (let size = 1; size <= 7; size += 1) {
+      const pieces: Buffer[] = [];
+      for (let start = 0; start < whole.length; start += size) {
+        const lines = ask(`BODY.PEEK[${section}]<${start}.${size}>`);
+        assert.ok(lines[0]!.includes(` BODY[${section}]<${start}> {`), lines[0]);
+        const piece = literalOctets(lines);
+        assert.equal(piece.length, Math.min(size, whole.length - start));
+        pieces.push(piece);
+      }
+      assert.deepEqual(Buffer.concat(pieces), whole, `${section} in pieces of ${size}`);
+    }
+    assert.equal(literalOctets(ask(`BODY[${section}]<${whole.length}.10>`)).length, 0);
+    assert.deepEqual(literalOctets(ask(`BODY[${section}]<0.9999999999>`)), whole);
+  }
+});
+
+test("imap: partial FETCH answers each range, and refuses malformed or too many", () => {
+  const list: BridgeFolder[] = [{ name: "INBOX", messages: [{ ...mail(4, true), body: "hello" }] }];
+  const session: ImapSession = { authed: true, folder: "INBOX" };
+  const ask = (items: string) => imapStep(session, `a FETCH 1 (${items})`, PASSWORD, list);
+  assert.deepEqual(ask("BODY[TEXT]<0.2> BODY[TEXT]<2.3>"), ["* 1 FETCH (UID 4 BODY[TEXT]<0> {2}", "he BODY[TEXT]<2> {3}", "llo)", "a OK FETCH"]);
+  for (const bad of ["<>", "<0>", "<0.0>", "<0.01>", "<-1.5>", "<1.5", "<a.b>", "<0.12345678901>"]) {
+    assert.deepEqual(ask(`BODY[]${bad}`), ["a BAD invalid FETCH arguments"], bad);
+  }
+  assert.deepEqual(ask("RFC822<0.5>"), ["a BAD invalid FETCH arguments"]);
+  const ranges = (count: number) => Array.from({ length: count }, (_, i) => `BODY[]<${i}.1>`).join(" ");
+  assert.equal(ask(ranges(10)).at(-1), "a OK FETCH");
+  assert.deepEqual(ask(ranges(11)), ["a BAD invalid FETCH arguments"]);
+});
+
+test("imap: a lone surrogate in mail text is replaced, never sent as a raw byte", () => {
+  const list: BridgeFolder[] = [{ name: "INBOX", messages: [{ ...mail(4, true), body: "a\udc80b\ud800" }] }];
+  const lines = imapStep({ authed: true, folder: "INBOX" }, "a FETCH 1 (BODY[TEXT])", PASSWORD, list);
+  assert.deepEqual(literalOctets(lines), Buffer.from("a�b�"));
+});
+
+test("FETCH serves part 1 by number and declares the text as UTF-8 MIME", () => {
+  const body = "Привет\nмир";
+  const folders = [{ name: "INBOX", messages: [{ uid: 7, subject: "s", from: "a@b.c", to: "d@e.f", body, seen: false, bytes: 1 }] }];
+  const session = { authed: true, folder: "INBOX" };
+  const fetch = (items: string) => imapStep(session, `a FETCH 1 ${items}`, "password1", folders).join("\r\n");
+  const text = "Привет\r\nмир";
+  const octets = Buffer.byteLength(text);
+  const mime = "MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n";
+
+  assert.equal(fetch("BODY.PEEK[1]"), `* 1 FETCH (UID 7 BODY[1] {${octets}}\r\n${text})\r\na OK FETCH`);
+  assert.equal(fetch("BODY[1]<0.12>"), `* 1 FETCH (UID 7 BODY[1]<0> {12}\r\nПривет)\r\na OK FETCH`);
+  assert.equal(fetch("BODY.PEEK[1.MIME]"), `* 1 FETCH (UID 7 BODY[1.MIME] {${mime.length}}\r\n${mime})\r\na OK FETCH`);
+  assert.ok(fetch("BODY.PEEK[]").includes(`Subject: s\r\n${mime}${text})`));
+  assert.ok(fetch("BODY.PEEK[HEADER.FIELDS (CONTENT-TYPE)]").includes("Content-Type: text/plain; charset=UTF-8\r\n\r\n)"));
+  // There is no other part to ask for.
+  for (const missing of ["BODY[2]", "BODY[0]", "BODY[1.1]", "BODY[1.TEXT]"]) {
+    assert.equal(fetch(missing), "a BAD invalid FETCH arguments", missing);
   }
 });

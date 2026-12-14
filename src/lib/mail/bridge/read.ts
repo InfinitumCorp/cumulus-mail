@@ -83,6 +83,7 @@ export async function readFolderMessages(
       subject: message.subject.startsWith(HYBRID_PREFIX) ? SEALED_SUBJECT : message.subject,
       from: address(message.from),
       to: message.to.map(address).join(", "),
+      ...(message.cc.length > 0 ? { cc: message.cc.map(address).join(", ") } : {}),
       body,
       seen: !message.unread,
       bytes,

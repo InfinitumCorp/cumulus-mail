@@ -1,10 +1,15 @@
 /** IMAP4rev1 subset for the local bridge. Loopback only. Reads the mailbox the token can see. */
+import { sliceOctets, wellFormed } from "./wire.ts";
 
 export type BridgeFolder = { name: string; messages: BridgeMail[]; uidvalidity?: number; uidnext?: number };
-export type BridgeMail = { uid: number; subject: string; from: string; to: string; body: string; seen: boolean; bytes: number; at?: string };
+export type BridgeMail = { uid: number; subject: string; from: string; to: string; cc?: string; body: string; seen: boolean; bytes: number; at?: string };
 
-/** `failures` counts wrong passwords on this connection; `closed` tells the socket owner to hang up. */
-export type ImapSession = { authed: boolean; folder: string | null; failures?: number; closed?: boolean };
+/**
+ * `failures` counts wrong passwords on this connection; `closed` tells the socket owner to hang up. `idle` is
+ * set from IDLE until the client's next line, and is a new object for every IDLE.
+ */
+export type ImapSession = { authed: boolean; folder: string | null; failures?: number; closed?: boolean; idle?: { tag: string }; starttls?: "required" | "begin" };
+// starttls: "required" until the client asks for TLS, "begin" while the socket side switches over, then unset.
 
 /** Wrong passwords allowed on one connection before the bridge hangs up. */
 export const MAX_LOGIN_FAILURES = 3;
@@ -16,7 +21,8 @@ export function assertLoopback(host: string): void {
 }
 
 export function parseImap(line: string): { tag: string; command: string; rest: string } | null {
-  const match = /^([A-Za-z0-9]{1,20})\s+([A-Za-z]+)\s*(.*)$/.exec(line.trim());
+  // RFC 3501 tag: printable ASCII except ( ) { % * " \\ and +. `openssl s_client -starttls imap` sends ".".
+  const match = /^((?:(?![(){%*"\\+])[!-~]){1,20})\s+([A-Za-z]+)\s*(.*)$/.exec(line.trim());
   if (!match) return null;
   return { tag: match[1]!, command: match[2]!.toUpperCase(), rest: match[3] ?? "" };
 }
@@ -27,10 +33,11 @@ function quote(value: string): string {
 
 /**
  * The first argument of a command line and what follows it: a quoted string (RFC 3501 §9: only `\"` and `\\`
- * are escapes) or a bare word. Null for nothing, an unterminated or badly escaped string, a `{n}` literal
- * (not served), or a quoted string that runs into the next argument.
+ * are escapes) or a bare word. Null for nothing, an unterminated or badly escaped string, a `{n}` marker (the
+ * socket side replaces a literal with a quoted string before the line gets here), or a quoted string that runs
+ * into the next argument. With `inList`, a `)` may also follow the closing quote.
  */
-function takeArgument(text: string): { value: string; rest: string } | null {
+function takeArgument(text: string, inList = false): { value: string; rest: string } | null {
   const input = text.trimStart();
   if (input === "" || input.startsWith("{")) return null;
   if (!input.startsWith('"')) {
@@ -42,7 +49,7 @@ function takeArgument(text: string): { value: string; rest: string } | null {
     let char = input[i]!;
     if (char === '"') {
       const after = input.slice(i + 1);
-      return after === "" || /^\s/.test(after) ? { value, rest: after.trim() } : null;
+      return after === "" || /^\s/.test(after) || (inList && after.startsWith(")")) ? { value, rest: after.trim() } : null;
     }
     if (char === "\\") {
       char = input[++i] ?? "";
@@ -57,6 +64,52 @@ function takeArgument(text: string): { value: string; rest: string } | null {
 export function mailboxArgument(rest: string): { name: string; rest: string } | null {
   const argument = takeArgument(rest);
   return argument ? { name: argument.value, rest: argument.rest } : null;
+}
+
+/** RFC 6154 attributes, so a mail client files sent, deleted and archived mail where the app does. */
+const SPECIAL_USE = new Map([
+  ["Sent", "\\Sent"],
+  ["Drafts", "\\Drafts"],
+  ["Archive", "\\Archive"],
+  ["Trash", "\\Trash"],
+]);
+
+/**
+ * Whether a mailbox name matches a LIST pattern (RFC 3501 §6.3.8): `*` is any run of characters, `%` the same
+ * but not across the "/" delimiter. Case is ignored, as SELECT ignores it. One pass over the pattern, so a
+ * pattern full of wildcards cannot make matching backtrack.
+ */
+function matchesPattern(name: string, pattern: string): boolean {
+  const text = name.toLowerCase();
+  // reached[i]: the pattern read so far can match the first i characters of the name.
+  let reached = Array.from({ length: text.length + 1 }, (_, i) => i === 0);
+  for (const char of pattern.toLowerCase()) {
+    const next = reached.map(() => false);
+    for (let i = 0; i <= text.length; i += 1) {
+      if (char === "*" || char === "%") next[i] = reached[i]! || (i > 0 && next[i - 1]! && (char === "*" || text[i - 1] !== "/"));
+      else next[i] = i > 0 && reached[i - 1]! && text[i - 1] === char;
+    }
+    if (!next.includes(true)) return false;
+    reached = next;
+  }
+  return reached[text.length]!;
+}
+
+/** LIST and LSUB: `reference pattern`. Every folder counts as subscribed, so LSUB names the same ones. */
+function listResponse(tag: string, command: "LIST" | "LSUB", args: string, folders: BridgeFolder[]): string[] {
+  const reference = takeArgument(args);
+  const pattern = reference ? takeArgument(reference.rest) : null;
+  if (!reference || !pattern || pattern.rest !== "") return [`${tag} BAD invalid ${command} arguments`];
+  // An empty pattern asks only for the hierarchy delimiter and the root name.
+  if (pattern.value === "") return [`* ${command} (\\Noselect) "/" ""`, `${tag} OK ${command}`];
+  const wanted = reference.value + pattern.value;
+  const lines = folders
+    .filter((folder) => matchesPattern(folder.name, wanted))
+    .map((folder) => {
+      const attribute = command === "LIST" ? (SPECIAL_USE.get(folder.name) ?? "") : "";
+      return `* ${command} (${attribute}) "/" ${quote(folder.name)}`;
+    });
+  return [...lines, `${tag} OK ${command}`];
 }
 
 const STATUS_ITEMS = ["MESSAGES", "RECENT", "UIDNEXT", "UIDVALIDITY", "UNSEEN"];
@@ -132,17 +185,29 @@ function internalDate(mail: BridgeMail): string {
   return time ? `${time.day}-${time.month}-${time.year} ${time.clock} +0000` : "01-Jan-1970 00:00:00 +0000";
 }
 
+/**
+ * The MIME fields of the one part served. Without them a client reads the message as US-ASCII (RFC 2045 §5.2)
+ * and garbles any other text.
+ */
+const MIME_FIELDS: Array<[string, string]> = [
+  ["MIME-Version", "1.0"],
+  ["Content-Type", "text/plain; charset=UTF-8"],
+  ["Content-Transfer-Encoding", "8bit"],
+];
+
 /** The message's header fields, each on one line. */
 function headerFields(mail: BridgeMail): Array<[string, string]> {
   // A header field cannot carry a line break: a decoded encoded-word ("=?utf-8?b?...?=") holding CRLF
   // would otherwise add a forged header (a second From:) to the message the mail client shows.
-  const field = (value: string) => value.replace(/[\r\n]+/g, " ");
+  const field = (value: string) => wellFormed(value.replace(/[\r\n]+/g, " "));
   const date = dateHeader(mail);
   return [
     ...(date ? [["Date", date] as [string, string]] : []),
     ["From", field(mail.from)],
     ["To", field(mail.to)],
+    ...(mail.cc ? [["Cc", field(mail.cc)] as [string, string]] : []),
     ["Subject", field(mail.subject)],
+    ...MIME_FIELDS,
   ];
 }
 
@@ -151,7 +216,7 @@ function headerBlock(fields: Array<[string, string]>): string {
 }
 
 function bodyText(mail: BridgeMail): string {
-  return mail.body.replace(/\r?\n/g, "\r\n");
+  return wellFormed(mail.body.replace(/\r?\n/g, "\r\n"));
 }
 
 function fullMessage(mail: BridgeMail): string {
@@ -167,7 +232,10 @@ function octetsOf(text: string): number {
 type FetchItem =
   | { kind: "UID" | "FLAGS" | "RFC822.SIZE" | "INTERNALDATE" }
   | { kind: "atom"; name: string; render: (mail: BridgeMail) => string }
-  | { kind: "literal"; name: string; render: (mail: BridgeMail) => string };
+  | { kind: "literal"; name: string; render: (mail: BridgeMail) => string; partial?: { start: number; length: number } };
+
+/** Partial items one FETCH may hold: each distinct one can repeat the whole message. */
+const MAX_PARTIALS = 10;
 
 /**
  * An IMAP nstring for a parenthesised structure (ENVELOPE). Empty is NIL. IMAP4rev1 quoted strings are 7-bit
@@ -228,12 +296,12 @@ export function envelopeAddresses(header: string): string {
 
 /**
  * RFC 3501 §7.4.2 ENVELOPE: date, subject, from, sender, reply-to, to, cc, bcc, in-reply-to, message-id.
- * The bridge mail model has no Cc or Message-ID yet, so those are NIL; sender and reply-to default to
+ * The bridge mail model has no Bcc or Message-ID, so those are NIL; sender and reply-to default to
  * from, as the RFC asks of servers when the headers are absent.
  */
 export function envelope(mail: BridgeMail): string {
   const from = envelopeAddresses(mail.from);
-  return `(${imapNString(dateHeader(mail))} ${imapNString(mail.subject)} ${from} ${from} ${from} ${envelopeAddresses(mail.to)} NIL NIL NIL NIL)`;
+  return `(${imapNString(dateHeader(mail))} ${imapNString(mail.subject)} ${from} ${from} ${from} ${envelopeAddresses(mail.to)} ${envelopeAddresses(mail.cc ?? "")} NIL NIL NIL)`;
 }
 
 /**
@@ -259,6 +327,10 @@ function bodySection(section: string): FetchItem | null {
   if (upper === "") return { kind: "literal", name: "BODY[]", render: fullMessage };
   if (upper === "HEADER") return { kind: "literal", name: "BODY[HEADER]", render: (mail) => headerBlock(headerFields(mail)) };
   if (upper === "TEXT") return { kind: "literal", name: "BODY[TEXT]", render: bodyText };
+  // A message that is not multipart has exactly one part, 1, which is its text (RFC 3501 §6.4.5). Clients
+  // that read BODYSTRUCTURE ask for the text by that number.
+  if (upper === "1") return { kind: "literal", name: "BODY[1]", render: bodyText };
+  if (upper === "1.MIME") return { kind: "literal", name: "BODY[1.MIME]", render: () => headerBlock(MIME_FIELDS) };
   const fields = /^HEADER\.FIELDS(\.NOT)?\s+\(([^()]*)\)$/i.exec(section);
   if (!fields) return null;
   const names = fields[2]!.trim().split(/\s+/).filter(Boolean);
@@ -277,7 +349,8 @@ function bodySection(section: string): FetchItem | null {
 /**
  * The FETCH item list: one item or a parenthesised list, plus the FAST macro. Returns null when any item is
  * unknown or malformed, so the client gets BAD instead of a response that silently lacks what it asked for.
- * Partial fetches (`BODY[]<0.1024>`) are refused: slicing octets could split a UTF-8 character.
+ * A partial fetch (`BODY[]<0.1024>`: first octet and count) is accepted on `BODY[...]` and `BODY.PEEK[...]`,
+ * at most MAX_PARTIALS of them.
  */
 export function parseFetchItems(spec: string): FetchItem[] | null {
   let text = spec.trim();
@@ -290,14 +363,19 @@ export function parseFetchItems(spec: string): FetchItem[] | null {
   const token = /\s*(BODY(?:\.PEEK)?\[([^\]]*)\](<[^>]*>)?|[A-Za-z0-9.]+)/iy;
   let match: RegExpExecArray | null;
   let consumed = 0;
+  let partials = 0;
   while (consumed < text.length && (match = token.exec(text))) {
     consumed = token.lastIndex;
     const word = match[1]!.toUpperCase();
     if (match[2] !== undefined) {
-      if (match[3] !== undefined) return null;
       const item = bodySection(match[2]);
-      if (!item) return null;
-      items.push(item);
+      if (item?.kind !== "literal") return null;
+      if (match[3] === undefined) items.push(item);
+      else {
+        const range = /^<(\d{1,10})\.([1-9]\d{0,9})>$/.exec(match[3]);
+        if (!range || ++partials > MAX_PARTIALS) return null;
+        items.push({ ...item, partial: { start: Number(range[1]), length: Number(range[2]) } });
+      }
     } else if (word === "UID" || word === "FLAGS" || word === "RFC822.SIZE" || word === "INTERNALDATE") {
       items.push({ kind: word });
     } else if (word === "FAST") {
@@ -336,16 +414,21 @@ function fetchResponse(mail: BridgeMail, index: number, items: FetchItem[]): str
   const done = new Set<string>(["UID"]);
   for (const item of items) {
     const name = item.kind === "literal" || item.kind === "atom" ? item.name : item.kind;
-    if (done.has(name)) continue;
-    done.add(name);
+    // Two ranges of one section are two different items.
+    const key = item.kind === "literal" && item.partial ? `${name}<${item.partial.start}.${item.partial.length}>` : name;
+    if (done.has(key)) continue;
+    done.add(key);
     if (item.kind === "FLAGS") current += ` FLAGS (${mail.seen ? "\\Seen" : ""})`;
     else if (item.kind === "RFC822.SIZE") current += ` RFC822.SIZE ${octetsOf(fullMessage(mail))}`;
     else if (item.kind === "INTERNALDATE") current += ` INTERNALDATE "${internalDate(mail)}"`;
     else if (item.kind === "atom") current += ` ${item.name} ${item.render(mail)}`;
     else if (item.kind === "literal") {
-      const literal = item.render(mail);
-      lines.push(`${current} ${item.name} {${octetsOf(literal)}}`);
-      current = literal;
+      const whole = item.render(mail);
+      // The reply names only the first octet; its {n} says how much there is (RFC 3501 §7.4.2).
+      const part = item.partial ? sliceOctets(whole, item.partial.start, item.partial.length) : null;
+      const origin = item.partial ? `<${item.partial.start}>` : "";
+      lines.push(`${current} ${item.name}${origin} {${part ? part.octets : octetsOf(whole)}}`);
+      current = part ? part.text : whole;
     }
   }
   lines.push(`${current})`);
@@ -374,27 +457,63 @@ function internalDay(mail: BridgeMail): string {
   return messageTime(mail) ? new Date(mail.at!).toISOString().slice(0, 10) : "1970-01-01";
 }
 
+/** One word of the SEARCH criteria. `paren` marks an unquoted `(` or `)`: a quoted one is just text. */
+type SearchWord = { value: string; paren: boolean };
+
+/** The criteria split into words and parentheses, or null when a word is malformed or there are too many. */
+function searchWords(criteria: string): SearchWord[] | null {
+  const words: SearchWord[] = [];
+  for (let text = criteria.trim(); text !== ""; ) {
+    if (words.length >= MAX_SEARCH_WORDS) return null;
+    if (text.startsWith("(") || text.startsWith(")")) {
+      words.push({ value: text[0]!, paren: true });
+      text = text.slice(1).trim();
+    } else if (text.startsWith('"')) {
+      const quoted = takeArgument(text, true);
+      if (!quoted) return null;
+      words.push({ value: quoted.value, paren: false });
+      text = quoted.rest;
+    } else {
+      // An atom cannot hold a parenthesis (RFC 3501 §9), so one ends the word.
+      const word = /^[^\s()]+/.exec(text)![0];
+      if (word.startsWith("{")) return null;
+      words.push({ value: word, paren: false });
+      text = text.slice(word.length).trim();
+    }
+  }
+  return words;
+}
+
 /**
  * The SEARCH criteria (RFC 3501 §6.4.4) as tests that must all pass: flag keys, sequence sets, UID, FROM, TO,
- * SUBJECT, BODY, TEXT, SINCE, BEFORE, ON and NOT. Null for anything else (OR, parentheses, literals, ...), so
- * the client gets BAD instead of a wrong answer. Text matching is a case-insensitive substring match.
+ * CC, BCC, SUBJECT, BODY, TEXT, HEADER, LARGER, SMALLER, KEYWORD, UNKEYWORD, SINCE, BEFORE, ON, their SENT
+ * forms, NOT, OR and parenthesised lists: every key of RFC 3501. Null for anything else, so the client gets
+ * BAD instead of a wrong answer. Text matching is a case-insensitive substring match. The word
+ * limit also bounds how deep NOT, OR and lists can nest.
  */
 function searchTests(criteria: string, maxUid: number, count: number): SearchTest[] | null {
-  const words: string[] = [];
-  for (let text = criteria.trim(); text !== ""; ) {
-    const word = takeArgument(text);
-    if (!word || words.length >= MAX_SEARCH_WORDS) return null;
-    words.push(word.value);
-    text = word.rest;
-  }
+  const words = searchWords(criteria);
+  if (!words) return null;
   let at = 0;
   const inSet = (set: string, max: number) => {
     const ranges = sequenceSet(set, max);
     return (value: number) => ranges.some(([low, high]) => value >= low && value <= high);
   };
   const next = (): SearchTest | null => {
-    const word = words[at++];
-    if (word === undefined) return null;
+    const token = words[at++];
+    if (token === undefined) return null;
+    if (token.paren) {
+      if (token.value !== "(") return null;
+      const group: SearchTest[] = [];
+      while (!(words[at]?.paren && words[at]!.value === ")")) {
+        const test = next();
+        if (!test) return null;
+        group.push(test);
+      }
+      at += 1;
+      return group.length > 0 ? (mail, seq) => group.every((test) => test(mail, seq)) : null;
+    }
+    const word = token.value;
     const key = word.toUpperCase();
     if (ALWAYS_TRUE.includes(key)) return () => true;
     if (NEVER_SET.includes(key)) return () => false;
@@ -404,28 +523,58 @@ function searchTests(criteria: string, maxUid: number, count: number): SearchTes
       const inner = next();
       return inner ? (mail, seq) => !inner(mail, seq) : null;
     }
+    if (key === "OR") {
+      const left = next();
+      const right = left ? next() : null;
+      return left && right ? (mail, seq) => left(mail, seq) || right(mail, seq) : null;
+    }
     if (SEQUENCE_SET.test(word)) {
       const has = inSet(word, count);
       return (_mail, seq) => has(seq);
     }
-    const value = words[at++];
-    if (value === undefined) return null;
+    const operand = words[at++];
+    if (operand === undefined || operand.paren) return null;
+    const value = operand.value;
     if (key === "UID") {
       if (!SEQUENCE_SET.test(value)) return null;
       const has = inSet(value, maxUid);
       return (mail) => has(mail.uid);
     }
-    if (key === "SINCE" || key === "BEFORE" || key === "ON") {
+    const date = /^(SENT)?(SINCE|BEFORE|ON)$/.exec(key);
+    if (date) {
       const day = searchDay(value);
       if (!day) return null;
-      if (key === "SINCE") return (mail) => internalDay(mail) >= day;
-      if (key === "BEFORE") return (mail) => internalDay(mail) < day;
-      return (mail) => internalDay(mail) === day;
+      // The SENT forms ask about the Date: header, which a message without a usable time does not have.
+      const sent = date[1] !== undefined;
+      return (mail) => {
+        if (sent && !messageTime(mail)) return false;
+        const own = internalDay(mail);
+        return date[2] === "SINCE" ? own >= day : date[2] === "BEFORE" ? own < day : own === day;
+      };
     }
-    const needle = value.toLowerCase();
+    if (key === "LARGER" || key === "SMALLER") {
+      if (!/^\d{1,10}$/.test(value)) return null;
+      const limit = Number(value);
+      return key === "LARGER" ? (mail) => octetsOf(fullMessage(mail)) > limit : (mail) => octetsOf(fullMessage(mail)) < limit;
+    }
+    // This read-only bridge sets no keywords.
+    if (key === "KEYWORD") return () => false;
+    if (key === "UNKEYWORD") return () => true;
+    let needle = value.toLowerCase();
     const holds = (text: string) => text.toLowerCase().includes(needle);
+    if (key === "HEADER") {
+      // HEADER <field-name> <string>: an empty string matches every message that has the field.
+      const text = words[at++];
+      if (text === undefined || text.paren) return null;
+      const name = needle;
+      needle = text.value.toLowerCase();
+      return (mail) => headerFields(mail).some(([field, content]) => field.toLowerCase() === name && holds(content));
+    }
     if (key === "FROM") return (mail) => holds(mail.from);
     if (key === "TO") return (mail) => holds(mail.to);
+    if (key === "CC") return (mail) => (mail.cc ? holds(mail.cc) : false);
+    // The messages served here carry no Bcc: header.
+    if (key === "BCC") return () => false;
     if (key === "SUBJECT") return (mail) => holds(mail.subject);
     if (key === "BODY") return (mail) => holds(mail.body);
     if (key === "TEXT") return (mail) => holds(fullMessage(mail));
@@ -459,6 +608,29 @@ function searchResponse(tag: string, messages: BridgeMail[], args: string, byUid
 }
 
 /**
+ * The untagged responses that take a client from `before` to `after`, two copies of one folder in UID order:
+ * EXPUNGE (highest sequence number first, so the lower ones stay valid), changed FLAGS, then EXISTS. Null when
+ * no responses can say it: the folder was renumbered, or a message appeared below one the client already has.
+ */
+export function folderUpdates(before: BridgeFolder, after: BridgeFolder): string[] | null {
+  if (before.uidvalidity !== after.uidvalidity) return null;
+  const remaining = new Set(after.messages.map((mail) => mail.uid));
+  const lines: string[] = [];
+  for (let i = before.messages.length - 1; i >= 0; i -= 1) {
+    if (!remaining.has(before.messages[i]!.uid)) lines.push(`* ${i + 1} EXPUNGE`);
+  }
+  const kept = before.messages.filter((mail) => remaining.has(mail.uid));
+  // Both are in UID order, so the messages the client has must be the first ones of the new copy.
+  if (kept.some((mail, i) => after.messages[i]!.uid !== mail.uid)) return null;
+  kept.forEach((mail, i) => {
+    const now = after.messages[i]!;
+    if (now.seen !== mail.seen) lines.push(`* ${i + 1} FETCH (UID ${now.uid} FLAGS (${now.seen ? "\\Seen" : ""}))`);
+  });
+  if (after.messages.length > kept.length) lines.push(`* ${after.messages.length} EXISTS`);
+  return lines;
+}
+
+/**
  * One client line in, zero or more server lines out.
  * LOGIN checks the local bridge password. It is not the Cumulus ID password and not the mailbox key.
  */
@@ -470,16 +642,32 @@ export function imapStep(
 ): string[] {
   // Nothing is answered after LOGOUT or a hang-up, not even to lines already sent behind it.
   if (session.closed) return [];
+  if (session.idle) {
+    // RFC 2177: the only thing a client may send while idling is DONE.
+    const { tag } = session.idle;
+    session.idle = undefined;
+    return [line.trim().toUpperCase() === "DONE" ? `${tag} OK IDLE` : `${tag} BAD expected DONE`];
+  }
   const parsed = parseImap(line);
   if (!parsed) return ["* BAD command"];
   const { tag, command, rest } = parsed;
-  if (command === "CAPABILITY") return ["* CAPABILITY IMAP4rev1 UNSELECT", `${tag} OK CAPABILITY`];
+  if (command === "CAPABILITY") {
+    const tls = session.starttls ? " STARTTLS LOGINDISABLED" : "";
+    return [`* CAPABILITY IMAP4rev1 IDLE UNSELECT SPECIAL-USE${tls}`, `${tag} OK CAPABILITY`];
+  }
+  if (command === "STARTTLS") {
+    if (session.starttls !== "required" || session.authed || rest !== "") return [`${tag} BAD STARTTLS not available`];
+    session.starttls = "begin";
+    return [`${tag} OK begin TLS negotiation now`];
+  }
   if (command === "NOOP") return [`${tag} OK NOOP`];
   if (command === "LOGOUT") {
     session.closed = true;
     return ["* BYE", `${tag} OK LOGOUT`];
   }
   if (command === "LOGIN") {
+    // RFC 3501 §6.2.3: the password is not even looked at on a connection that still has to be encrypted.
+    if (session.starttls) return [`${tag} NO [PRIVACYREQUIRED] STARTTLS first`];
     const user = takeArgument(rest);
     const offered = user ? takeArgument(user.rest) : null;
     if (!offered || offered.rest !== "") return [`${tag} BAD invalid LOGIN arguments`];
@@ -493,9 +681,12 @@ export function imapStep(
     return [`${tag} OK LOGIN`];
   }
   if (!session.authed) return [`${tag} NO login required`];
-  if (command === "LIST" || command === "LSUB") {
-    return [...folders.map((folder) => `* LIST () "/" ${quote(folder.name)}`), `${tag} OK LIST`];
+  if (command === "IDLE") {
+    if (rest !== "") return [`${tag} BAD invalid IDLE arguments`];
+    session.idle = { tag };
+    return ["+ idling"];
   }
+  if (command === "LIST" || command === "LSUB") return listResponse(tag, command, rest, folders);
   if (command === "SELECT" || command === "EXAMINE" || command === "STATUS") {
     const target = mailboxArgument(rest);
     const items = target && command === "STATUS" ? statusItems(target.rest) : null;

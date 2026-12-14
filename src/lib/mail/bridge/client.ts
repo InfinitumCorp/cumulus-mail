@@ -5,7 +5,7 @@
  * Runs on the user's computer under plain Node (type stripping), so: relative imports only, and nothing from
  * the server side of the app. It calls no write route.
  */
-import { imapStep, mailboxArgument, parseImap, type BridgeFolder, type BridgeMail, type ImapSession } from "./imap-core.ts";
+import { folderUpdates, imapStep, mailboxArgument, parseImap, type BridgeFolder, type BridgeMail, type ImapSession } from "./imap-core.ts";
 
 export const DEFAULT_SERVER = "https://mail.cumuluscloud.app";
 
@@ -62,9 +62,9 @@ const isUid = (value: unknown): value is number => Number.isSafeInteger(value) &
 function bridgeMail(value: unknown): BridgeMail | null {
   const mail = value as Partial<BridgeMail> | null;
   if (!mail || !isUid(mail.uid)) return null;
-  const { uid, subject, from, to, body, at } = mail;
+  const { uid, subject, from, to, cc, body, at } = mail;
   if (typeof subject !== "string" || typeof from !== "string" || typeof to !== "string" || typeof body !== "string") return null;
-  return { uid, subject, from, to, body, seen: mail.seen === true, bytes: Number(mail.bytes) || 0, at: typeof at === "string" ? at : undefined };
+  return { uid, subject, from, to, cc: typeof cc === "string" ? cc : undefined, body, seen: mail.seen === true, bytes: Number(mail.bytes) || 0, at: typeof at === "string" ? at : undefined };
 }
 
 /** The mailbox as the server has it, cached per folder and brought up to date on request. */
@@ -174,7 +174,8 @@ export type BridgeMailbox = ReturnType<typeof createBridgeMailbox>;
 /**
  * One IMAP connection: a line in, server lines out. SELECT, EXAMINE and STATUS refresh the folder first. Each
  * connection holds its own copy of what it selected, so neither a refresh made for another client nor its own
- * STATUS can shift the sequence numbers it is using. Feed lines one at a time, awaiting each.
+ * STATUS can shift the sequence numbers it is using. Feed lines one at a time, awaiting each. While the client
+ * idles, `poll()` brings its copy up to date and returns what to tell it.
  */
 export function bridgeConnection(mailbox: BridgeMailbox, password: string, report: (message: string) => void = () => {}) {
   const session: ImapSession = { authed: false, folder: null };
@@ -183,7 +184,7 @@ export function bridgeConnection(mailbox: BridgeMailbox, password: string, repor
   async function step(line: string): Promise<string[]> {
     const parsed = parseImap(line);
     // Nothing is asked of the server for a client that has not logged in.
-    if (session.authed && !session.closed && parsed && ["SELECT", "EXAMINE", "STATUS"].includes(parsed.command)) {
+    if (session.authed && !session.closed && !session.idle && parsed && ["SELECT", "EXAMINE", "STATUS"].includes(parsed.command)) {
       const status = parsed.command === "STATUS";
       const wanted = mailboxArgument(parsed.rest)?.name.toLowerCase();
       const index = BRIDGE_MAILBOXES.findIndex(([name]) => name.toLowerCase() === wanted);
@@ -211,6 +212,46 @@ export function bridgeConnection(mailbox: BridgeMailbox, password: string, repor
     return imapStep(session, line, password, folders);
   }
 
-  /** `session` is for the socket owner: whether the client has logged in, and whether to hang up. */
-  return Object.assign(step, { session: session as Readonly<ImapSession> });
+  async function poll(): Promise<string[]> {
+    const idle = session.idle;
+    const index = BRIDGE_MAILBOXES.findIndex(([name]) => name === session.folder);
+    if (!idle || session.closed || index < 0) return [];
+    const [name, id] = BRIDGE_MAILBOXES[index]!;
+    let failure: BridgeApiError | null = null;
+    try {
+      await mailbox.refresh(id);
+    } catch (error) {
+      failure = error instanceof BridgeApiError ? error : new BridgeApiError(0, "the folder could not be read");
+      report(`${name}: ${failure.message}`);
+    }
+    // DONE came while the server was being asked: nothing may follow the tagged answer unasked.
+    if (session.idle !== idle) return [];
+    if (failure?.status === 401 || failure?.status === 403) {
+      session.closed = true;
+      return [`* BYE ${failure.message}`];
+    }
+    // After a failed read the cache may hold only part of the changes: wait for a complete one.
+    const copy = failure ? null : mailbox.snapshot(id);
+    if (!copy) return [];
+    const fresh = { name, ...copy };
+    const updates = folderUpdates(folders[index]!, fresh);
+    if (!updates) {
+      session.closed = true;
+      return ["* BYE the folder changed too much, connect again"];
+    }
+    folders[index] = fresh;
+    return updates;
+  }
+
+  /** `session` is for the socket owner: whether the client has logged in or idles, and whether to hang up. */
+  /** Before the greeting: refuse LOGIN until STARTTLS. */
+  function requireTls(): void {
+    session.starttls = "required";
+  }
+  /** The socket is now read through TLS. */
+  function tlsStarted(): void {
+    session.starttls = undefined;
+  }
+
+  return Object.assign(step, { poll, requireTls, tlsStarted, session: session as Readonly<ImapSession> });
 }

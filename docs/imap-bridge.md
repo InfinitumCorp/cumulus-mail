@@ -114,8 +114,10 @@ refused, so the token goes nowhere else.
 `bridge/client.ts` serves INBOX, Sent, Drafts, Archive and Trash (not Quarantine, not custom folders). `SELECT`
 or `EXAMINE` brings the folder up to date (changes only, after the first read) and reports the server's
 UIDVALIDITY and UIDNEXT. `STATUS` (MESSAGES, RECENT, UIDNEXT, UIDVALIDITY, UNSEEN) refreshes a folder the same
-way without selecting it. `LOGIN` and mailbox names may be quoted (`\"` and `\\` escapes); `{n}` literals are
-not accepted.
+way without selecting it. `LOGIN` and mailbox names may be quoted (`\"` and `\\` escapes) or sent as `{n}`
+literals (also `SEARCH` words). The bridge answers `+` and reads exactly `n` octets; before login only `LOGIN`
+gets the `+`, and `APPEND` never does. A literal may not hold CR, LF or NUL, a command with its literals may not
+pass 64 KB, and non-synchronizing `{n+}` literals close the connection.
 
 Connection limits (`bridge/local-server.ts`): 20 connections at once; a client has one minute to log in; an idle
 client is dropped after 30 minutes; the third wrong password, `LOGOUT` or a line over 64 KB closes the
@@ -127,11 +129,40 @@ Each connection keeps the copy it selected until it selects again. A rate limit 
 the server cannot be reached the last copy is served; a refused token serves nothing. The cache is in memory.
 
 `SEARCH` and `UID SEARCH` run on the connection's copy: `ALL`, the flag keys, sequence sets, `UID`, `FROM`,
-`TO`, `SUBJECT`, `BODY`, `TEXT` (case-insensitive substring), `SINCE`, `BEFORE`, `ON` and `NOT`. `OR`,
-parentheses, other keys and `{n}` literals get `BAD`; a charset other than US-ASCII or UTF-8 gets
-`NO [BADCHARSET]`. `CHECK`, `CLOSE` and `UNSELECT` work; `CLOSE` expunges nothing.
+`TO`, `CC`, `SUBJECT`, `BODY`, `TEXT`, `HEADER` (case-insensitive substring), `LARGER`, `SMALLER`, `SINCE`,
+`BEFORE`, `ON`, `SENTSINCE`, `SENTBEFORE`, `SENTON`, `NOT`, `OR` and parenthesised lists (at most 50 words and
+parentheses). `BCC` and `KEYWORD` match nothing, as no served message has either. Other keys get `BAD`; a charset other than US-ASCII
+or UTF-8 gets `NO [BADCHARSET]`. `CHECK`, `CLOSE` and `UNSELECT` work; `CLOSE` expunges nothing.
 
-Missing for real desktop clients: STARTTLS, `IDLE`, literals, `OR` in `SEARCH`, keychain storage.
+Each message is served as one `text/plain; charset=UTF-8` part with `MIME-Version`, `Content-Type` and
+`Content-Transfer-Encoding` headers. `BODY[1]` is its text and `BODY[1.MIME]` its MIME headers; other part numbers
+get `BAD`. Header values are sent as raw UTF-8, not as RFC 2047 encoded-words (`ENVELOPE` does encode them).
+
+`FETCH` takes partial ranges (`BODY[]<0.1024>`, `BODY.PEEK[TEXT]<1024.1024>`), which clients use to download
+large messages in pieces. Ranges count octets, so a piece may end inside a UTF-8 character; the next piece
+starts with the rest of it. A range past the end returns an empty literal. At most 10 ranges per command.
+
+`IDLE` (RFC 2177) brings the selected folder up to date every 30 seconds and reports `EXPUNGE`, changed
+`FLAGS` and `EXISTS` until `DONE`. It polls `/api/bridge/sync`; the server's long poll (below) is not used yet. A
+failed poll is skipped, a refused token closes the connection, and so does a folder that was renumbered.
+
+`LIST` and `LSUB` honour the reference and pattern (`*`, `%`, and the empty pattern for the delimiter). `LIST` marks
+Sent, Drafts, Archive and Trash with their RFC 6154 special-use flags, so a client maps them to its own folders.
+
+`STARTTLS` is off unless both `MAIL_BRIDGE_TLS_CERT` and `MAIL_BRIDGE_TLS_KEY` name PEM files. With them the bridge
+advertises `STARTTLS LOGINDISABLED`, answers `LOGIN` with `NO [PRIVACYREQUIRED]` until the connection is encrypted
+(TLS 1.2 or later), and hangs up on anything sent in the clear behind `STARTTLS`. Without them the connection stays
+unencrypted on 127.0.0.1. The bridge does not make a certificate itself; a self-signed one can be made with OpenSSL,
+then trusted in the mail client:
+
+```
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 825 \
+  -subj /CN=localhost -addext subjectAltName=DNS:localhost,IP:127.0.0.1 \
+  -keyout bridge-key.pem -out bridge-cert.pem
+chmod 600 bridge-key.pem
+```
+
+Missing for real desktop clients: a certificate generated on install, keychain storage.
 
 ## What phase 2 added (server side)
 
