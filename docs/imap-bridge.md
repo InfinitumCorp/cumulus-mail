@@ -107,6 +107,27 @@ replaced by a short notice (the server cannot open it); OpenPGP armor is passed 
 MAIL_BRIDGE_PASSWORD=... MAIL_BRIDGE_TOKEN=cmb_... node bridge/cumulus-bridge.mjs
 ```
 
+So that neither secret sits in a shell history or a start-up script, `MAIL_BRIDGE_PASSWORD_COMMAND` and
+`MAIL_BRIDGE_TOKEN_COMMAND` can name a command that prints it, such as the system keychain's. The command runs once
+at start in the system shell, the first line it prints is the secret, and it has 60 seconds. Setting both a variable
+and its `_COMMAND` is refused. Store each secret once (the tool asks for it), then start the bridge:
+
+```
+# macOS (Keychain)
+security add-generic-password -a "$USER" -s cumulus-bridge-token -w
+security add-generic-password -a "$USER" -s cumulus-bridge-password -w
+MAIL_BRIDGE_TOKEN_COMMAND='security find-generic-password -s cumulus-bridge-token -w' \
+MAIL_BRIDGE_PASSWORD_COMMAND='security find-generic-password -s cumulus-bridge-password -w' \
+  node bridge/cumulus-bridge.mjs
+
+# Linux (Secret Service, package libsecret-tools)
+secret-tool store --label='Cumulus bridge token' service cumulus-bridge account token
+secret-tool store --label='Cumulus bridge password' service cumulus-bridge account password
+MAIL_BRIDGE_TOKEN_COMMAND='secret-tool lookup service cumulus-bridge account token' \
+MAIL_BRIDGE_PASSWORD_COMMAND='secret-tool lookup service cumulus-bridge account password' \
+  node bridge/cumulus-bridge.mjs
+```
+
 `MAIL_BRIDGE_URL` picks the server (default `https://mail.cumuluscloud.app`; Russia sets
 `https://ru.mail.cumuluscloud.app`). It must be HTTPS, except a loopback development server, and redirects are
 refused, so the token goes nowhere else.
@@ -154,23 +175,33 @@ failed poll is skipped, a refused token closes the connection, and so does a fol
 be kept, and `UNSEEN` names the first unread message. As RFC 3501 requires, one that fails leaves no mailbox
 selected.
 
+Every served folder counts as subscribed: `SUBSCRIBE` is accepted and changes nothing, `UNSUBSCRIBE` gets `NO`.
+`AUTHENTICATE` gets `NO` (no SASL mechanism is offered; clients use `LOGIN`). Header names in
+`BODY[HEADER.FIELDS (...)]` may be quoted.
+
 `LIST` and `LSUB` honour the reference and pattern (`*`, `%`, and the empty pattern for the delimiter). `LIST` marks
 Sent, Drafts, Archive and Trash with their RFC 6154 special-use flags, so a client maps them to its own folders.
 
 `STARTTLS` is off unless both `MAIL_BRIDGE_TLS_CERT` and `MAIL_BRIDGE_TLS_KEY` name PEM files. With them the bridge
 advertises `STARTTLS LOGINDISABLED`, answers `LOGIN` with `NO [PRIVACYREQUIRED]` until the connection is encrypted
 (TLS 1.2 or later), and hangs up on anything sent in the clear behind `STARTTLS`. Without them the connection stays
-unencrypted on 127.0.0.1. The bridge does not make a certificate itself; a self-signed one can be made with OpenSSL,
-then trusted in the mail client:
+unencrypted on 127.0.0.1.
+
+The simplest way to turn it on is `MAIL_BRIDGE_TLS_DIR`, a folder of your own such as `~/.cumulus-bridge`:
 
 ```
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 825 \
-  -subj /CN=localhost -addext subjectAltName=DNS:localhost,IP:127.0.0.1 \
-  -keyout bridge-key.pem -out bridge-cert.pem
-chmod 600 bridge-key.pem
+MAIL_BRIDGE_TLS_DIR="$HOME/.cumulus-bridge" MAIL_BRIDGE_PASSWORD=... MAIL_BRIDGE_TOKEN=cmb_... node bridge/cumulus-bridge.mjs
 ```
 
-Missing for real desktop clients: a certificate generated on install, keychain storage.
+On the first start the bridge uses the installed `openssl` to make `bridge-cert.pem` and `bridge-key.pem` there (RSA 2048,
+825 days, for `localhost`, `127.0.0.1` and `::1` only, not a certificate authority; the key is readable by you alone),
+and reuses them afterwards. It prints the SHA-256 fingerprint at each start: compare it with what the mail client shows
+before trusting the certificate. Existing files are never overwritten. When the certificate expires, or if only one of
+the two files is left, move them away and start again to make a new pair, then trust that one. Without `openssl`
+(usual on Windows) name your own files with `MAIL_BRIDGE_TLS_CERT` and `MAIL_BRIDGE_TLS_KEY`; setting both ways is
+refused.
+
+Not yet tried with a real desktop client.
 
 ## What phase 2 added (server side)
 
