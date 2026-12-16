@@ -444,6 +444,48 @@ test("a mailbox paused during a batch sends nothing more; the rows already claim
   assert.equal(new Set(sends).size, 3);
 });
 
+test("a failing bounce notice or delivery line does not stop the run or leave rows claimed", async (t) => {
+  const { db } = harness;
+  const { enqueueOutbound } = await import("./queue.ts");
+  const ada = profile("ob-followup", "followup.ob@cumuluscloud.app", "Ada");
+  await openMailbox(db, "ob-followup", ada);
+  for (const [id, recipient] of [["f-1", "gone@example.org"], ["f-2", "bea@example.org"]] as const) {
+    await enqueueOutbound(db, "ob-followup", { messageId: id, from: ada.email, recipient, raw: "Subject: x\r\n\r\ny\r\n" });
+  }
+  // Every read of the Sent copy fails, which both follow-up steps need.
+  let failed = 0;
+  const broken: typeof db = {
+    ...db,
+    query: async <T>(text: string, params?: unknown[]) => {
+      if (/from cumulus_mail\.messages\b/.test(text)) {
+        failed += 1;
+        throw new Error("database went away");
+      }
+      return db.query<T>(text, params);
+    },
+  };
+  const relay: OutboundTransport = {
+    name: "relay",
+    async send(envelope) {
+      return envelope.to.map((recipient) =>
+        recipient.startsWith("gone")
+          ? { recipient, ok: false as const, permanent: true, status: "5.1.1", detail: "550 no such user" }
+          : { recipient, ok: true as const, detail: "250 ok" },
+      );
+    },
+  };
+  const logged = t.mock.method(console, "error", () => {});
+  assert.deepEqual(await processOutboundQueue(broken, { transport: relay, dkim: null }, { tenantId: "ob-followup" }), { sent: 1, retried: 0, bounced: 1 });
+  assert.ok(failed >= 2);
+  assert.ok(logged.mock.calls.length >= 2);
+  assert.ok(logged.mock.calls.every((call) => !String(call.arguments[0]).includes("@")));
+  const rows = await db.query<{ status: string }>(
+    `select status from cumulus_mail.outbound_queue where tenant_id = $1 order by status`,
+    ["ob-followup"],
+  );
+  assert.deepEqual(rows.map((row) => row.status), ["failed", "sent"]);
+});
+
 test("Workers dial SMTP with cloudflare:sockets; Node hosts with node:net/node:tls", async () => {
   const { defaultDial } = await import("./config.ts");
   const { dialCloudflare } = await import("./cf-socket.ts");
