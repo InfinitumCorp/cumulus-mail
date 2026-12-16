@@ -167,6 +167,10 @@ encoded: addresses go out unchanged, and `SEARCH` matches the decoded text.
 large messages in pieces. Ranges count octets, so a piece may end inside a UTF-8 character; the next piece
 starts with the rest of it. A range past the end returns an empty literal. At most 10 ranges per command.
 
+`NOOP` and `CHECK` bring the selected folder up to date too and report the same changes, so a client that does not
+idle still sees new mail. If the server cannot be reached they answer `OK` with no changes; a refused token closes the
+connection.
+
 `IDLE` (RFC 2177) brings the selected folder up to date every 30 seconds and reports `EXPUNGE`, changed
 `FLAGS` and `EXISTS` until `DONE`. It polls `/api/bridge/sync`; the server's long poll (below) is not used yet. A
 failed poll is skipped, a refused token closes the connection, and so does a folder that was renumbered.
