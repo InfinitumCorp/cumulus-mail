@@ -172,7 +172,8 @@ export function createBridgeMailbox(options: ApiOptions) {
 export type BridgeMailbox = ReturnType<typeof createBridgeMailbox>;
 
 /**
- * One IMAP connection: a line in, server lines out. SELECT, EXAMINE and STATUS refresh the folder first. Each
+ * One IMAP connection: a line in, server lines out. SELECT, EXAMINE and STATUS refresh the folder first, as do NOOP
+ * and CHECK for the selected one. Each
  * connection holds its own copy of what it selected, so neither a refresh made for another client nor its own
  * STATUS can shift the sequence numbers it is using. Feed lines one at a time, awaiting each. While the client
  * idles, `poll()` brings its copy up to date and returns what to tell it.
@@ -183,6 +184,13 @@ export function bridgeConnection(mailbox: BridgeMailbox, password: string, repor
 
   async function step(line: string): Promise<string[]> {
     const parsed = parseImap(line);
+    // NOOP and CHECK are how a client that does not idle asks for news (RFC 3501 §6.1.2).
+    if (session.authed && !session.closed && !session.idle && parsed && ["NOOP", "CHECK"].includes(parsed.command)) {
+      const updates = await catchUp();
+      // After a BYE there is nothing more to answer.
+      if (session.closed) return updates;
+      return [...updates, ...imapStep(session, line, password, folders)];
+    }
     // Nothing is asked of the server for a client that has not logged in.
     if (session.authed && !session.closed && !session.idle && parsed && ["SELECT", "EXAMINE", "STATUS"].includes(parsed.command)) {
       const status = parsed.command === "STATUS";
@@ -212,10 +220,13 @@ export function bridgeConnection(mailbox: BridgeMailbox, password: string, repor
     return imapStep(session, line, password, folders);
   }
 
-  async function poll(): Promise<string[]> {
-    const idle = session.idle;
+  /**
+   * Bring the copy of the selected mailbox up to date and return the untagged responses that say what changed.
+   * `unwanted` is asked once the server has answered: if so, the copy and the client are left as they were.
+   */
+  async function catchUp(unwanted: () => boolean = () => false): Promise<string[]> {
     const index = BRIDGE_MAILBOXES.findIndex(([name]) => name === session.folder);
-    if (!idle || session.closed || index < 0) return [];
+    if (index < 0) return [];
     const [name, id] = BRIDGE_MAILBOXES[index]!;
     let failure: BridgeApiError | null = null;
     try {
@@ -224,8 +235,7 @@ export function bridgeConnection(mailbox: BridgeMailbox, password: string, repor
       failure = error instanceof BridgeApiError ? error : new BridgeApiError(0, "the folder could not be read");
       report(`${name}: ${failure.message}`);
     }
-    // DONE came while the server was being asked: nothing may follow the tagged answer unasked.
-    if (session.idle !== idle) return [];
+    if (unwanted()) return [];
     if (failure?.status === 401 || failure?.status === 403) {
       session.closed = true;
       return [`* BYE ${failure.message}`];
@@ -241,6 +251,13 @@ export function bridgeConnection(mailbox: BridgeMailbox, password: string, repor
     }
     folders[index] = fresh;
     return updates;
+  }
+
+  async function poll(): Promise<string[]> {
+    const idle = session.idle;
+    if (!idle || session.closed) return [];
+    // DONE came while the server was being asked: nothing may follow the tagged answer unasked.
+    return catchUp(() => session.idle !== idle);
   }
 
   /** `session` is for the socket owner: whether the client has logged in or idles, and whether to hang up. */

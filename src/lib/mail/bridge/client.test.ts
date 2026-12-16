@@ -212,3 +212,34 @@ test("bridge client: while idling, poll() reports expunged, read and new mail un
     await harness.close();
   }
 });
+
+test("bridge client: NOOP and CHECK report changes to the selected folder, for a client that does not idle", async () => {
+  const { harness, add, mailbox, calls, fail } = await setup();
+  try {
+    for (const id of ["m1", "m2"]) await add(id);
+    const step = bridgeConnection(mailbox, PASSWORD);
+    assert.deepEqual(await step("a NOOP"), ["a OK NOOP"]);
+    await step(`b LOGIN bridge ${PASSWORD}`);
+    assert.deepEqual(await step("c NOOP"), ["c OK NOOP"]);
+    assert.deepEqual(calls, [], "with nothing selected the server is not asked");
+    await step("d SELECT INBOX");
+
+    await add("m3");
+    assert.deepEqual(await step("e NOOP"), ["* 3 EXISTS", "e OK NOOP"]);
+    assert.match((await step("f FETCH 3 (UID)"))[0]!, /UID 3\)/);
+    await expungeMessage(harness.db, TENANT, "inbox", "m1");
+    assert.deepEqual(await step("g CHECK"), ["* 1 EXPUNGE", "g OK CHECK"]);
+
+    await add("m4");
+    fail.status = 500;
+    assert.deepEqual(await step("h NOOP"), ["h OK NOOP"], "offline, the copy stays as it was");
+    fail.status = 0;
+    assert.deepEqual(await step("i NOOP"), ["* 3 EXISTS", "i OK NOOP"]);
+
+    fail.status = 401;
+    assert.deepEqual(await step("j NOOP"), ["* BYE the server answered 401"]);
+    assert.equal(step.session.closed, true);
+  } finally {
+    await harness.close();
+  }
+});
