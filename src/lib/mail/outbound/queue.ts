@@ -162,14 +162,19 @@ export async function processOutboundQueue(
     const tenantId = row.tenant_id;
     // The whole batch was claimed at once, and the rows before this one may have taken longer than
     // STALE_SENDING_MS against a slow relay. Renew the claim as this row's send begins; if another run
-    // has taken it over meanwhile (or its mailbox closed), it is no longer ours to send.
-    const still = await db.query(
-      `update cumulus_mail.outbound_queue set updated_at = $4
+    // has taken it over meanwhile (or its mailbox closed), it is no longer ours to send. A mailbox paused
+    // since the claim sends nothing more: its row goes back in the queue, unsent.
+    const still = await db.query<{ status: string }>(
+      `update cumulus_mail.outbound_queue set updated_at = $4,
+         status = case when exists (
+           select 1 from cumulus_mail.outbound_pauses p
+            where p.tenant_id = outbound_queue.tenant_id and p.paused_until > $4::timestamptz
+         ) then 'queued' else 'sending' end
        where tenant_id = $1 and id = $2 and status = 'sending' and updated_at = $3
-       returning id`,
+       returning status`,
       [tenantId, row.id, now.toISOString(), new Date(now.getTime() + (Date.now() - startedAt)).toISOString()],
     );
-    if (!still.length) continue;
+    if (still[0]?.status !== "sending") continue;
     let recipient = "";
     let result: RecipientResult | undefined;
     try {
