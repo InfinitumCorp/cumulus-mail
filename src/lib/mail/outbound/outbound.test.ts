@@ -352,6 +352,66 @@ test("two runs at the same time send a queued row once; a row stuck mid-send is 
   assert.deepEqual(sent, ["bea@example.org", "cy@example.org"]);
 });
 
+test("a long batch does not send rows twice: each is re-claimed just before it is sent", async (t) => {
+  const { db } = harness;
+  const { enqueueOutbound, STALE_SENDING_MS } = await import("./queue.ts");
+  const ada = profile("ob-batch", "batch.ob@cumuluscloud.app", "Ada");
+  await openMailbox(db, "ob-batch", ada);
+  const base = Date.now();
+  let elapsed = 0;
+  t.mock.method(Date, "now", () => base + elapsed);
+  const enqueue = async (ids: string[]) => {
+    for (const id of ids) {
+      await enqueueOutbound(db, "ob-batch", { messageId: id, from: ada.email, recipient: `${id}@example.org`, raw: "Subject: x\r\n\r\ny\r\n" }, new Date(base));
+    }
+  };
+  const sends: string[] = [];
+  let during: (() => Promise<void>) | null = null;
+  const relay: OutboundTransport = {
+    name: "relay",
+    async send(envelope) {
+      sends.push(envelope.to[0]!);
+      await during?.();
+      return envelope.to.map((recipient) => ({ recipient, ok: true as const, detail: "250 ok" }));
+    },
+  };
+  const config: OutboundConfig = { transport: relay, dkim: null };
+  const run = (at: number) => processOutboundQueue(db, config, { tenantId: "ob-batch", now: new Date(at) });
+
+  // The first send takes longer than the stale window, so another run takes over the rest of the batch.
+  await enqueue(["slow-1", "slow-2"]);
+  let other: Awaited<ReturnType<typeof run>> | undefined;
+  during = async () => {
+    during = null;
+    elapsed = STALE_SENDING_MS + 1000;
+    other = await run(base + elapsed);
+  };
+  const first = await run(base);
+  const [inFlight, waiting] = [sends[0]!, sends.find((to) => to !== sends[0])!];
+  // The one in flight may go twice (a crash looks the same); the one still waiting must not.
+  assert.equal(sends.filter((to) => to === waiting).length, 1);
+  assert.equal(sends.filter((to) => to === inFlight).length, 2);
+  assert.equal(other?.sent, 2);
+  assert.equal(first.sent, 1);
+
+  // A row reached late in a slow batch is stamped afresh, so it is not stale while it is being sent.
+  elapsed = 0;
+  sends.length = 0;
+  await enqueue(["late-1", "late-2"]);
+  let overlapping: Awaited<ReturnType<typeof run>> | undefined;
+  during = async () => {
+    if (sends.length === 1) {
+      elapsed = STALE_SENDING_MS - 1000;
+      return;
+    }
+    during = null;
+    overlapping = await run(base + STALE_SENDING_MS + 1000);
+  };
+  assert.equal((await run(base)).sent, 2);
+  assert.deepEqual(overlapping, { sent: 0, retried: 0, bounced: 0 });
+  assert.equal(sends.length, 2);
+});
+
 test("Workers dial SMTP with cloudflare:sockets; Node hosts with node:net/node:tls", async () => {
   const { defaultDial } = await import("./config.ts");
   const { dialCloudflare } = await import("./cf-socket.ts");

@@ -12,7 +12,7 @@ import type { RecipientResult } from "./transport.ts";
 
 export const QUEUED = "Queued for delivery by SMTP.";
 
-/** A row left in 'sending' this long (the sender crashed) is picked up again. */
+/** A row left in 'sending' this long (the sender crashed) is picked up again. Counted from when its own send began. */
 export const STALE_SENDING_MS = 10 * 60_000;
 
 export type QueuePolicy = {
@@ -131,6 +131,7 @@ export async function processOutboundQueue(
 ): Promise<QueueReport> {
   const policy = { ...DEFAULT_POLICY, ...options.policy };
   const now = options.now ?? new Date();
+  const startedAt = Date.now();
   const params: unknown[] = [now.toISOString(), policy.limit];
   if (options.tenantId) params.push(options.tenantId);
   // Claim rows atomically (status -> 'sending') so a save and the scheduled job running at the same
@@ -159,6 +160,16 @@ export async function processOutboundQueue(
   const report: QueueReport = { sent: 0, retried: 0, bounced: 0 };
   for (const row of rows) {
     const tenantId = row.tenant_id;
+    // The whole batch was claimed at once, and the rows before this one may have taken longer than
+    // STALE_SENDING_MS against a slow relay. Renew the claim as this row's send begins; if another run
+    // has taken it over meanwhile (or its mailbox closed), it is no longer ours to send.
+    const still = await db.query(
+      `update cumulus_mail.outbound_queue set updated_at = $4
+       where tenant_id = $1 and id = $2 and status = 'sending' and updated_at = $3
+       returning id`,
+      [tenantId, row.id, now.toISOString(), new Date(now.getTime() + (Date.now() - startedAt)).toISOString()],
+    );
+    if (!still.length) continue;
     let recipient = "";
     let result: RecipientResult | undefined;
     try {
