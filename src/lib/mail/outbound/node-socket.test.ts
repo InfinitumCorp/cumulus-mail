@@ -136,3 +136,68 @@ test("STARTTLS refuses a server whose certificate is not trusted", async (t) => 
   await assert.rejects(smtp.startTls(), /self[- ]signed|certificate/i);
   assert.equal(upgraded, false, "no secure session was established with the untrusted server");
 });
+
+/**
+ * STARTTLS to a relay given as an IP address: the certificate is checked against that address, so one issued
+ * for it is accepted and one for another name ("localhost") is not. Trusted roots are read when Node starts,
+ * so the client runs in a child process that trusts the two test certificates.
+ */
+test("STARTTLS to an IP address checks the certificate against that address", async (t) => {
+  const { spawn, spawnSync } = await import("node:child_process");
+  const { mkdtempSync, readFileSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { TLSSocket } = await import("node:tls");
+  const dir = mkdtempSync(join(tmpdir(), "smtp-tls-ip-"));
+  const make = (name: string, altName: string) => {
+    const made = spawnSync("openssl", [
+      "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=relay.test",
+      "-addext", `subjectAltName=${altName}`,
+      "-keyout", join(dir, `${name}.key`), "-out", join(dir, `${name}.pem`),
+    ], { stdio: "ignore" });
+    return made.status === 0 ? { key: readFileSync(join(dir, `${name}.key`)), cert: readFileSync(join(dir, `${name}.pem`)) } : null;
+  };
+  const forAddress = make("address", "IP:127.0.0.1");
+  const forName = make("name", "DNS:localhost");
+  if (!forAddress || !forName) {
+    t.skip("openssl is not available");
+    return;
+  }
+  const roots = join(dir, "roots.pem");
+  writeFileSync(roots, Buffer.concat([forAddress.cert, forName.cert]));
+
+  const client = `
+    const { dialNode } = await import(${JSON.stringify(new URL("./node-socket.ts", import.meta.url).href)});
+    const smtp = await dialNode("127.0.0.1", Number(process.env.RELAY_PORT), false);
+    await smtp.readLine();
+    await smtp.write("STARTTLS\\r\\n");
+    await smtp.readLine();
+    try { await smtp.startTls(); console.log("accepted"); }
+    catch (error) { console.log(error.code); }
+    process.exit(0);
+  `;
+  const upgrade = (identity: { key: Buffer; cert: Buffer }) => {
+    script = (peer) => {
+      peer.on("error", () => undefined);
+      peer.write("220 ready\r\n");
+      peer.once("data", () => {
+        peer.write("220 go ahead\r\n", () => {
+          new TLSSocket(peer, { isServer: true, ...identity }).on("error", () => undefined);
+        });
+      });
+    };
+    return new Promise<string>((resolve, reject) => {
+      const child = spawn(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", client], {
+        env: { ...process.env, NODE_EXTRA_CA_CERTS: roots, RELAY_PORT: String(port) },
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 20_000,
+      });
+      let out = "";
+      child.stdout.on("data", (data) => (out += data));
+      child.on("error", reject);
+      child.on("close", () => resolve(out.trim()));
+    });
+  };
+  assert.equal(await upgrade(forAddress), "accepted");
+  assert.equal(await upgrade(forName), "ERR_TLS_CERT_ALTNAME_INVALID");
+});
