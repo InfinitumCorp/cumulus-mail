@@ -12,7 +12,7 @@ import type { RecipientResult } from "./transport.ts";
 
 export const QUEUED = "Queued for delivery by SMTP.";
 
-/** A row left in 'sending' this long (the sender crashed) is picked up again. */
+/** A row left in 'sending' this long (the sender crashed) is picked up again. Counted from when its own send began. */
 export const STALE_SENDING_MS = 10 * 60_000;
 
 export type QueuePolicy = {
@@ -131,6 +131,7 @@ export async function processOutboundQueue(
 ): Promise<QueueReport> {
   const policy = { ...DEFAULT_POLICY, ...options.policy };
   const now = options.now ?? new Date();
+  const startedAt = Date.now();
   const params: unknown[] = [now.toISOString(), policy.limit];
   if (options.tenantId) params.push(options.tenantId);
   // Claim rows atomically (status -> 'sending') so a save and the scheduled job running at the same
@@ -159,6 +160,21 @@ export async function processOutboundQueue(
   const report: QueueReport = { sent: 0, retried: 0, bounced: 0 };
   for (const row of rows) {
     const tenantId = row.tenant_id;
+    // The whole batch was claimed at once, and the rows before this one may have taken longer than
+    // STALE_SENDING_MS against a slow relay. Renew the claim as this row's send begins; if another run
+    // has taken it over meanwhile (or its mailbox closed), it is no longer ours to send. A mailbox paused
+    // since the claim sends nothing more: its row goes back in the queue, unsent.
+    const still = await db.query<{ status: string }>(
+      `update cumulus_mail.outbound_queue set updated_at = $4,
+         status = case when exists (
+           select 1 from cumulus_mail.outbound_pauses p
+            where p.tenant_id = outbound_queue.tenant_id and p.paused_until > $4::timestamptz
+         ) then 'queued' else 'sending' end
+       where tenant_id = $1 and id = $2 and status = 'sending' and updated_at = $3
+       returning status`,
+      [tenantId, row.id, now.toISOString(), new Date(now.getTime() + (Date.now() - startedAt)).toISOString()],
+    );
+    if (still[0]?.status !== "sending") continue;
     let recipient = "";
     let result: RecipientResult | undefined;
     try {
@@ -182,7 +198,7 @@ export async function processOutboundQueue(
       report.sent += 1;
       metric("mail.outbound.result", { outcome: "sent", attempts });
       await finish(db, row, "sent", attempts, null);
-      await updateHop(db, tenantId, row.message_id, recipient, `Sent by SMTP. ${result.detail}`.slice(0, 300));
+      await followUp("delivery_line", () => updateHop(db, tenantId, row.message_id, recipient, `Sent by SMTP. ${result.detail}`.slice(0, 300)));
       continue;
     }
     const failure = result && !result.ok ? result : { permanent: false, status: "4.0.0", detail: "No reply for this recipient" };
@@ -193,8 +209,8 @@ export async function processOutboundQueue(
       // server that was down for a while does not get the address suppressed.
       const status = failure.status;
       await finish(db, row, "failed", attempts, failure.detail);
-      await recordBounce(db, tenantId, { recipient, action: "failed", status, diagnostic: failure.detail }, row.message_id);
-      await updateHop(db, tenantId, row.message_id, recipient, `Bounced (${status}). ${failure.detail}`.slice(0, 300));
+      await followUp("bounce_notice", () => recordBounce(db, tenantId, { recipient, action: "failed", status, diagnostic: failure.detail }, row.message_id));
+      await followUp("delivery_line", () => updateHop(db, tenantId, row.message_id, recipient, `Bounced (${status}). ${failure.detail}`.slice(0, 300)));
       continue;
     }
     report.retried += 1;
@@ -207,9 +223,23 @@ export async function processOutboundQueue(
        where tenant_id = $1 and id = $2 and status = 'sending'`,
       [tenantId, row.id, attempts, next.toISOString(), failure.detail.slice(0, 500)],
     );
-    await updateHop(db, tenantId, row.message_id, recipient, `Retrying after ${failure.status}. Next try ${next.toISOString()}.`);
+    await followUp("delivery_line", () => updateHop(db, tenantId, row.message_id, recipient, `Retrying after ${failure.status}. Next try ${next.toISOString()}.`));
   }
   return report;
+}
+
+/**
+ * Bookkeeping after a row's outcome is saved. A failure here must not stop the run (the other claimed rows
+ * would wait in 'sending') or fail the save that started it, after its mail has already gone out. Logged
+ * with the error type only: no addresses or message text.
+ */
+async function followUp(step: "delivery_line" | "bounce_notice", run: () => Promise<unknown>): Promise<void> {
+  try {
+    await run();
+  } catch (error) {
+    const kind = error instanceof Error ? error.name : "Error";
+    console.error(JSON.stringify({ event: "mail.outbound.followup_failed", step, error: kind }));
+  }
 }
 
 async function finish(db: MailQuery, row: Row, status: "sent" | "failed", attempts: number, error: string | null): Promise<void> {

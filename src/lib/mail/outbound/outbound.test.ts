@@ -352,6 +352,140 @@ test("two runs at the same time send a queued row once; a row stuck mid-send is 
   assert.deepEqual(sent, ["bea@example.org", "cy@example.org"]);
 });
 
+test("a long batch does not send rows twice: each is re-claimed just before it is sent", async (t) => {
+  const { db } = harness;
+  const { enqueueOutbound, STALE_SENDING_MS } = await import("./queue.ts");
+  const ada = profile("ob-batch", "batch.ob@cumuluscloud.app", "Ada");
+  await openMailbox(db, "ob-batch", ada);
+  const base = Date.now();
+  let elapsed = 0;
+  t.mock.method(Date, "now", () => base + elapsed);
+  const enqueue = async (ids: string[]) => {
+    for (const id of ids) {
+      await enqueueOutbound(db, "ob-batch", { messageId: id, from: ada.email, recipient: `${id}@example.org`, raw: "Subject: x\r\n\r\ny\r\n" }, new Date(base));
+    }
+  };
+  const sends: string[] = [];
+  let during: (() => Promise<void>) | null = null;
+  const relay: OutboundTransport = {
+    name: "relay",
+    async send(envelope) {
+      sends.push(envelope.to[0]!);
+      await during?.();
+      return envelope.to.map((recipient) => ({ recipient, ok: true as const, detail: "250 ok" }));
+    },
+  };
+  const config: OutboundConfig = { transport: relay, dkim: null };
+  const run = (at: number) => processOutboundQueue(db, config, { tenantId: "ob-batch", now: new Date(at) });
+
+  // The first send takes longer than the stale window, so another run takes over the rest of the batch.
+  await enqueue(["slow-1", "slow-2"]);
+  let other: Awaited<ReturnType<typeof run>> | undefined;
+  during = async () => {
+    during = null;
+    elapsed = STALE_SENDING_MS + 1000;
+    other = await run(base + elapsed);
+  };
+  const first = await run(base);
+  const [inFlight, waiting] = [sends[0]!, sends.find((to) => to !== sends[0])!];
+  // The one in flight may go twice (a crash looks the same); the one still waiting must not.
+  assert.equal(sends.filter((to) => to === waiting).length, 1);
+  assert.equal(sends.filter((to) => to === inFlight).length, 2);
+  assert.equal(other?.sent, 2);
+  assert.equal(first.sent, 1);
+
+  // A row reached late in a slow batch is stamped afresh, so it is not stale while it is being sent.
+  elapsed = 0;
+  sends.length = 0;
+  await enqueue(["late-1", "late-2"]);
+  let overlapping: Awaited<ReturnType<typeof run>> | undefined;
+  during = async () => {
+    if (sends.length === 1) {
+      elapsed = STALE_SENDING_MS - 1000;
+      return;
+    }
+    during = null;
+    overlapping = await run(base + STALE_SENDING_MS + 1000);
+  };
+  assert.equal((await run(base)).sent, 2);
+  assert.deepEqual(overlapping, { sent: 0, retried: 0, bounced: 0 });
+  assert.equal(sends.length, 2);
+});
+
+test("a mailbox paused during a batch sends nothing more; the rows already claimed wait in the queue", async () => {
+  const { db } = harness;
+  const { enqueueOutbound } = await import("./queue.ts");
+  const { pauseSending, resumeSending } = await import("./safety.ts");
+  const ada = profile("ob-midpause", "midpause.ob@cumuluscloud.app", "Ada");
+  await openMailbox(db, "ob-midpause", ada);
+  for (const id of ["p-1", "p-2", "p-3"]) {
+    await enqueueOutbound(db, "ob-midpause", { messageId: id, from: ada.email, recipient: `${id}@example.org`, raw: "Subject: x\r\n\r\ny\r\n" });
+  }
+  const sends: string[] = [];
+  const relay: OutboundTransport = {
+    name: "relay",
+    async send(envelope) {
+      sends.push(envelope.to[0]!);
+      if (sends.length === 1) await pauseSending(db, "ob-midpause", new Date(Date.now() + 3_600_000), "Under review");
+      return envelope.to.map((recipient) => ({ recipient, ok: true as const, detail: "250 ok" }));
+    },
+  };
+  const config: OutboundConfig = { transport: relay, dkim: null };
+  assert.deepEqual(await processOutboundQueue(db, config, { tenantId: "ob-midpause" }), { sent: 1, retried: 0, bounced: 0 });
+  assert.equal(sends.length, 1);
+  const held = await db.query<{ status: string; attempts: number }>(
+    `select status, attempts from cumulus_mail.outbound_queue where tenant_id = $1 and status <> 'sent'`,
+    ["ob-midpause"],
+  );
+  assert.deepEqual(held.map((row) => [row.status, Number(row.attempts)]), [["queued", 0], ["queued", 0]]);
+
+  await resumeSending(db, "ob-midpause");
+  assert.equal((await processOutboundQueue(db, config, { tenantId: "ob-midpause" })).sent, 2);
+  assert.equal(new Set(sends).size, 3);
+});
+
+test("a failing bounce notice or delivery line does not stop the run or leave rows claimed", async (t) => {
+  const { db } = harness;
+  const { enqueueOutbound } = await import("./queue.ts");
+  const ada = profile("ob-followup", "followup.ob@cumuluscloud.app", "Ada");
+  await openMailbox(db, "ob-followup", ada);
+  for (const [id, recipient] of [["f-1", "gone@example.org"], ["f-2", "bea@example.org"]] as const) {
+    await enqueueOutbound(db, "ob-followup", { messageId: id, from: ada.email, recipient, raw: "Subject: x\r\n\r\ny\r\n" });
+  }
+  // Every read of the Sent copy fails, which both follow-up steps need.
+  let failed = 0;
+  const broken: typeof db = {
+    ...db,
+    query: async <T>(text: string, params?: unknown[]) => {
+      if (/from cumulus_mail\.messages\b/.test(text)) {
+        failed += 1;
+        throw new Error("database went away");
+      }
+      return db.query<T>(text, params);
+    },
+  };
+  const relay: OutboundTransport = {
+    name: "relay",
+    async send(envelope) {
+      return envelope.to.map((recipient) =>
+        recipient.startsWith("gone")
+          ? { recipient, ok: false as const, permanent: true, status: "5.1.1", detail: "550 no such user" }
+          : { recipient, ok: true as const, detail: "250 ok" },
+      );
+    },
+  };
+  const logged = t.mock.method(console, "error", () => {});
+  assert.deepEqual(await processOutboundQueue(broken, { transport: relay, dkim: null }, { tenantId: "ob-followup" }), { sent: 1, retried: 0, bounced: 1 });
+  assert.ok(failed >= 2);
+  assert.ok(logged.mock.calls.length >= 2);
+  assert.ok(logged.mock.calls.every((call) => !String(call.arguments[0]).includes("@")));
+  const rows = await db.query<{ status: string }>(
+    `select status from cumulus_mail.outbound_queue where tenant_id = $1 order by status`,
+    ["ob-followup"],
+  );
+  assert.deepEqual(rows.map((row) => row.status), ["failed", "sent"]);
+});
+
 test("Workers dial SMTP with cloudflare:sockets; Node hosts with node:net/node:tls", async () => {
   const { defaultDial } = await import("./config.ts");
   const { dialCloudflare } = await import("./cf-socket.ts");

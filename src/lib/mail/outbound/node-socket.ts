@@ -86,7 +86,9 @@ export const dialNode: SmtpDial = async (host, port, implicitTls) => {
       }),
     startTls: async () => {
       socket.removeAllListeners("data");
-      const upgraded = tls.connect({ socket, ...(await sniOptions(host)) });
+      // `host` is what the certificate is checked against. Without it an IP literal, which sends no SNI, would
+      // be checked against "localhost".
+      const upgraded = tls.connect({ socket, host, ...(await sniOptions(host)) });
       await new Promise<void>((resolve, reject) => {
         upgraded.once("secureConnect", () => resolve());
         upgraded.once("error", reject);
