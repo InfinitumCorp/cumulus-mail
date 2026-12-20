@@ -15,7 +15,7 @@ export interface MetricImplementation {
   /** Object Type whose instances the metric is computed over (e.g. Message for unread_count). */
   baseType: string;
   /** Turns the (filtered) group of base objects into one value; null means "no data". */
-  compute(rows: OntologyRecord[], ctx: { store: OntologyStore }): number | null;
+  compute(rows: OntologyRecord[], ctx: { store: OntologyStore; rowFilter?: (row: OntologyRecord) => boolean }): number | null;
 }
 
 export interface MetricQuery {
@@ -23,6 +23,8 @@ export interface MetricQuery {
   where?: Record<string, FilterValue | FilterValue[]>;
   /** Base-object property to group by. */
   groupBy?: string;
+  /** Extra row predicate applied before where/groupBy (used by the query engine for row-level policy). */
+  rowFilter?: (row: OntologyRecord) => boolean;
 }
 
 export interface MetricGroup {
@@ -119,8 +121,10 @@ export class MetricEngine {
     for (const prop of [...Object.keys(query.where ?? {}), ...(query.groupBy ? [query.groupBy] : [])]) {
       if (!baseDef.properties[prop]) throw new MetricError(`'${prop}' is not a property of ${impl.baseType}.`);
     }
-    const rows = store.listObjects(impl.baseType).filter((r) => matchesWhere(r, query.where));
-    const ctx = { store };
+    const rows = store
+      .listObjects(impl.baseType)
+      .filter((r) => (query.rowFilter ? query.rowFilter(r) : true) && matchesWhere(r, query.where));
+    const ctx = { store, rowFilter: query.rowFilter };
     const result: MetricResult = {
       metric,
       objectType,
@@ -162,12 +166,12 @@ export function registerMailMetrics(engine: MetricEngine): MetricEngine {
   engine.register("Message", "response_time", {
     baseType: "Message",
     // For each outbound reply in the group: reply time minus the received time of the message it answers.
-    compute: (rows, { store }) => {
+    compute: (rows, { store, rowFilter }) => {
       const gaps: number[] = [];
       for (const r of rows) {
         if (r.direction !== "outbound" || typeof r.inReplyTo !== "string") continue;
         const orig = store.getObject("Message", r.inReplyTo);
-        if (!orig) continue;
+        if (!orig || (rowFilter && !rowFilter(orig))) continue;
         const sent = toEpochMs(r.sentAt ?? r.receivedAt);
         const got = toEpochMs(orig.receivedAt);
         if (sent === null || got === null || sent < got) continue;

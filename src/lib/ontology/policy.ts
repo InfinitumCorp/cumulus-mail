@@ -45,9 +45,10 @@ export class OntologyPolicy {
     return Object.keys(this.roles);
   }
 
-  private rowAllowed(grant: RoleGrant, principal: Principal, object: OntologyRecord): string | null {
+  private rowAllowed(grant: RoleGrant, principal: Principal, object: OntologyRecord, objectType?: string): string | null {
     if (grant.rowScope === "all") return null;
-    const mailboxId = object.mailboxId;
+    // A Mailbox row is scoped by its own primary key; everything else by its mailboxId column.
+    const mailboxId = objectType === "Mailbox" && object.mailboxId === undefined ? object.id : object.mailboxId;
     if (typeof mailboxId !== "string") return "row scope own-mailbox needs an object with a mailboxId";
     return principal.attributes?.mailboxIds?.includes(mailboxId)
       ? null
@@ -67,7 +68,7 @@ export class OntologyPolicy {
         reasons.push(`role '${roleName}' does not grant action '${action}'`);
         continue;
       }
-      const row = this.rowAllowed(grant, principal, object);
+      const row = this.rowAllowed(grant, principal, object, objectType);
       if (row) {
         reasons.push(`role '${roleName}': ${row}`);
         continue;
@@ -90,7 +91,7 @@ export class OntologyPolicy {
     if (!def) return cols;
     for (const roleName of principal.roles) {
       const grant = this.roles[roleName];
-      if (!grant || this.rowAllowed(grant, principal, object)) continue;
+      if (!grant || this.rowAllowed(grant, principal, object, objectType)) continue;
       const readable = grant.columns[objectType]?.read;
       for (const p of Object.keys(def.properties)) if (includes(readable, p)) cols.add(p);
     }
