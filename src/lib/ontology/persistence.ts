@@ -52,6 +52,9 @@ function canonical(value: unknown): string {
   return JSON.stringify(value) ?? "null";
 }
 
+/** Shared with the action audit log so both hash the same canonical form. */
+export const canonicalJson = canonical;
+
 /** SHA-256 over the canonical JSON of a payload (exported for tooling and tests). */
 export const ontologySnapshotChecksum = (payload: OntologySnapshotPayload): string =>
   createHash("sha256").update(canonical(payload)).digest("hex");
