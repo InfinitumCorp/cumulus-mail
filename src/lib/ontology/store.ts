@@ -71,6 +71,11 @@ export class OntologyStore {
     return rec ? { ...rec } : undefined;
   }
 
+  /** Object type names that currently hold at least one object. */
+  objectTypes(): string[] {
+    return [...this.objects.entries()].filter(([, b]) => b.size > 0).map(([t]) => t);
+  }
+
   listObjects(type: string): OntologyRecord[] {
     return [...(this.objects.get(type)?.values() ?? [])].map((r) => ({ ...r }));
   }
@@ -97,8 +102,11 @@ export class OntologyStore {
   }
 
   /** Adds a link; both ends must exist and the Link Type's cardinality must still hold. */
-  addLink(linkType: string, sourceId: string, targetId: string): LinkInstance {
+  addLink(linkType: string, sourceId: string, targetId: string, opts: { createdAt?: string } = {}): LinkInstance {
     const def = this.linkDef(linkType);
+    if (opts.createdAt !== undefined && Number.isNaN(Date.parse(opts.createdAt))) {
+      throw new OntologyValidationError(`${linkType}: createdAt '${opts.createdAt}' is not a valid timestamp.`);
+    }
     if (!this.objects.get(def.sourceType)?.has(sourceId)) {
       throw new OntologyValidationError(`${linkType}: source ${def.sourceType} '${sourceId}' does not exist.`);
     }
@@ -117,7 +125,7 @@ export class OntologyStore {
     if ((def.cardinality === "one-to-many" || def.cardinality === "one-to-one") && same.some((l) => l.targetId === targetId)) {
       throw new OntologyValidationError(`${linkType} is ${def.cardinality}: ${def.targetType} '${targetId}' already has a ${def.sourceType}.`);
     }
-    const link: LinkInstance = { linkType, sourceId, targetId, createdAt: this.now().toISOString() };
+    const link: LinkInstance = { linkType, sourceId, targetId, createdAt: opts.createdAt ?? this.now().toISOString() };
     this.links.push(link);
     return { ...link };
   }
