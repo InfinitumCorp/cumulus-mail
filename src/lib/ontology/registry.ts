@@ -157,7 +157,8 @@ globalOntologyRegistry.registerObjectType({
     direction: { name: 'direction', type: 'string', description: 'inbound or outbound' },
     deliveryStatus: { name: 'deliveryStatus', type: 'string', description: 'Outbound state: queued, sending, delivered, bounced, failed' },
     inReplyTo: { name: 'inReplyTo', type: 'string', description: 'ID of the Message this one answers' },
-    sentAt: { name: 'sentAt', type: 'datetime', description: 'Timestamp sent (outbound)' }
+    sentAt: { name: 'sentAt', type: 'datetime', description: 'Timestamp sent (outbound)' },
+    folder: { name: 'folder', type: 'string', description: 'Folder: inbox, sent, drafts, archive, trash, quarantine' }
   },
   metrics: {
     response_time: {
@@ -274,4 +275,12 @@ globalOntologyRegistry.registerLinkType({
   targetType: 'Label',
   cardinality: 'one-to-many',
   description: 'Mailbox defines labels/folders'
+});
+
+globalOntologyRegistry.registerLinkType({
+  name: 'Message-has-Label',
+  sourceType: 'Message',
+  targetType: 'Label',
+  cardinality: 'many-to-many',
+  description: 'Label applied to a Message (same mailbox only)'
 });
