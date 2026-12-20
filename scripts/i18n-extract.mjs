@@ -151,7 +151,8 @@ export const RUNTIME_KEYS = ["Language", "{0} / {1} GB", ...DATE_KEYS];
 
 export function extractAll(root = projectRoot()) {
   const all = new Set(RUNTIME_KEYS);
-  for (const file of walkFiles(join(root, "src")).filter((f) => !f.includes("/i18n/") && !f.endsWith("routeTree.gen.ts"))) {
+  // src/lib/ontology holds agent/API schema descriptions, not interface text.
+  for (const file of walkFiles(join(root, "src")).filter((f) => !f.includes("/i18n/") && !f.includes("/lib/ontology/") && !f.endsWith("routeTree.gen.ts"))) {
     for (const text of extractFrom(readFileSync(file, "utf8"), relative(root, file))) all.add(text);
   }
   return Object.fromEntries([...all].sort((a, b) => a.localeCompare(b, "en")).map((k) => [k, k]));
