@@ -167,6 +167,12 @@ globalOntologyRegistry.registerObjectType({
       description: 'Percentage of successfully delivered outbound messages',
       canonicalComputation: 'successful_sends / total_sends * 100',
       unit: '%'
+    },
+    bounce_rate: {
+      name: 'bounce_rate',
+      description: 'Percentage of outbound messages that bounced',
+      canonicalComputation: 'bounced_sends / total_sends * 100',
+      unit: '%'
     }
   }
 });
@@ -240,6 +246,14 @@ globalOntologyRegistry.registerLinkType({
   targetType: 'Contact',
   cardinality: 'many-to-one',
   description: 'Message sent by Contact'
+});
+
+globalOntologyRegistry.registerLinkType({
+  name: 'Message-to-Contact',
+  sourceType: 'Message',
+  targetType: 'Contact',
+  cardinality: 'many-to-many',
+  description: 'Message addressed to Contact (To/Cc/Bcc)'
 });
 
 globalOntologyRegistry.registerLinkType({
