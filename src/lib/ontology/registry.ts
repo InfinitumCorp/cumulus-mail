@@ -137,7 +137,7 @@ globalOntologyRegistry.registerObjectType({
     unread_count: {
       name: 'unread_count',
       description: 'Count of unread messages in mailbox',
-      canonicalComputation: 'count(Message WHERE mailbox_id = Mailbox.id AND unread = true)'
+      canonicalComputation: 'count(Message WHERE unread = true), grouped by mailboxId'
     }
   }
 });
@@ -153,25 +153,29 @@ globalOntologyRegistry.registerObjectType({
     subject: { name: 'subject', type: 'string', description: 'Email subject' },
     snippet: { name: 'snippet', type: 'string', description: 'Email preview snippet' },
     unread: { name: 'unread', type: 'boolean', description: 'Unread status', required: true },
-    receivedAt: { name: 'receivedAt', type: 'datetime', description: 'Timestamp received' }
+    receivedAt: { name: 'receivedAt', type: 'datetime', description: 'Timestamp received' },
+    direction: { name: 'direction', type: 'string', description: 'inbound or outbound' },
+    deliveryStatus: { name: 'deliveryStatus', type: 'string', description: 'Outbound state: queued, sending, delivered, bounced, failed' },
+    inReplyTo: { name: 'inReplyTo', type: 'string', description: 'ID of the Message this one answers' },
+    sentAt: { name: 'sentAt', type: 'datetime', description: 'Timestamp sent (outbound)' }
   },
   metrics: {
     response_time: {
       name: 'response_time',
       description: 'Average response time in seconds',
-      canonicalComputation: 'avg(timestamp(ReplyMessage) - timestamp(OriginalMessage))',
+      canonicalComputation: 'avg(Reply.sentAt - Message[Reply.inReplyTo].receivedAt) over outbound replies',
       unit: 'seconds'
     },
     delivery_rate: {
       name: 'delivery_rate',
       description: 'Percentage of successfully delivered outbound messages',
-      canonicalComputation: 'successful_sends / total_sends * 100',
+      canonicalComputation: 'count(outbound, deliveryStatus = delivered) / count(outbound, deliveryStatus IN (delivered, bounced)) * 100',
       unit: '%'
     },
     bounce_rate: {
       name: 'bounce_rate',
       description: 'Percentage of outbound messages that bounced',
-      canonicalComputation: 'bounced_sends / total_sends * 100',
+      canonicalComputation: 'count(outbound, deliveryStatus = bounced) / count(outbound, deliveryStatus IN (delivered, bounced)) * 100',
       unit: '%'
     }
   }
