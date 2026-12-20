@@ -1,20 +1,30 @@
-# Databricks-style Ontology
+# Databricks-style Ontology for Cumulus Mail
 
-The Cumulus Mail ontology layer (Unity Catalog style) provides a semantic registry for our domain data, enabling consistent schema definitions, relationships, and metric computations for AI agents.
+This ontology provides a governed semantic layer for the Cumulus Mail platform, aligning with Databricks Unity Ontology principles to ensure consistent data interpretation, metric calculation, and agent actions.
 
 ## Core Concepts
 
-- **Object Types**: Business entities (Mailbox, Message, Thread, etc.).
-- **Link Types**: Relationships between objects with defined cardinality.
-- **Metric Definitions**: Governed KPI computations.
-- **Registry**: Singleton engine (`src/lib/ontology/registry.ts`) for registration and validation.
+### 1. Object Types
+Governed entities with a primary key, typed properties, and semantic versioning.
+*   **Mailbox**: The primary user unit.
+*   **Message**: Individual communication unit.
+*   **Thread**: Group of related messages.
+*   **Attachment**: Files associated with messages.
+*   **Label**: Folders or tags for organization.
+*   **Contact**: People or entities.
+*   **Domain**: Email provider domains.
 
-## Domain Seed
+### 2. Link Types
+Relationships between objects with defined cardinality (e.g., `Message-in-Thread`).
 
-- **Objects**: Mailbox, Message, Thread, Attachment, Label, Contact, Domain.
-- **Links**: Message-in-Thread, Message-from-Contact, Message-has-Attachment, Mailbox-has-Label.
-- **Metrics**: unread count, response time, delivery rate.
+### 3. Metric Definitions
+Governed KPIs computed consistently across the platform (e.g., `unread_count`, `response_time`).
 
-## Extension
+### 4. Lineage and Provenance
+[PENDING IMPLEMENTATION] Graph-based tracking of data flow.
 
-To add a new object type, call `globalOntologyRegistry.registerObjectType(...)`. Validate incoming data via `globalOntologyRegistry.validateObject(...)`.
+### 5. Governed Actions
+[PENDING IMPLEMENTATION] Declarative actions bound to object types for AI agent interaction, including RBAC/ABAC and audit logging.
+
+## Extensions
+To add a new object, link, or metric, register it with the `globalOntologyRegistry` in `src/lib/ontology/registry.ts`.
