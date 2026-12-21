@@ -127,6 +127,36 @@ export const ROUTES = {
     { method: "POST", path: "/api/cron/tick", ok: (s) => s === 401 },
     { method: "POST", path: "/api/cron/tick", headers: { authorization: "Bearer forged" }, ok: (s) => s === 401 },
   ],
+  // Ontology API (docs/ONTOLOGY.md): every route needs a signed-in session (cookie or preview bearer);
+  // POSTs are also same-site only. Without credentials each answers 401 before touching the store.
+  "ontology/actions": [
+    { method: "POST", path: "/api/ontology/actions", body: "{}", headers: { "content-type": "application/json" }, ok: (s) => s === 401 },
+    { method: "POST", path: "/api/ontology/actions", body: "{}", headers: { "content-type": "application/json", authorization: "Bearer forged" }, ok: (s) => s === 401 },
+  ],
+  "ontology/audit": [
+    { method: "GET", path: "/api/ontology/audit", ok: (s) => s === 401 },
+    { method: "GET", path: "/api/ontology/audit", headers: { authorization: "Bearer forged" }, ok: (s) => s === 401 },
+  ],
+  "ontology/mcp": [
+    { method: "POST", path: "/api/ontology/mcp", body: '{"jsonrpc":"2.0","id":1,"method":"tools/list"}', headers: { "content-type": "application/json" }, ok: (s) => s === 401 },
+    { method: "POST", path: "/api/ontology/mcp", body: '{"jsonrpc":"2.0","id":1,"method":"tools/list"}', headers: { "content-type": "application/json", authorization: "Bearer forged" }, ok: (s) => s === 401 },
+  ],
+  "ontology/query": [
+    { method: "POST", path: "/api/ontology/query", body: '{"op":"search"}', headers: { "content-type": "application/json" }, ok: (s) => s === 401 },
+    { method: "POST", path: "/api/ontology/query", body: '{"op":"search"}', headers: { "content-type": "application/json", authorization: "Bearer forged" }, ok: (s) => s === 401 },
+  ],
+  "ontology/sync": [
+    { method: "POST", path: "/api/ontology/sync", body: "{}", headers: { "content-type": "application/json" }, ok: (s) => s === 401 },
+    { method: "POST", path: "/api/ontology/sync", body: "{}", headers: { "content-type": "application/json", authorization: "Bearer forged" }, ok: (s) => s === 401 },
+  ],
+  "ontology/tools": [
+    { method: "GET", path: "/api/ontology/tools", ok: (s) => s === 401 },
+    { method: "GET", path: "/api/ontology/tools", headers: { authorization: "Bearer forged" }, ok: (s) => s === 401 },
+  ],
+  "ontology/types": [
+    { method: "GET", path: "/api/ontology/types", ok: (s) => s === 401 },
+    { method: "GET", path: "/api/ontology/types", headers: { authorization: "Bearer forged" }, ok: (s) => s === 401 },
+  ],
   "csp-report": "public: browsers post violation reports without credentials (capped, rate-limited, #148)",
   health: "public: liveness for the platform and the smoke; counts only",
 };
