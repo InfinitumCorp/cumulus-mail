@@ -107,3 +107,14 @@ test("lineage: impactAnalysis reports the shortest path for diamonds and visits 
   assert.deepEqual(d, { node: { type: "s", id: "d" }, depth: 1, via: ["short"] });
   assert.equal(res.find((i) => i.node.id === "c")?.depth, 2);
 });
+
+test("lineage: explicit timestamps are kept, rejected edges do not reserve their id, maxDepth 0 yields nothing", () => {
+  const g = new LineageGraph({ now: fixedNow });
+  const ts = "2025-06-01T12:00:00.000Z";
+  assert.equal(g.addEdge({ id: "e1", source: n("a", "1"), target: n("b", "2"), edgeType: "derived-from", timestamp: ts }).timestamp, ts);
+  assert.throws(() => g.addEdge({ id: "e2", source: n("a", "1"), target: n("a", "1"), edgeType: "source-of" }), /itself/);
+  const retry = g.addEdge({ id: "e2", source: n("b", "2"), target: n("c", "3"), edgeType: "consumed-by" });
+  assert.equal(retry.timestamp, "2026-01-01T00:00:00.000Z");
+  assert.deepEqual(g.impactAnalysis(n("a", "1"), { maxDepth: 0 }), []);
+  assert.deepEqual(g.impactAnalysis(n("a", "1"), { maxDepth: 1 }).map((x) => x.node.id), ["2"]);
+});
