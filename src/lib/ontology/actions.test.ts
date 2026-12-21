@@ -226,3 +226,15 @@ test("policy: reads are redacted per role; other mailboxes are invisible", () =>
   assert.equal(policy.redact(admin, globalOntologyRegistry, "Message", msg)!.snippet, "secret body");
   assert.equal(policy.checkAction(admin, "move_to_folder", "Message", msg, ["folder"]).allowed, true);
 });
+
+test("actions: optional parameters named like Object.prototype members are treated as absent", () => {
+  const { exec } = setup();
+  const def = {
+    name: "proto_param", description: "x", objectType: "Message", writes: [] as string[],
+    parameters: { constructor: { type: "string" as const, required: false, description: "x" } },
+    plan: () => [],
+  };
+  const { params, errors } = exec.validateParams(def, {});
+  assert.deepEqual(errors, []);
+  assert.deepEqual(params, {});
+});

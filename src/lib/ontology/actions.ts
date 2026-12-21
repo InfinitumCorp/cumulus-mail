@@ -154,7 +154,7 @@ export class ActionExecutor {
       if (!Object.hasOwn(def.parameters, name)) errors.push(`unknown parameter '${name}'`);
     }
     for (const [name, p] of Object.entries(def.parameters)) {
-      let v = given[name];
+      let v = Object.hasOwn(given, name) ? given[name] : undefined;
       if (v === undefined || v === null) {
         if (p.default !== undefined) v = p.default;
         else {
