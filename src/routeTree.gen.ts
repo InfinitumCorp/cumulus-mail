@@ -30,6 +30,7 @@ import { Route as ApiCronTickRouteImport } from './routes/api/cron/tick'
 import { Route as ApiMailboxDeltaRouteImport } from './routes/api/mailbox/delta'
 import { Route as ApiOntologyActionsRouteImport } from './routes/api/ontology/actions'
 import { Route as ApiOntologyAuditRouteImport } from './routes/api/ontology/audit'
+import { Route as ApiOntologyMcpRouteImport } from './routes/api/ontology/mcp'
 import { Route as ApiOntologyQueryRouteImport } from './routes/api/ontology/query'
 import { Route as ApiOntologyToolsRouteImport } from './routes/api/ontology/tools'
 import { Route as ApiOntologyTypesRouteImport } from './routes/api/ontology/types'
@@ -141,6 +142,11 @@ const ApiOntologyAuditRoute = ApiOntologyAuditRouteImport.update({
   path: '/api/ontology/audit',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiOntologyMcpRoute = ApiOntologyMcpRouteImport.update({
+  id: '/api/ontology/mcp',
+  path: '/api/ontology/mcp',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiOntologyQueryRoute = ApiOntologyQueryRouteImport.update({
   id: '/api/ontology/query',
   path: '/api/ontology/query',
@@ -190,6 +196,7 @@ export interface FileRoutesByFullPath {
   '/api/mailbox/delta': typeof ApiMailboxDeltaRoute
   '/api/ontology/actions': typeof ApiOntologyActionsRoute
   '/api/ontology/audit': typeof ApiOntologyAuditRoute
+  '/api/ontology/mcp': typeof ApiOntologyMcpRoute
   '/api/ontology/query': typeof ApiOntologyQueryRoute
   '/api/ontology/tools': typeof ApiOntologyToolsRoute
   '/api/ontology/types': typeof ApiOntologyTypesRoute
@@ -218,6 +225,7 @@ export interface FileRoutesByTo {
   '/api/mailbox/delta': typeof ApiMailboxDeltaRoute
   '/api/ontology/actions': typeof ApiOntologyActionsRoute
   '/api/ontology/audit': typeof ApiOntologyAuditRoute
+  '/api/ontology/mcp': typeof ApiOntologyMcpRoute
   '/api/ontology/query': typeof ApiOntologyQueryRoute
   '/api/ontology/tools': typeof ApiOntologyToolsRoute
   '/api/ontology/types': typeof ApiOntologyTypesRoute
@@ -247,6 +255,7 @@ export interface FileRoutesById {
   '/api/mailbox/delta': typeof ApiMailboxDeltaRoute
   '/api/ontology/actions': typeof ApiOntologyActionsRoute
   '/api/ontology/audit': typeof ApiOntologyAuditRoute
+  '/api/ontology/mcp': typeof ApiOntologyMcpRoute
   '/api/ontology/query': typeof ApiOntologyQueryRoute
   '/api/ontology/tools': typeof ApiOntologyToolsRoute
   '/api/ontology/types': typeof ApiOntologyTypesRoute
@@ -277,6 +286,7 @@ export interface FileRouteTypes {
     | '/api/mailbox/delta'
     | '/api/ontology/actions'
     | '/api/ontology/audit'
+    | '/api/ontology/mcp'
     | '/api/ontology/query'
     | '/api/ontology/tools'
     | '/api/ontology/types'
@@ -305,6 +315,7 @@ export interface FileRouteTypes {
     | '/api/mailbox/delta'
     | '/api/ontology/actions'
     | '/api/ontology/audit'
+    | '/api/ontology/mcp'
     | '/api/ontology/query'
     | '/api/ontology/tools'
     | '/api/ontology/types'
@@ -333,6 +344,7 @@ export interface FileRouteTypes {
     | '/api/mailbox/delta'
     | '/api/ontology/actions'
     | '/api/ontology/audit'
+    | '/api/ontology/mcp'
     | '/api/ontology/query'
     | '/api/ontology/tools'
     | '/api/ontology/types'
@@ -362,6 +374,7 @@ export interface RootRouteChildren {
   ApiMailboxDeltaRoute: typeof ApiMailboxDeltaRoute
   ApiOntologyActionsRoute: typeof ApiOntologyActionsRoute
   ApiOntologyAuditRoute: typeof ApiOntologyAuditRoute
+  ApiOntologyMcpRoute: typeof ApiOntologyMcpRoute
   ApiOntologyQueryRoute: typeof ApiOntologyQueryRoute
   ApiOntologyToolsRoute: typeof ApiOntologyToolsRoute
   ApiOntologyTypesRoute: typeof ApiOntologyTypesRoute
@@ -518,6 +531,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiOntologyAuditRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/ontology/mcp': {
+      id: '/api/ontology/mcp'
+      path: '/api/ontology/mcp'
+      fullPath: '/api/ontology/mcp'
+      preLoaderRoute: typeof ApiOntologyMcpRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/ontology/query': {
       id: '/api/ontology/query'
       path: '/api/ontology/query'
@@ -578,6 +598,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiMailboxDeltaRoute: ApiMailboxDeltaRoute,
   ApiOntologyActionsRoute: ApiOntologyActionsRoute,
   ApiOntologyAuditRoute: ApiOntologyAuditRoute,
+  ApiOntologyMcpRoute: ApiOntologyMcpRoute,
   ApiOntologyQueryRoute: ApiOntologyQueryRoute,
   ApiOntologyToolsRoute: ApiOntologyToolsRoute,
   ApiOntologyTypesRoute: ApiOntologyTypesRoute,

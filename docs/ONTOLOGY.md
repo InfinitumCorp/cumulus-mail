@@ -183,6 +183,10 @@ Runtime environment variables:
 
 The runtime loads the snapshot and audit log once per process, registers the mail metrics and actions, and saves the snapshot after every committed action. A missing snapshot starts an empty store; a corrupt snapshot or broken audit chain refuses to load (the routes answer `503` rather than serve wrong data).
 
+### MCP endpoint
+
+`POST /api/ontology/mcp` speaks MCP JSON-RPC 2.0 (`initialize`, `ping`, `tools/list`, `tools/call`; `notifications/*` get HTTP 202). `src/lib/ontology/mcp.ts` turns each `tools/call` into the same internal request the REST routes handle, so policy, dry-run (`dryRun: true`), the audit log and persistence are shared. The query `op` is fixed by the tool name. Same-site guard, session auth, 64 KiB cap and batches of at most 20 messages apply. HTTP-level failures set `isError`; the structured JSON result is in `content[0].text`.
+
 ## 11. Tests
 
 - `registry.test.ts` — registration, versioning, validation, link-type constraints.

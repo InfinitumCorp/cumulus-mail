@@ -12,7 +12,8 @@
 import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { ActionExecutor, mailActionTypes } from "./actions.ts";
-import { OntologyApi } from "./api.ts";
+import { MAX_ONTOLOGY_BODY, OntologyApi } from "./api.ts";
+import { handleMcpText } from "./mcp.ts";
 import { OntologyAuditLog } from "./audit.ts";
 import { LineageGraph } from "./lineage.ts";
 import { MetricEngine, registerMailMetrics } from "./metrics.ts";
@@ -135,4 +136,40 @@ export async function handleOntologyRoute(
     return Response.json({ error: "ontology_unavailable" }, { status: 503, headers });
   }
   return runtime.api.handle(request, principal);
+}
+
+/** `POST /api/ontology/mcp`: MCP JSON-RPC over the same runtime, principal mapping and limits. */
+export async function handleOntologyMcpRoute(
+  request: Request,
+  opts: { sameSite?: boolean; env?: NodeJS.ProcessEnv } = {},
+): Promise<Response> {
+  const env = opts.env ?? process.env;
+  const headers = { "cache-control": "no-store" };
+  if (request.method.toUpperCase() !== "POST") {
+    return Response.json({ error: "method_not_allowed" }, { status: 405, headers: { ...headers, allow: "POST" } });
+  }
+  if (opts.sameSite) {
+    const { assertSameSiteRequest } = await import("@/lib/auth/isolation.server");
+    try {
+      assertSameSiteRequest();
+    } catch {
+      return Response.json({ error: "forbidden" }, { status: 403, headers });
+    }
+  }
+  const principal = await authenticateOntologyRequest(request, env);
+  if (!principal) return Response.json({ error: "unauthorized" }, { status: 401, headers });
+  const text = await request.text();
+  if (Buffer.byteLength(text) > MAX_ONTOLOGY_BODY) {
+    return Response.json({ error: "too_large" }, { status: 413, headers });
+  }
+  let runtime: OntologyRuntime;
+  try {
+    runtime = await getOntologyRuntime(env);
+  } catch (error) {
+    console.error("[ontology] runtime unavailable:", error);
+    return Response.json({ error: "ontology_unavailable" }, { status: 503, headers });
+  }
+  const reply = await handleMcpText(runtime.api, principal, text);
+  if (reply === null) return new Response(null, { status: 202, headers });
+  return Response.json(reply, { headers });
 }
