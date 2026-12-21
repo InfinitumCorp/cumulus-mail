@@ -75,6 +75,9 @@ export class LineageGraph {
     if (!EDGE_TYPES.has(edge.edgeType)) throw new Error(`Unknown lineage edge type '${String(edge.edgeType)}'.`);
     checkNode(edge.source, "source");
     checkNode(edge.target, "target");
+    if (edge.timestamp !== undefined && (typeof edge.timestamp !== "string" || Number.isNaN(Date.parse(edge.timestamp)))) {
+      throw new Error("Lineage edge timestamp must be a parseable date string when given.");
+    }
     if (nodeKey(edge.source) === nodeKey(edge.target)) throw new Error("Lineage edge cannot point at itself.");
     const stored: LineageEdge = copyEdge({
       ...edge,
@@ -114,6 +117,9 @@ export class LineageGraph {
   impactAnalysis(node: LineageNode, opts: { maxDepth?: number } = {}): ImpactEntry[] {
     checkNode(node, "query");
     const maxDepth = opts.maxDepth ?? 32;
+    if (typeof maxDepth !== "number" || Number.isNaN(maxDepth) || maxDepth < 0) {
+      throw new Error("impactAnalysis maxDepth must be a non-negative number.");
+    }
     const seen = new Set<string>([nodeKey(node)]);
     const result: ImpactEntry[] = [];
     let frontier: ImpactEntry[] = [{ node, depth: 0, via: [] }];

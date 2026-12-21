@@ -218,3 +218,14 @@ test("lineage edges deep-copy metadata so callers cannot mutate stored edges", (
   (g.listEdges()[0].metadata!.tags as string[]).push("c");
   assert.deepEqual(g.listEdges()[0].metadata, { tags: ["a"], nested: { n: 1 } });
 });
+
+test("lineage: rejects unparseable timestamps and invalid maxDepth", () => {
+  const g = new LineageGraph();
+  const edge = { id: "t1", source: { type: "a", id: "1" }, target: { type: "b", id: "2" }, edgeType: "derived-from" as const };
+  assert.throws(() => g.addEdge({ ...edge, timestamp: "not-a-date" }), /timestamp/);
+  assert.equal(g.listEdges().length, 0);
+  g.addEdge({ ...edge, timestamp: "2026-12-20T11:00:00.000Z" });
+  assert.throws(() => g.impactAnalysis({ type: "a", id: "1" }, { maxDepth: -1 }), /maxDepth/);
+  assert.throws(() => g.impactAnalysis({ type: "a", id: "1" }, { maxDepth: Number.NaN }), /maxDepth/);
+  assert.equal(g.impactAnalysis({ type: "a", id: "1" }, { maxDepth: 0 }).length, 0);
+});
