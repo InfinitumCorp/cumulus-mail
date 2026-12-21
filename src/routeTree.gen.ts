@@ -32,6 +32,7 @@ import { Route as ApiOntologyActionsRouteImport } from './routes/api/ontology/ac
 import { Route as ApiOntologyAuditRouteImport } from './routes/api/ontology/audit'
 import { Route as ApiOntologyMcpRouteImport } from './routes/api/ontology/mcp'
 import { Route as ApiOntologyQueryRouteImport } from './routes/api/ontology/query'
+import { Route as ApiOntologySyncRouteImport } from './routes/api/ontology/sync'
 import { Route as ApiOntologyToolsRouteImport } from './routes/api/ontology/tools'
 import { Route as ApiOntologyTypesRouteImport } from './routes/api/ontology/types'
 import { Route as ApiAccountExportTokenRouteImport } from './routes/api/account/export/$token'
@@ -152,6 +153,11 @@ const ApiOntologyQueryRoute = ApiOntologyQueryRouteImport.update({
   path: '/api/ontology/query',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiOntologySyncRoute = ApiOntologySyncRouteImport.update({
+  id: '/api/ontology/sync',
+  path: '/api/ontology/sync',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiOntologyToolsRoute = ApiOntologyToolsRouteImport.update({
   id: '/api/ontology/tools',
   path: '/api/ontology/tools',
@@ -198,6 +204,7 @@ export interface FileRoutesByFullPath {
   '/api/ontology/audit': typeof ApiOntologyAuditRoute
   '/api/ontology/mcp': typeof ApiOntologyMcpRoute
   '/api/ontology/query': typeof ApiOntologyQueryRoute
+  '/api/ontology/sync': typeof ApiOntologySyncRoute
   '/api/ontology/tools': typeof ApiOntologyToolsRoute
   '/api/ontology/types': typeof ApiOntologyTypesRoute
   '/api/account/export/$token': typeof ApiAccountExportTokenRoute
@@ -227,6 +234,7 @@ export interface FileRoutesByTo {
   '/api/ontology/audit': typeof ApiOntologyAuditRoute
   '/api/ontology/mcp': typeof ApiOntologyMcpRoute
   '/api/ontology/query': typeof ApiOntologyQueryRoute
+  '/api/ontology/sync': typeof ApiOntologySyncRoute
   '/api/ontology/tools': typeof ApiOntologyToolsRoute
   '/api/ontology/types': typeof ApiOntologyTypesRoute
   '/api/account/export/$token': typeof ApiAccountExportTokenRoute
@@ -257,6 +265,7 @@ export interface FileRoutesById {
   '/api/ontology/audit': typeof ApiOntologyAuditRoute
   '/api/ontology/mcp': typeof ApiOntologyMcpRoute
   '/api/ontology/query': typeof ApiOntologyQueryRoute
+  '/api/ontology/sync': typeof ApiOntologySyncRoute
   '/api/ontology/tools': typeof ApiOntologyToolsRoute
   '/api/ontology/types': typeof ApiOntologyTypesRoute
   '/api/account/export/$token': typeof ApiAccountExportTokenRoute
@@ -288,6 +297,7 @@ export interface FileRouteTypes {
     | '/api/ontology/audit'
     | '/api/ontology/mcp'
     | '/api/ontology/query'
+    | '/api/ontology/sync'
     | '/api/ontology/tools'
     | '/api/ontology/types'
     | '/api/account/export/$token'
@@ -317,6 +327,7 @@ export interface FileRouteTypes {
     | '/api/ontology/audit'
     | '/api/ontology/mcp'
     | '/api/ontology/query'
+    | '/api/ontology/sync'
     | '/api/ontology/tools'
     | '/api/ontology/types'
     | '/api/account/export/$token'
@@ -346,6 +357,7 @@ export interface FileRouteTypes {
     | '/api/ontology/audit'
     | '/api/ontology/mcp'
     | '/api/ontology/query'
+    | '/api/ontology/sync'
     | '/api/ontology/tools'
     | '/api/ontology/types'
     | '/api/account/export/$token'
@@ -376,6 +388,7 @@ export interface RootRouteChildren {
   ApiOntologyAuditRoute: typeof ApiOntologyAuditRoute
   ApiOntologyMcpRoute: typeof ApiOntologyMcpRoute
   ApiOntologyQueryRoute: typeof ApiOntologyQueryRoute
+  ApiOntologySyncRoute: typeof ApiOntologySyncRoute
   ApiOntologyToolsRoute: typeof ApiOntologyToolsRoute
   ApiOntologyTypesRoute: typeof ApiOntologyTypesRoute
   ApiAccountExportTokenRoute: typeof ApiAccountExportTokenRoute
@@ -545,6 +558,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiOntologyQueryRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/ontology/sync': {
+      id: '/api/ontology/sync'
+      path: '/api/ontology/sync'
+      fullPath: '/api/ontology/sync'
+      preLoaderRoute: typeof ApiOntologySyncRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/ontology/tools': {
       id: '/api/ontology/tools'
       path: '/api/ontology/tools'
@@ -600,6 +620,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiOntologyAuditRoute: ApiOntologyAuditRoute,
   ApiOntologyMcpRoute: ApiOntologyMcpRoute,
   ApiOntologyQueryRoute: ApiOntologyQueryRoute,
+  ApiOntologySyncRoute: ApiOntologySyncRoute,
   ApiOntologyToolsRoute: ApiOntologyToolsRoute,
   ApiOntologyTypesRoute: ApiOntologyTypesRoute,
   ApiAccountExportTokenRoute: ApiAccountExportTokenRoute,

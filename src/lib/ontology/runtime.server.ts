@@ -173,3 +173,49 @@ export async function handleOntologyMcpRoute(
   if (reply === null) return new Response(null, { status: 202, headers });
   return Response.json(reply, { headers });
 }
+
+/**
+ * `POST /api/ontology/sync`: refresh the caller's own mailbox into the ontology (read-only on
+ * the mail side; bodies are never copied) and save the snapshot. Only the signed-in user's
+ * mailbox is synced, whatever the role.
+ */
+export async function handleOntologySyncRoute(
+  request: Request,
+  opts: { sameSite?: boolean; env?: NodeJS.ProcessEnv } = {},
+): Promise<Response> {
+  const env = opts.env ?? process.env;
+  const headers = { "cache-control": "no-store" };
+  if (request.method.toUpperCase() !== "POST") {
+    return Response.json({ error: "method_not_allowed" }, { status: 405, headers: { ...headers, allow: "POST" } });
+  }
+  if (opts.sameSite) {
+    const { assertSameSiteRequest } = await import("@/lib/auth/isolation.server");
+    try {
+      assertSameSiteRequest();
+    } catch {
+      return Response.json({ error: "forbidden" }, { status: 403, headers });
+    }
+  }
+  const auth = request.headers.get("authorization") ?? "";
+  const bearer = auth.startsWith("Bearer ") ? auth.slice(7).trim() || undefined : undefined;
+  const { requireUserId } = await import("@/lib/auth/verify.server");
+  let userId: string;
+  try {
+    userId = await requireUserId(bearer);
+  } catch {
+    return Response.json({ error: "unauthorized" }, { status: 401, headers });
+  }
+  try {
+    const runtime = await getOntologyRuntime(env);
+    const { readMailboxForSession } = await import("@/lib/mail/mailbox.server");
+    const { mailboxToSyncSnapshot } = await import("./mail-adapter.ts");
+    const { syncMailSnapshot } = await import("./sync.ts");
+    const box = await readMailboxForSession(userId, bearer);
+    const report = syncMailSnapshot(runtime.store, mailboxToSyncSnapshot(userId, box), runtime.lineage);
+    await saveOntologyFile(runtime.dataPath, runtime.store, runtime.lineage);
+    return Response.json({ ok: true, report }, { headers });
+  } catch (error) {
+    console.error("[ontology] sync failed:", error);
+    return Response.json({ error: "ontology_unavailable" }, { status: 503, headers });
+  }
+}

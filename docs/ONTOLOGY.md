@@ -217,3 +217,11 @@ The runtime loads the snapshot and audit log once per process, registers the mai
 ## Mail sync
 
 `src/lib/ontology/sync.ts` exports `syncMailSnapshot(store, snapshot, lineage?)`. Hand it plain rows (mailboxes, labels, messages with sender, recipients, label ids and attachments) read from the mail database. It upserts Objects, derives Contacts, Domains and Thread message counts, and adds the missing Links. It is idempotent and never sends or changes mail. Rows that fail validation are skipped and listed in the report. With a `LineageGraph` it records `source-table:mail -> <Type>` edges, so `impact` shows what depends on the mail source.
+
+## Live mailbox sync
+
+`POST /api/ontology/sync` (same-site, signed in) reads the caller's own mailbox through
+`readMailboxForSession`, maps it with `mailboxToSyncSnapshot` (`mail-adapter.ts`) and runs the
+idempotent `syncMailSnapshot`, then saves the snapshot. Message bodies, headers and attachment
+bytes are never copied; labels become `<mailboxId>:<name>` Label objects; sent/outbox/drafts are
+`outbound`. Only the caller's mailbox is synced, whatever their role. It never sends mail.
