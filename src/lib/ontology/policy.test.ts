@@ -15,3 +15,49 @@ test("policy: role names matching Object.prototype members grant nothing and nev
     assert.equal(policy.redact(p, globalOntologyRegistry, "Message", msg), null);
   }
 });
+
+const owner: Principal = { id: "o", roles: ["owner"], attributes: { mailboxIds: ["mb1"] } };
+
+test("policy: no roles is denied", () => {
+  const d = defaultMailPolicy().checkAction({ id: "x", roles: [] }, "mark_read", "Message", msg, []);
+  assert.deepEqual(d, { allowed: false, reasons: ["principal has no roles"] });
+});
+
+test("policy: owner may act on own mailbox but not another, and cannot write unlisted columns", () => {
+  const policy = defaultMailPolicy();
+  assert.equal(policy.checkAction(owner, "mark_read", "Message", msg, ["unread"]).allowed, true);
+  const other = policy.checkAction(owner, "mark_read", "Message", { ...msg, mailboxId: "mb2" }, ["unread"]);
+  assert.equal(other.allowed, false);
+  assert.match(other.reasons[0], /not one of the principal's mailboxes/);
+  const col = policy.checkAction(owner, "mark_read", "Message", msg, ["subject"]);
+  assert.equal(col.allowed, false);
+  assert.match(col.reasons[0], /may not write Message\.subject/);
+  assert.match(policy.checkAction(owner, "delete", "Message", msg, []).reasons[0], /does not grant action 'delete'/);
+});
+
+test("policy: own-mailbox scope needs a string mailboxId, and Mailbox rows are scoped by id", () => {
+  const policy = defaultMailPolicy();
+  const noBox = policy.checkAction(owner, "mark_read", "Message", { id: "m2" }, ["unread"]);
+  assert.match(noBox.reasons[0], /needs an object with a mailboxId/);
+  assert.equal(policy.redact(owner, globalOntologyRegistry, "Mailbox", { id: "mb1", email: "a@b" })?.id, "mb1");
+  assert.equal(policy.redact(owner, globalOntologyRegistry, "Mailbox", { id: "mb9", email: "a@b" }), null);
+});
+
+test("policy: agent is limited to mark_read/apply_label and redacted from snippets; admin may do anything", () => {
+  const policy = defaultMailPolicy();
+  const agent: Principal = { id: "a", roles: ["agent"], attributes: { mailboxIds: ["mb1"] } };
+  assert.equal(policy.checkAction(agent, "move_to_folder", "Message", msg, ["folder"]).allowed, false);
+  const red = policy.redact(agent, globalOntologyRegistry, "Message", msg);
+  assert.ok(red);
+  assert.equal("snippet" in red, false);
+  assert.equal(red.subject, "s");
+  const admin: Principal = { id: "ad", roles: ["admin"] };
+  assert.equal(policy.checkAction(admin, "anything", "Message", { ...msg, mailboxId: "zzz" }, ["subject"]).allowed, true);
+  assert.equal(policy.redact(admin, globalOntologyRegistry, "Message", msg)?.snippet, "secret");
+});
+
+test("policy: a later role can allow what an earlier role denied", () => {
+  const policy = defaultMailPolicy();
+  const p: Principal = { id: "m", roles: ["agent", "owner"], attributes: { mailboxIds: ["mb1"] } };
+  assert.equal(policy.checkAction(p, "move_to_folder", "Message", msg, ["folder"]).allowed, true);
+});
