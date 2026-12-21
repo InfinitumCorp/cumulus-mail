@@ -64,13 +64,15 @@ export function snapshotOntology(
   lineage?: LineageGraph,
   opts: { now?: () => Date } = {},
 ): OntologySnapshot {
-  const objects: Record<string, OntologyRecord[]> = {};
-  const schemaVersions: Record<string, number> = {};
-  for (const type of store.objectTypes().sort()) {
-    objects[type] = store.listObjects(type);
-    const def = store.registry.getObjectType(type);
-    if (def) schemaVersions[type] = def.schemaVersion;
-  }
+  // fromEntries defines own properties, so a type named "__proto__" is kept instead of mutating the prototype.
+  const types = store.objectTypes().sort();
+  const objects: Record<string, OntologyRecord[]> = Object.fromEntries(types.map((t) => [t, store.listObjects(t)]));
+  const schemaVersions: Record<string, number> = Object.fromEntries(
+    types.flatMap((t) => {
+      const def = store.registry.getObjectType(t);
+      return def ? [[t, def.schemaVersion] as const] : [];
+    }),
+  );
   const payload: OntologySnapshotPayload = {
     savedAt: (opts.now?.() ?? new Date()).toISOString(),
     schemaVersions,

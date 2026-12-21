@@ -150,3 +150,15 @@ test("saveOntologyFile: concurrent saves in the same millisecond use distinct te
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("persistence: an object type named __proto__ survives snapshot and restore", () => {
+  const reg = new OntologyRegistry();
+  reg.registerObjectType({ name: "__proto__", primaryKey: "id", properties: { id: { type: "string" } } } as never);
+  const store = new OntologyStore(reg, { now: fixedNow });
+  store.upsertObject("__proto__", { id: "x1" });
+  const snap = snapshotOntology(store, undefined, { now: fixedNow });
+  assert.ok(Object.hasOwn(snap.payload.objects, "__proto__"));
+  assert.ok(Object.hasOwn(snap.payload.schemaVersions, "__proto__"));
+  const back = restoreOntology(reg, JSON.parse(JSON.stringify(snap)));
+  assert.deepEqual(back.store.listObjects("__proto__"), [{ id: "x1" }]);
+});
