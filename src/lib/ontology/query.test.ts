@@ -218,3 +218,16 @@ test("query search: prototype-named properties are not treated as real propertie
   // Also refused when no rows are visible to the principal.
   assert.throws(() => q.search(outsider, { type: "Mailbox", where: { constructor: "x" } }), OntologyQueryError);
 });
+
+test("query search: orderBy keeps missing values last in both directions and rejects bad directions or unreadable columns", () => {
+  const q = engine();
+  const ids = (direction: "asc" | "desc") =>
+    q.search(admin, { type: "Message", orderBy: { property: "sentAt", direction } }).objects.map((o) => o.id);
+  // m1, m3 and x1 have no sentAt; they trail in both directions.
+  assert.deepEqual(ids("asc").slice(0, 3), ["x2", "m2", "m4"]);
+  assert.deepEqual(ids("desc").slice(0, 3), ["m4", "m2", "x2"]);
+  assert.equal(new Set(ids("asc").slice(3)).size, 3);
+  assert.equal(new Set(ids("desc").slice(3)).size, 3);
+  assert.throws(() => q.search(admin, { type: "Message", orderBy: { property: "sentAt", direction: "sideways" as never } }), /asc or desc/);
+  assert.throws(() => q.search(agent, { type: "Message", orderBy: { property: "snippet" } }), /Not permitted/);
+});
