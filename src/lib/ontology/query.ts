@@ -178,6 +178,14 @@ export class OntologyQueryEngine {
     for (const [p, cond] of Object.entries(where)) {
       if (cond !== null && typeof cond === "object") {
         for (const op of Object.keys(cond)) if (!OPS.has(op)) throw new OntologyQueryError(`Unknown operator '${op}' on ${q.type}.${p}.`);
+        const c = cond as Record<string, unknown>;
+        const bad = (op: string, want: string) => new OntologyQueryError(`Operator '${op}' on ${q.type}.${p} needs ${want}.`);
+        if (c.in !== undefined && !Array.isArray(c.in)) throw bad("in", "an array");
+        if (c.exists !== undefined && typeof c.exists !== "boolean") throw bad("exists", "a boolean");
+        for (const op of ["contains", "prefix"]) if (c[op] !== undefined && typeof c[op] !== "string") throw bad(op, "a string");
+        for (const op of ["gt", "gte", "lt", "lte"]) {
+          if (c[op] !== undefined && typeof c[op] !== "string" && typeof c[op] !== "number") throw bad(op, "a string or number");
+        }
       }
     }
     const props = [...Object.keys(where), ...(q.orderBy ? [q.orderBy.property] : [])];

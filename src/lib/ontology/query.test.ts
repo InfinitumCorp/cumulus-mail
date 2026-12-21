@@ -80,6 +80,17 @@ test("query search: refuses unknown types, properties, operators and bad limits"
   assert.equal(q.search(admin, { type: "Message", limit: 10_000 }).objects.length, 6, "limit is capped, not refused");
 });
 
+test("query search: malformed operator operands raise OntologyQueryError, not TypeError", () => {
+  const q = engine();
+  const bad = (cond: unknown) => () => q.search(admin, { type: "Message", where: { subject: cond as never } });
+  assert.throws(bad({ in: "abc" }), OntologyQueryError);
+  assert.throws(bad({ contains: 5 }), OntologyQueryError);
+  assert.throws(bad({ prefix: {} }), OntologyQueryError);
+  assert.throws(bad({ exists: "yes" }), OntologyQueryError);
+  assert.throws(bad({ gt: null }), OntologyQueryError);
+  assert.throws(bad({ lte: true }), /needs a string or number/);
+});
+
 test("query search: row scope hides other mailboxes; agents get no snippet and cannot filter on it", () => {
   const q = engine();
   assert.deepEqual(q.search(owner, { type: "Message" }).objects.map((o) => o.id), ["m1", "m2", "m3", "m4"]);
