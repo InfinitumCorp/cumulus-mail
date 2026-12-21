@@ -7,7 +7,7 @@
  * - Wires the registry's mail Object Types with the mail metrics, the default RBAC/ABAC
  *   policy and the mail Action Types, and saves the snapshot after every committed action.
  * - Maps a signed-in user to a Principal: an id in ONTOLOGY_ADMIN_USER_IDS is `admin`
- *   (every mailbox); anyone else is `owner` of their own mailbox (their tenant id).
+ *   (every mailbox); an id in ONTOLOGY_AGENT_USER_IDS is `agent` in its own mailbox; anyone else is `owner` of their own mailbox (their tenant id).
  */
 import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -40,11 +40,16 @@ export function ontologyPaths(env: NodeJS.ProcessEnv = process.env): { dataPath:
 
 /** Signed-in user -> ontology Principal. Unknown roles grant nothing; admin must be listed. */
 export function principalForUser(userId: string, env: NodeJS.ProcessEnv = process.env): Principal {
-  const admins = (env.ONTOLOGY_ADMIN_USER_IDS ?? "")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (admins.includes(userId)) return { id: `user:${userId}`, roles: ["admin"] };
+  const list = (v: string | undefined) =>
+    (v ?? "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+  if (list(env.ONTOLOGY_ADMIN_USER_IDS).includes(userId)) return { id: `user:${userId}`, roles: ["admin"] };
+  // Agent accounts act inside their own mailbox with the narrower agent column policy (admin wins).
+  if (list(env.ONTOLOGY_AGENT_USER_IDS).includes(userId)) {
+    return { id: `user:${userId}`, roles: ["agent"], attributes: { mailboxIds: [userId] } };
+  }
   return { id: `user:${userId}`, roles: ["owner"], attributes: { mailboxIds: [userId] } };
 }
 

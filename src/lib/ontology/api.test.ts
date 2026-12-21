@@ -469,3 +469,9 @@ test("runtime: principalForUser grants admin only to listed user ids", () => {
   assert.deepEqual(principalForUser("ops", env), { id: "user:ops", roles: ["admin"] });
   assert.deepEqual(principalForUser("alice", env), { id: "user:alice", roles: ["owner"], attributes: { mailboxIds: ["alice"] } });
 });
+
+test("runtime: principalForUser maps agent ids to the agent role, admin wins", () => {
+  const env = { ONTOLOGY_ADMIN_USER_IDS: "root", ONTOLOGY_AGENT_USER_IDS: "bot, root" };
+  assert.deepEqual(principalForUser("bot", env), { id: "user:bot", roles: ["agent"], attributes: { mailboxIds: ["bot"] } });
+  assert.deepEqual(principalForUser("root", env), { id: "user:root", roles: ["admin"] });
+});

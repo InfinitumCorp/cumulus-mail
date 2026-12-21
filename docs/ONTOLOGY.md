@@ -171,7 +171,7 @@ Other statuses: `400` bad request / invalid JSON / unknown op or bad field, `401
 
 ### Authentication and principals (`runtime.server.ts`)
 
-`principalForUser(userId)` maps the signed-in user to a `Principal`: a user id listed in `ONTOLOGY_ADMIN_USER_IDS` (comma-separated) becomes `{ roles: ["admin"] }`; anyone else is `{ roles: ["owner"], attributes: { mailboxIds: [userId] } }` — the product's tenant id is the mailbox id, so an owner can only see and act on their own mailbox. Agents are principals with the `agent` role created by calling `OntologyApi`/`ActionExecutor` directly (or by adding a role mapping in `principalForUser`).
+`principalForUser(userId)` maps the signed-in user to a `Principal`: a user id listed in `ONTOLOGY_ADMIN_USER_IDS` (comma-separated) becomes `{ roles: ["admin"] }`; anyone else is `{ roles: ["owner"], attributes: { mailboxIds: [userId] } }` — the product's tenant id is the mailbox id, so an owner can only see and act on their own mailbox. A user id listed in `ONTOLOGY_AGENT_USER_IDS` becomes `{ roles: ["agent"], attributes: { mailboxIds: [userId] } }` (agent column policy: no snippets; admin wins if listed in both).
 
 Runtime environment variables:
 
@@ -179,6 +179,7 @@ Runtime environment variables:
 - `ONTOLOGY_DATA_PATH` — snapshot file (default `<dir>/ontology.json`).
 - `ONTOLOGY_AUDIT_PATH` — audit JSON-lines file (default `<dir>/ontology-audit.jsonl`).
 - `ONTOLOGY_ADMIN_USER_IDS` — comma-separated user ids granted the `admin` role.
+- `ONTOLOGY_AGENT_USER_IDS` — comma-separated user ids granted the `agent` role (own mailbox only).
 
 The runtime loads the snapshot and audit log once per process, registers the mail metrics and actions, and saves the snapshot after every committed action. A missing snapshot starts an empty store; a corrupt snapshot or broken audit chain refuses to load (the routes answer `503` rather than serve wrong data).
 
