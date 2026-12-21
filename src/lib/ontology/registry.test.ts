@@ -87,3 +87,20 @@ test('OntologyRegistry: link type registration constraints', () => {
   });
   assert.ok(reg.getLinkType('User-has-Role'));
 });
+
+test('OntologyRegistry: validateObject ignores inherited prototype members as property values', () => {
+  const reg = new OntologyRegistry();
+  reg.registerObjectType({
+    name: 'Proto',
+    primaryKey: 'id',
+    schemaVersion: 1,
+    properties: {
+      id: { name: 'id', type: 'string', description: 'ID', required: true },
+      toString: { name: 'toString', type: 'string', description: 'Prototype-named', required: true },
+    },
+  });
+  const res = reg.validateObject('Proto', { id: 'a' });
+  assert.strictEqual(res.valid, false);
+  assert.ok(res.errors.some((e) => e.includes("Required property 'toString' is missing")));
+  assert.strictEqual(reg.validateObject('Proto', { id: 'a', toString: 'x' }).valid, true);
+});

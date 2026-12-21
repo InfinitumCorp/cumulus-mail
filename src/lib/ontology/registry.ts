@@ -94,12 +94,13 @@ export class OntologyRegistry {
     }
 
     const errors: string[] = [];
-    if (record[objType.primaryKey] === undefined || record[objType.primaryKey] === null) {
+    const pk = Object.hasOwn(record, objType.primaryKey) ? record[objType.primaryKey] : undefined;
+    if (pk === undefined || pk === null) {
       errors.push(`Missing primary key '${objType.primaryKey}' for object type '${objectTypeName}'.`);
     }
 
     for (const [propName, propDef] of Object.entries(objType.properties)) {
-      const val = record[propName];
+      const val = Object.hasOwn(record, propName) ? record[propName] : undefined;
       if (propDef.required && (val === undefined || val === null)) {
         errors.push(`Required property '${propName}' is missing.`);
       } else if (val !== undefined && val !== null) {
