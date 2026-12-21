@@ -72,3 +72,13 @@ test("lineage: impactAnalysis is transitive, cycle-safe, depth-limited and field
   assert.throws(() => g.impactAnalysis(n("t", "1"), { maxDepth: -1 }), /maxDepth/);
   assert.throws(() => g.impactAnalysis(n("t", "1"), { maxDepth: Number.NaN }), /maxDepth/);
 });
+
+test("lineage: non-cloneable metadata is rejected with a clear error and leaves the graph unchanged", () => {
+  const g = new LineageGraph({ now: fixedNow });
+  const bad = { id: "m1", source: n("a", "1"), target: n("b", "2"), edgeType: "source-of" as const, metadata: { f: () => 1 } };
+  assert.throws(() => g.addEdge(bad), /metadata must be structured-cloneable/);
+  assert.equal(g.listEdges().length, 0);
+  // the id was not consumed, so a corrected edge can reuse it
+  g.addEdge({ ...bad, metadata: { ok: true } });
+  assert.equal(g.listEdges().length, 1);
+});

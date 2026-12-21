@@ -79,10 +79,12 @@ export class LineageGraph {
       throw new Error("Lineage edge timestamp must be a parseable date string when given.");
     }
     if (nodeKey(edge.source) === nodeKey(edge.target)) throw new Error("Lineage edge cannot point at itself.");
-    const stored: LineageEdge = copyEdge({
-      ...edge,
-      timestamp: edge.timestamp ?? this.now().toISOString(),
-    });
+    let stored: LineageEdge;
+    try {
+      stored = copyEdge({ ...edge, timestamp: edge.timestamp ?? this.now().toISOString() });
+    } catch {
+      throw new Error(`Lineage edge '${edge.id}' metadata must be structured-cloneable plain data.`);
+    }
     this.edges.push(stored);
     this.ids.add(stored.id);
     return copyEdge(stored);
