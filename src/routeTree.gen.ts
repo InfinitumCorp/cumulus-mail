@@ -28,6 +28,11 @@ import { Route as ApiBridgeSyncRouteImport } from './routes/api/bridge/sync'
 import { Route as ApiCalendarTokenRouteImport } from './routes/api/calendar/$token'
 import { Route as ApiCronTickRouteImport } from './routes/api/cron/tick'
 import { Route as ApiMailboxDeltaRouteImport } from './routes/api/mailbox/delta'
+import { Route as ApiOntologyActionsRouteImport } from './routes/api/ontology/actions'
+import { Route as ApiOntologyAuditRouteImport } from './routes/api/ontology/audit'
+import { Route as ApiOntologyQueryRouteImport } from './routes/api/ontology/query'
+import { Route as ApiOntologyToolsRouteImport } from './routes/api/ontology/tools'
+import { Route as ApiOntologyTypesRouteImport } from './routes/api/ontology/types'
 import { Route as ApiAccountExportTokenRouteImport } from './routes/api/account/export/$token'
 import { Route as ApiImportProviderCallbackRouteImport } from './routes/api/import/$provider/callback'
 
@@ -126,6 +131,31 @@ const ApiMailboxDeltaRoute = ApiMailboxDeltaRouteImport.update({
   path: '/api/mailbox/delta',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiOntologyActionsRoute = ApiOntologyActionsRouteImport.update({
+  id: '/api/ontology/actions',
+  path: '/api/ontology/actions',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiOntologyAuditRoute = ApiOntologyAuditRouteImport.update({
+  id: '/api/ontology/audit',
+  path: '/api/ontology/audit',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiOntologyQueryRoute = ApiOntologyQueryRouteImport.update({
+  id: '/api/ontology/query',
+  path: '/api/ontology/query',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiOntologyToolsRoute = ApiOntologyToolsRouteImport.update({
+  id: '/api/ontology/tools',
+  path: '/api/ontology/tools',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiOntologyTypesRoute = ApiOntologyTypesRouteImport.update({
+  id: '/api/ontology/types',
+  path: '/api/ontology/types',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiAccountExportTokenRoute = ApiAccountExportTokenRouteImport.update({
   id: '/api/account/export/$token',
   path: '/api/account/export/$token',
@@ -158,6 +188,11 @@ export interface FileRoutesByFullPath {
   '/api/calendar/$token': typeof ApiCalendarTokenRoute
   '/api/cron/tick': typeof ApiCronTickRoute
   '/api/mailbox/delta': typeof ApiMailboxDeltaRoute
+  '/api/ontology/actions': typeof ApiOntologyActionsRoute
+  '/api/ontology/audit': typeof ApiOntologyAuditRoute
+  '/api/ontology/query': typeof ApiOntologyQueryRoute
+  '/api/ontology/tools': typeof ApiOntologyToolsRoute
+  '/api/ontology/types': typeof ApiOntologyTypesRoute
   '/api/account/export/$token': typeof ApiAccountExportTokenRoute
   '/api/import/$provider/callback': typeof ApiImportProviderCallbackRoute
 }
@@ -181,6 +216,11 @@ export interface FileRoutesByTo {
   '/api/calendar/$token': typeof ApiCalendarTokenRoute
   '/api/cron/tick': typeof ApiCronTickRoute
   '/api/mailbox/delta': typeof ApiMailboxDeltaRoute
+  '/api/ontology/actions': typeof ApiOntologyActionsRoute
+  '/api/ontology/audit': typeof ApiOntologyAuditRoute
+  '/api/ontology/query': typeof ApiOntologyQueryRoute
+  '/api/ontology/tools': typeof ApiOntologyToolsRoute
+  '/api/ontology/types': typeof ApiOntologyTypesRoute
   '/api/account/export/$token': typeof ApiAccountExportTokenRoute
   '/api/import/$provider/callback': typeof ApiImportProviderCallbackRoute
 }
@@ -205,6 +245,11 @@ export interface FileRoutesById {
   '/api/calendar/$token': typeof ApiCalendarTokenRoute
   '/api/cron/tick': typeof ApiCronTickRoute
   '/api/mailbox/delta': typeof ApiMailboxDeltaRoute
+  '/api/ontology/actions': typeof ApiOntologyActionsRoute
+  '/api/ontology/audit': typeof ApiOntologyAuditRoute
+  '/api/ontology/query': typeof ApiOntologyQueryRoute
+  '/api/ontology/tools': typeof ApiOntologyToolsRoute
+  '/api/ontology/types': typeof ApiOntologyTypesRoute
   '/api/account/export/$token': typeof ApiAccountExportTokenRoute
   '/api/import/$provider/callback': typeof ApiImportProviderCallbackRoute
 }
@@ -230,6 +275,11 @@ export interface FileRouteTypes {
     | '/api/calendar/$token'
     | '/api/cron/tick'
     | '/api/mailbox/delta'
+    | '/api/ontology/actions'
+    | '/api/ontology/audit'
+    | '/api/ontology/query'
+    | '/api/ontology/tools'
+    | '/api/ontology/types'
     | '/api/account/export/$token'
     | '/api/import/$provider/callback'
   fileRoutesByTo: FileRoutesByTo
@@ -253,6 +303,11 @@ export interface FileRouteTypes {
     | '/api/calendar/$token'
     | '/api/cron/tick'
     | '/api/mailbox/delta'
+    | '/api/ontology/actions'
+    | '/api/ontology/audit'
+    | '/api/ontology/query'
+    | '/api/ontology/tools'
+    | '/api/ontology/types'
     | '/api/account/export/$token'
     | '/api/import/$provider/callback'
   id:
@@ -276,6 +331,11 @@ export interface FileRouteTypes {
     | '/api/calendar/$token'
     | '/api/cron/tick'
     | '/api/mailbox/delta'
+    | '/api/ontology/actions'
+    | '/api/ontology/audit'
+    | '/api/ontology/query'
+    | '/api/ontology/tools'
+    | '/api/ontology/types'
     | '/api/account/export/$token'
     | '/api/import/$provider/callback'
   fileRoutesById: FileRoutesById
@@ -300,6 +360,11 @@ export interface RootRouteChildren {
   ApiCalendarTokenRoute: typeof ApiCalendarTokenRoute
   ApiCronTickRoute: typeof ApiCronTickRoute
   ApiMailboxDeltaRoute: typeof ApiMailboxDeltaRoute
+  ApiOntologyActionsRoute: typeof ApiOntologyActionsRoute
+  ApiOntologyAuditRoute: typeof ApiOntologyAuditRoute
+  ApiOntologyQueryRoute: typeof ApiOntologyQueryRoute
+  ApiOntologyToolsRoute: typeof ApiOntologyToolsRoute
+  ApiOntologyTypesRoute: typeof ApiOntologyTypesRoute
   ApiAccountExportTokenRoute: typeof ApiAccountExportTokenRoute
   ApiImportProviderCallbackRoute: typeof ApiImportProviderCallbackRoute
 }
@@ -439,6 +504,41 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiMailboxDeltaRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/ontology/actions': {
+      id: '/api/ontology/actions'
+      path: '/api/ontology/actions'
+      fullPath: '/api/ontology/actions'
+      preLoaderRoute: typeof ApiOntologyActionsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/ontology/audit': {
+      id: '/api/ontology/audit'
+      path: '/api/ontology/audit'
+      fullPath: '/api/ontology/audit'
+      preLoaderRoute: typeof ApiOntologyAuditRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/ontology/query': {
+      id: '/api/ontology/query'
+      path: '/api/ontology/query'
+      fullPath: '/api/ontology/query'
+      preLoaderRoute: typeof ApiOntologyQueryRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/ontology/tools': {
+      id: '/api/ontology/tools'
+      path: '/api/ontology/tools'
+      fullPath: '/api/ontology/tools'
+      preLoaderRoute: typeof ApiOntologyToolsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/ontology/types': {
+      id: '/api/ontology/types'
+      path: '/api/ontology/types'
+      fullPath: '/api/ontology/types'
+      preLoaderRoute: typeof ApiOntologyTypesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/account/export/$token': {
       id: '/api/account/export/$token'
       path: '/api/account/export/$token'
@@ -476,6 +576,11 @@ const rootRouteChildren: RootRouteChildren = {
   ApiCalendarTokenRoute: ApiCalendarTokenRoute,
   ApiCronTickRoute: ApiCronTickRoute,
   ApiMailboxDeltaRoute: ApiMailboxDeltaRoute,
+  ApiOntologyActionsRoute: ApiOntologyActionsRoute,
+  ApiOntologyAuditRoute: ApiOntologyAuditRoute,
+  ApiOntologyQueryRoute: ApiOntologyQueryRoute,
+  ApiOntologyToolsRoute: ApiOntologyToolsRoute,
+  ApiOntologyTypesRoute: ApiOntologyTypesRoute,
   ApiAccountExportTokenRoute: ApiAccountExportTokenRoute,
   ApiImportProviderCallbackRoute: ApiImportProviderCallbackRoute,
 }
