@@ -98,14 +98,19 @@ export class OntologyAuditLog {
     if (this.file && existsSync(this.file)) {
       const lines = readFileSync(this.file, "utf8").split("\n").filter((l) => l.trim() !== "");
       const loaded: AuditEntry[] = lines.map((l, i) => {
+        let parsed: unknown;
         try {
-          return JSON.parse(l) as AuditEntry;
+          parsed = JSON.parse(l);
         } catch {
           throw new AuditChainError(i + 1, "line is not valid JSON");
         }
+        if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new AuditChainError(i + 1, "line is not a JSON object");
+        }
+        return parsed as AuditEntry;
       });
       const problems = verifyAuditChain(loaded);
-      if (problems.length) throw new AuditChainError(problems.length, `existing log is broken: ${problems.join("; ")}`);
+      if (problems.length) throw new AuditChainError(Number(/^entry (\d+)/.exec(problems[0])?.[1] ?? 0), `existing log is broken: ${problems.join("; ")}`);
       for (const e of loaded) this.entries.push(deepFreeze(e));
     }
   }
