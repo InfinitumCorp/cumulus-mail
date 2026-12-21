@@ -175,3 +175,16 @@ test("persistence: objects without a declared schema version, or array-shaped sc
   arr.checksum = ontologySnapshotChecksum(arr.payload);
   assert.throws(() => restoreOntology(globalOntologyRegistry, arr), /malformed/);
 });
+
+test("persistence: null or non-object entries in a re-signed snapshot raise OntologyPersistenceError, not TypeError", () => {
+  const { store, lineage } = fixture();
+  const mutate = (fn: (p: ReturnType<typeof snapshotOntology>["payload"]) => void) => {
+    const snap = snapshotOntology(store, lineage);
+    fn(snap.payload);
+    snap.checksum = ontologySnapshotChecksum(snap.payload);
+    return snap;
+  };
+  assert.throws(() => restoreOntology(globalOntologyRegistry, mutate((p) => { (p.links as unknown[]).push(null); })), OntologyPersistenceError);
+  assert.throws(() => restoreOntology(globalOntologyRegistry, mutate((p) => { (p.lineage as unknown[]).push(7); })), OntologyPersistenceError);
+  assert.throws(() => restoreOntology(globalOntologyRegistry, mutate((p) => { (p.objects.Thread as unknown[]).push(null); })), OntologyPersistenceError);
+});
