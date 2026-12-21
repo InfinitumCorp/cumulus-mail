@@ -159,7 +159,7 @@ export class OntologyQueryEngine {
   /** Refuses queries that touch a property that does not exist or that the principal cannot read on a row. */
   private requireReadable(principal: Principal, type: string, props: string[], rows: OntologyRecord[]): void {
     const def = this.typeDef(type);
-    for (const p of props) if (!def.properties[p]) throw new OntologyQueryError(`'${p}' is not a property of ${type}.`);
+    for (const p of props) if (!Object.hasOwn(def.properties, p)) throw new OntologyQueryError(`'${p}' is not a property of ${type}.`);
     for (const row of rows) {
       const cols = this.policy.readableColumns(principal, this.store.registry, type, row);
       for (const p of props) {

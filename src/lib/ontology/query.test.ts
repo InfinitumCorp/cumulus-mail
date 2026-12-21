@@ -197,3 +197,13 @@ test("query: results are copies and a persisted store answers identically after 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("query search: prototype-named properties are not treated as real properties", () => {
+  const q = engine();
+  for (const p of ["constructor", "toString", "__proto__"]) {
+    assert.throws(() => q.search(admin, { type: "Message", where: { [p]: "x" } }), OntologyQueryError);
+    assert.throws(() => q.search(admin, { type: "Message", orderBy: { property: p } }), OntologyQueryError);
+  }
+  // Also refused when no rows are visible to the principal.
+  assert.throws(() => q.search(outsider, { type: "Mailbox", where: { constructor: "x" } }), OntologyQueryError);
+});
