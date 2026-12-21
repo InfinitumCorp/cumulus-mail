@@ -41,6 +41,11 @@ export class OntologyPolicy {
     this.roles = roles;
   }
 
+  /** Own-property lookup so role names like "constructor" or "__proto__" never resolve to Object.prototype members. */
+  private grantFor(roleName: string): RoleGrant | undefined {
+    return Object.hasOwn(this.roles, roleName) ? this.roles[roleName] : undefined;
+  }
+
   roleNames(): string[] {
     return Object.keys(this.roles);
   }
@@ -59,7 +64,7 @@ export class OntologyPolicy {
     const reasons: string[] = [];
     if (principal.roles.length === 0) return { allowed: false, reasons: ["principal has no roles"] };
     for (const roleName of principal.roles) {
-      const grant = this.roles[roleName];
+      const grant = this.grantFor(roleName);
       if (!grant) {
         reasons.push(`role '${roleName}' is not defined`);
         continue;
@@ -90,7 +95,7 @@ export class OntologyPolicy {
     const cols = new Set<string>();
     if (!def) return cols;
     for (const roleName of principal.roles) {
-      const grant = this.roles[roleName];
+      const grant = this.grantFor(roleName);
       if (!grant || this.rowAllowed(grant, principal, object, objectType)) continue;
       const readable = grant.columns[objectType]?.read;
       for (const p of Object.keys(def.properties)) if (includes(readable, p)) cols.add(p);
