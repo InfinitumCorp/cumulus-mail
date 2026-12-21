@@ -35,7 +35,12 @@ export interface ImpactEntry {
 
 const EDGE_TYPES: ReadonlySet<string> = new Set(["transformation", "derived-from", "source-of", "consumed-by"]);
 
-const copyEdge = (e: LineageEdge): LineageEdge => ({ ...e, source: { ...e.source }, target: { ...e.target } });
+const copyEdge = (e: LineageEdge): LineageEdge => ({
+  ...e,
+  source: { ...e.source },
+  target: { ...e.target },
+  ...(e.metadata !== undefined ? { metadata: structuredClone(e.metadata) } : {}),
+});
 
 const nodeKey = (n: LineageNode) => `${n.type}\u0000${n.id}\u0000${n.field ?? ""}`;
 
@@ -70,13 +75,16 @@ export class LineageGraph {
     if (!EDGE_TYPES.has(edge.edgeType)) throw new Error(`Unknown lineage edge type '${String(edge.edgeType)}'.`);
     checkNode(edge.source, "source");
     checkNode(edge.target, "target");
+    if (edge.timestamp !== undefined && (typeof edge.timestamp !== "string" || Number.isNaN(Date.parse(edge.timestamp)))) {
+      throw new Error("Lineage edge timestamp must be a parseable date string when given.");
+    }
     if (nodeKey(edge.source) === nodeKey(edge.target)) throw new Error("Lineage edge cannot point at itself.");
-    const stored: LineageEdge = {
-      ...edge,
-      source: { ...edge.source },
-      target: { ...edge.target },
-      timestamp: edge.timestamp ?? this.now().toISOString(),
-    };
+    let stored: LineageEdge;
+    try {
+      stored = copyEdge({ ...edge, timestamp: edge.timestamp ?? this.now().toISOString() });
+    } catch {
+      throw new Error(`Lineage edge '${edge.id}' metadata must be structured-cloneable plain data.`);
+    }
     this.edges.push(stored);
     this.ids.add(stored.id);
     return copyEdge(stored);
@@ -111,6 +119,9 @@ export class LineageGraph {
   impactAnalysis(node: LineageNode, opts: { maxDepth?: number } = {}): ImpactEntry[] {
     checkNode(node, "query");
     const maxDepth = opts.maxDepth ?? 32;
+    if (typeof maxDepth !== "number" || maxDepth < 0 || (maxDepth !== Infinity && !Number.isInteger(maxDepth))) {
+      throw new Error("impactAnalysis maxDepth must be a non-negative integer or Infinity.");
+    }
     const seen = new Set<string>([nodeKey(node)]);
     const result: ImpactEntry[] = [];
     let frontier: ImpactEntry[] = [{ node, depth: 0, via: [] }];

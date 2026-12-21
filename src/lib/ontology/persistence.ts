@@ -8,9 +8,9 @@
  * - saveOntologyFile writes to a temp file in the same directory and renames it into place,
  *   so a crash mid-write never leaves a half-written snapshot.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile, unlink } from "node:fs/promises";
-import { dirname, basename, join } from "node:path";
+import { dirname, basename, join, resolve } from "node:path";
 import type { OntologyRegistry } from "./registry.ts";
 import { OntologyStore, type LinkInstance, type OntologyRecord } from "./store.ts";
 import { LineageGraph, type LineageEdge } from "./lineage.ts";
@@ -64,13 +64,15 @@ export function snapshotOntology(
   lineage?: LineageGraph,
   opts: { now?: () => Date } = {},
 ): OntologySnapshot {
-  const objects: Record<string, OntologyRecord[]> = {};
-  const schemaVersions: Record<string, number> = {};
-  for (const type of store.objectTypes().sort()) {
-    objects[type] = store.listObjects(type);
-    const def = store.registry.getObjectType(type);
-    if (def) schemaVersions[type] = def.schemaVersion;
-  }
+  // fromEntries defines own properties, so a type named "__proto__" is kept instead of mutating the prototype.
+  const types = store.objectTypes().sort();
+  const objects: Record<string, OntologyRecord[]> = Object.fromEntries(types.map((t) => [t, store.listObjects(t)]));
+  const schemaVersions: Record<string, number> = Object.fromEntries(
+    types.flatMap((t) => {
+      const def = store.registry.getObjectType(t);
+      return def ? [[t, def.schemaVersion] as const] : [];
+    }),
+  );
   const payload: OntologySnapshotPayload = {
     savedAt: (opts.now?.() ?? new Date()).toISOString(),
     schemaVersions,
@@ -92,7 +94,7 @@ function assertSnapshot(raw: unknown): asserts raw is OntologySnapshot {
   const p = s.payload as Partial<OntologySnapshotPayload> | undefined;
   if (
     !p || typeof p !== "object" || typeof p.savedAt !== "string" ||
-    !p.schemaVersions || typeof p.schemaVersions !== "object" ||
+    !p.schemaVersions || typeof p.schemaVersions !== "object" || Array.isArray(p.schemaVersions) ||
     !p.objects || typeof p.objects !== "object" || Array.isArray(p.objects) ||
     !Array.isArray(p.links) || !Array.isArray(p.lineage)
   ) {
@@ -123,6 +125,13 @@ export function restoreOntology(
       );
     }
   }
+  // Every object type must declare its schema version, otherwise the "newer than code" gate above
+  // could be bypassed by simply omitting the type from schemaVersions.
+  for (const type of Object.keys(payload.objects)) {
+    if (!Object.hasOwn(payload.schemaVersions, type)) {
+      throw new OntologyPersistenceError(`Snapshot has objects of '${type}' but no schema version for it.`);
+    }
+  }
   const store = new OntologyStore(registry, opts);
   const lineage = new LineageGraph(opts);
   try {
@@ -139,8 +148,28 @@ export function restoreOntology(
   return { store, lineage, savedAt: payload.savedAt };
 }
 
-/** Atomically writes a snapshot as JSON (temp file + rename in the same directory). */
-export async function saveOntologyFile(
+const saveQueues = new Map<string, Promise<unknown>>();
+
+/**
+ * Atomically writes a snapshot as JSON (temp file + rename in the same directory).
+ * Saves to the same path in this process run one at a time (concurrent renames onto one
+ * target can fail on Windows), each with its own unique temp file.
+ */
+export function saveOntologyFile(
+  path: string,
+  store: OntologyStore,
+  lineage?: LineageGraph,
+  opts: { now?: () => Date } = {},
+): Promise<OntologySnapshot> {
+  const key = resolve(path);
+  const run = (saveQueues.get(key) ?? Promise.resolve()).catch(() => {}).then(() => writeSnapshotFile(path, store, lineage, opts));
+  saveQueues.set(key, run);
+  const cleanup = () => { if (saveQueues.get(key) === run) saveQueues.delete(key); };
+  run.then(cleanup, cleanup);
+  return run;
+}
+
+async function writeSnapshotFile(
   path: string,
   store: OntologyStore,
   lineage?: LineageGraph,
@@ -149,7 +178,7 @@ export async function saveOntologyFile(
   const snap = snapshotOntology(store, lineage, opts);
   const dir = dirname(path);
   await mkdir(dir, { recursive: true });
-  const tmp = join(dir, `.${basename(path)}.${process.pid}.${Date.now()}.tmp`);
+  const tmp = join(dir, `.${basename(path)}.${process.pid}.${randomUUID()}.tmp`);
   try {
     await writeFile(tmp, `${JSON.stringify(snap, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
     await rename(tmp, path);

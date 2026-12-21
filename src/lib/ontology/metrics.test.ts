@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { globalOntologyRegistry, OntologyRegistry } from "./registry.ts";
 import { OntologyStore } from "./store.ts";
-import { MetricEngine, MetricError, registerMailMetrics, toEpochMs } from "./metrics.ts";
+import { MetricEngine, MetricError, matchesWhere, registerMailMetrics, toEpochMs } from "./metrics.ts";
 
 function fixture() {
   const store = new OntologyStore(globalOntologyRegistry, { now: () => new Date("2026-12-20T00:00:00Z") });
@@ -68,9 +68,13 @@ test("metrics: governance — undeclared metrics, duplicates and unknown propert
   assert.throws(() => engine.register("Mailbox", "unread_count", { baseType: "Message", compute: () => 0 }), /already has a canonical computation/);
   assert.throws(() => engine.compute(store, "Message", "bounce_rate", { groupBy: "colour" }), /not a property of Message/);
   assert.throws(() => engine.compute(store, "Message", "bounce_rate", { where: { colour: "x" } }), /not a property/);
+  assert.throws(() => engine.compute(store, "Message", "bounce_rate", { groupBy: "constructor" }), /not a property of Message/);
+  assert.throws(() => engine.compute(store, "Message", "bounce_rate", { where: { toString: "x" } }), /not a property/);
   const bare = new MetricEngine(globalOntologyRegistry);
   assert.throws(() => bare.compute(store, "Mailbox", "unread_count"), /no canonical computation bound/);
   assert.throws(() => bare.register("Mailbox", "made_up", { baseType: "Message", compute: () => 0 }), /not defined/);
+  assert.throws(() => bare.register("Mailbox", "constructor", { baseType: "Message", compute: () => 0 }), /not defined/);
+  assert.throws(() => engine.compute(store, "Mailbox", "toString"), /not defined/);
   assert.throws(() => bare.register("Mailbox", "unread_count", { baseType: "Ghost", compute: () => 0 }), /not registered/);
   assert.equal(engine.list().length, 4);
   assert.ok(engine.has("Message", "delivery_rate"));
@@ -100,4 +104,53 @@ test("metrics: toEpochMs parses ISO, numbers and Dates", () => {
   assert.equal(toEpochMs("not a date"), null);
   assert.equal(toEpochMs(""), null);
   assert.equal(toEpochMs(undefined), null);
+});
+
+test("matchesWhere: prototype-named keys read as missing, not as inherited members", () => {
+  assert.equal(matchesWhere({}, { constructor: null }), true);
+  assert.equal(matchesWhere({}, { toString: "x" }), false);
+  assert.equal(matchesWhere({ constructor: "x" }, { constructor: "x" }), true);
+});
+
+test("metrics: names containing dots do not collide and list() round-trips them", () => {
+  const reg = new OntologyRegistry();
+  const metric = (name: string) => ({ [name]: { name, description: "count", canonicalComputation: "count" } });
+  const props = { id: { name: "id", type: "string" as const, description: "id", required: true } };
+  reg.registerObjectType({ name: "a.b", primaryKey: "id", schemaVersion: 1, properties: props, metrics: metric("c") });
+  reg.registerObjectType({ name: "a", primaryKey: "id", schemaVersion: 1, properties: props, metrics: metric("b.c") });
+  const engine = new MetricEngine(reg);
+  engine.register("a.b", "c", { baseType: "a.b", compute: () => 1 });
+  engine.register("a", "b.c", { baseType: "a", compute: () => 2 });
+  const store = new OntologyStore(reg);
+  assert.equal(engine.compute(store, "a.b", "c").value, 1);
+  assert.equal(engine.compute(store, "a", "b.c").value, 2);
+  assert.deepEqual(engine.list().map((l) => [l.objectType, l.metric]).sort(), [["a", "b.c"], ["a.b", "c"]]);
+});
+
+test("metrics: response_time honours rowFilter on the original message and skips negative gaps", () => {
+  const { store, engine } = fixture();
+  // Hide in1 (mb1 original): out1's reply gap must not be computed from a row the caller cannot see.
+  const r = engine.compute(store, "Message", "response_time", { rowFilter: (row) => row.id !== "in1" });
+  assert.equal(r.value, 180);
+  // A reply stamped before its original was received is clock skew, not a response time.
+  store.upsertObject("Message", {
+    id: "out6", threadId: "t1", mailboxId: "mb1", unread: false, direction: "outbound",
+    inReplyTo: "in2", sentAt: "2026-12-20T10:00:00Z", deliveryStatus: "delivered",
+  });
+  assert.equal(engine.compute(store, "Message", "response_time").value, 120);
+});
+
+test("metrics: rowFilter restricts count, value and groups; empty result yields null with zero count", () => {
+  const { store, engine } = fixture();
+  const r = engine.compute(store, "Mailbox", "unread_count", {
+    groupBy: "mailboxId",
+    rowFilter: (row) => row.mailboxId === "mb1",
+  });
+  assert.equal(r.value, 2);
+  assert.equal(r.count, store.listObjects("Message").filter((x) => x.mailboxId === "mb1").length);
+  assert.deepEqual(r.groups?.map((g) => [g.key, g.value]), [["mb1", 2]]);
+  const none = engine.compute(store, "Message", "delivery_rate", { rowFilter: () => false, groupBy: "mailboxId" });
+  assert.equal(none.value, null);
+  assert.equal(none.count, 0);
+  assert.deepEqual(none.groups, []);
 });

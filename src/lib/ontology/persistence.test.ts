@@ -133,3 +133,58 @@ test("persistence: file save/load round-trip is atomic and missing files load em
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("saveOntologyFile: concurrent saves in the same millisecond use distinct temp files and leave a valid snapshot", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "onto-concurrent-"));
+  const realNow = Date.now;
+  Date.now = () => 1_700_000_000_000; // freeze the clock so a pid+timestamp temp name would collide
+  try {
+    const { store, lineage } = fixture();
+    const path = join(dir, "snap.json");
+    await Promise.all(Array.from({ length: 8 }, () => saveOntologyFile(path, store, lineage, { now: fixedNow })));
+    assert.deepEqual(await readdir(dir), ["snap.json"]);
+    const loaded = await loadOntologyFile(path, globalOntologyRegistry, { required: true });
+    assert.equal(loaded.store.listObjects("Message").length, 2);
+  } finally {
+    Date.now = realNow;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("persistence: an object type named __proto__ survives snapshot and restore", () => {
+  const reg = new OntologyRegistry();
+  reg.registerObjectType({ name: "__proto__", primaryKey: "id", properties: { id: { type: "string" } } } as never);
+  const store = new OntologyStore(reg, { now: fixedNow });
+  store.upsertObject("__proto__", { id: "x1" });
+  const snap = snapshotOntology(store, undefined, { now: fixedNow });
+  assert.ok(Object.hasOwn(snap.payload.objects, "__proto__"));
+  assert.ok(Object.hasOwn(snap.payload.schemaVersions, "__proto__"));
+  const back = restoreOntology(reg, JSON.parse(JSON.stringify(snap)));
+  assert.deepEqual(back.store.listObjects("__proto__"), [{ id: "x1" }]);
+});
+
+test("persistence: objects without a declared schema version, or array-shaped schemaVersions, are refused", () => {
+  const { store } = fixture();
+  const missing = snapshotOntology(store);
+  delete missing.payload.schemaVersions.Message;
+  missing.checksum = ontologySnapshotChecksum(missing.payload);
+  assert.throws(() => restoreOntology(globalOntologyRegistry, missing), /no schema version/);
+
+  const arr = snapshotOntology(store);
+  (arr.payload as unknown as { schemaVersions: unknown }).schemaVersions = [];
+  arr.checksum = ontologySnapshotChecksum(arr.payload);
+  assert.throws(() => restoreOntology(globalOntologyRegistry, arr), /malformed/);
+});
+
+test("persistence: null or non-object entries in a re-signed snapshot raise OntologyPersistenceError, not TypeError", () => {
+  const { store, lineage } = fixture();
+  const mutate = (fn: (p: ReturnType<typeof snapshotOntology>["payload"]) => void) => {
+    const snap = snapshotOntology(store, lineage);
+    fn(snap.payload);
+    snap.checksum = ontologySnapshotChecksum(snap.payload);
+    return snap;
+  };
+  assert.throws(() => restoreOntology(globalOntologyRegistry, mutate((p) => { (p.links as unknown[]).push(null); })), OntologyPersistenceError);
+  assert.throws(() => restoreOntology(globalOntologyRegistry, mutate((p) => { (p.lineage as unknown[]).push(7); })), OntologyPersistenceError);
+  assert.throws(() => restoreOntology(globalOntologyRegistry, mutate((p) => { (p.objects.Thread as unknown[]).push(null); })), OntologyPersistenceError);
+});

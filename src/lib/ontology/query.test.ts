@@ -80,6 +80,17 @@ test("query search: refuses unknown types, properties, operators and bad limits"
   assert.equal(q.search(admin, { type: "Message", limit: 10_000 }).objects.length, 6, "limit is capped, not refused");
 });
 
+test("query search: malformed operator operands raise OntologyQueryError, not TypeError", () => {
+  const q = engine();
+  const bad = (cond: unknown) => () => q.search(admin, { type: "Message", where: { subject: cond as never } });
+  assert.throws(bad({ in: "abc" }), OntologyQueryError);
+  assert.throws(bad({ contains: 5 }), OntologyQueryError);
+  assert.throws(bad({ prefix: {} }), OntologyQueryError);
+  assert.throws(bad({ exists: "yes" }), OntologyQueryError);
+  assert.throws(bad({ gt: null }), OntologyQueryError);
+  assert.throws(bad({ lte: true }), /needs a string or number/);
+});
+
 test("query search: row scope hides other mailboxes; agents get no snippet and cannot filter on it", () => {
   const q = engine();
   assert.deepEqual(q.search(owner, { type: "Message" }).objects.map((o) => o.id), ["m1", "m2", "m3", "m4"]);
@@ -195,5 +206,48 @@ test("query: results are copies and a persisted store answers identically after 
     assert.deepEqual(ask(q2), ask(q));
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("query search: prototype-named properties are not treated as real properties", () => {
+  const q = engine();
+  for (const p of ["constructor", "toString", "__proto__"]) {
+    assert.throws(() => q.search(admin, { type: "Message", where: { [p]: "x" } }), OntologyQueryError);
+    assert.throws(() => q.search(admin, { type: "Message", orderBy: { property: p } }), OntologyQueryError);
+  }
+  // Also refused when no rows are visible to the principal.
+  assert.throws(() => q.search(outsider, { type: "Mailbox", where: { constructor: "x" } }), OntologyQueryError);
+});
+
+test("query search: orderBy keeps missing values last in both directions and rejects bad directions or unreadable columns", () => {
+  const q = engine();
+  const ids = (direction: "asc" | "desc") =>
+    q.search(admin, { type: "Message", orderBy: { property: "sentAt", direction } }).objects.map((o) => o.id);
+  // m1, m3 and x1 have no sentAt; they trail in both directions.
+  assert.deepEqual(ids("asc").slice(0, 3), ["x2", "m2", "m4"]);
+  assert.deepEqual(ids("desc").slice(0, 3), ["m4", "m2", "x2"]);
+  assert.equal(new Set(ids("asc").slice(3)).size, 3);
+  assert.equal(new Set(ids("desc").slice(3)).size, 3);
+  assert.throws(() => q.search(admin, { type: "Message", orderBy: { property: "sentAt", direction: "sideways" as never } }), /asc or desc/);
+  assert.throws(() => q.search(agent, { type: "Message", orderBy: { property: "snippet" } }), /Not permitted/);
+});
+
+test("query traverse/paths: direction filter, same-endpoint paths and invalid depth or limit operands", () => {
+  const q = engine();
+  const m1 = { type: "Message", id: "m1" };
+  const outOnly = q.traverse(admin, m1, { maxDepth: 1, direction: "out" });
+  assert.deepEqual(outOnly.nodes.map((x) => x.id).sort(), ["carol@example.test", "l1", "t1"]);
+  assert.equal(q.traverse(admin, m1, { maxDepth: 1, direction: "in" }).nodes.length, 0, "nothing links into m1");
+  assert.equal(q.traverse(admin, m1).truncated, false);
+
+  const same = q.paths(admin, m1, m1);
+  assert.deepEqual(same.paths, []);
+  assert.equal(same.truncated, false);
+
+  for (const bad of [0, -1, 1.5, Number.NaN, "2" as unknown as number]) {
+    assert.throws(() => q.traverse(admin, m1, { maxDepth: bad }), OntologyQueryError, `traverse maxDepth ${String(bad)}`);
+    assert.throws(() => q.paths(admin, m1, { type: "Message", id: "x1" }, { maxDepth: bad }), OntologyQueryError, `paths maxDepth ${String(bad)}`);
+    assert.throws(() => q.traverse(admin, m1, { limit: bad }), OntologyQueryError, `traverse limit ${String(bad)}`);
+    assert.throws(() => q.paths(admin, m1, { type: "Message", id: "x1" }, { maxPaths: bad }), OntologyQueryError, `paths maxPaths ${String(bad)}`);
   }
 });

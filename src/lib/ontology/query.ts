@@ -99,6 +99,8 @@ function compare(a: unknown, b: unknown): number {
   return sa < sb ? -1 : sa > sb ? 1 : 0;
 }
 
+const own = (r: OntologyRecord, k: string): unknown => (Object.hasOwn(r, k) ? r[k] : undefined);
+
 function rangeValue(v: unknown, isDate: boolean): number | string | null {
   if (v === undefined || v === null) return null;
   if (isDate) {
@@ -159,7 +161,7 @@ export class OntologyQueryEngine {
   /** Refuses queries that touch a property that does not exist or that the principal cannot read on a row. */
   private requireReadable(principal: Principal, type: string, props: string[], rows: OntologyRecord[]): void {
     const def = this.typeDef(type);
-    for (const p of props) if (!def.properties[p]) throw new OntologyQueryError(`'${p}' is not a property of ${type}.`);
+    for (const p of props) if (!Object.hasOwn(def.properties, p)) throw new OntologyQueryError(`'${p}' is not a property of ${type}.`);
     for (const row of rows) {
       const cols = this.policy.readableColumns(principal, this.store.registry, type, row);
       for (const p of props) {
@@ -176,19 +178,27 @@ export class OntologyQueryEngine {
     for (const [p, cond] of Object.entries(where)) {
       if (cond !== null && typeof cond === "object") {
         for (const op of Object.keys(cond)) if (!OPS.has(op)) throw new OntologyQueryError(`Unknown operator '${op}' on ${q.type}.${p}.`);
+        const c = cond as Record<string, unknown>;
+        const bad = (op: string, want: string) => new OntologyQueryError(`Operator '${op}' on ${q.type}.${p} needs ${want}.`);
+        if (c.in !== undefined && !Array.isArray(c.in)) throw bad("in", "an array");
+        if (c.exists !== undefined && typeof c.exists !== "boolean") throw bad("exists", "a boolean");
+        for (const op of ["contains", "prefix"]) if (c[op] !== undefined && typeof c[op] !== "string") throw bad(op, "a string");
+        for (const op of ["gt", "gte", "lt", "lte"]) {
+          if (c[op] !== undefined && typeof c[op] !== "string" && typeof c[op] !== "number") throw bad(op, "a string or number");
+        }
       }
     }
     const props = [...Object.keys(where), ...(q.orderBy ? [q.orderBy.property] : [])];
     const rows = this.store.listObjects(q.type).filter((r) => this.visible(principal, q.type, r) !== null);
     this.requireReadable(principal, q.type, props, rows);
     const hits = rows.filter((r) =>
-      Object.entries(where).every(([p, cond]) => matches(r[p], cond, def.properties[p].type === "datetime")),
+      Object.entries(where).every(([p, cond]) => matches(Object.hasOwn(r, p) ? r[p] : undefined, cond, def.properties[p].type === "datetime")),
     );
     if (q.orderBy) {
       const { property, direction = "asc" } = q.orderBy;
       if (direction !== "asc" && direction !== "desc") throw new OntologyQueryError(`orderBy.direction must be asc or desc.`);
       const isDate = def.properties[property].type === "datetime";
-      const key = (r: OntologyRecord) => (isDate ? rangeValue(r[property], true) : r[property]);
+      const key = (r: OntologyRecord) => (isDate ? rangeValue(own(r, property), true) : own(r, property));
       hits.sort((a, b) => {
         const c = compare(key(a), key(b));
         const ka = key(a);

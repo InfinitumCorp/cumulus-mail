@@ -201,6 +201,12 @@ test("audit: the JSON-lines file reloads and verifies; an edited or removed line
     assert.throws(() => new OntologyAuditLog({ file }), /prevHash|seq/);
     await writeFile(file, lines.join("\n") + "\nnot json\n");
     assert.throws(() => new OntologyAuditLog({ file }), /not valid JSON/);
+    for (const bad of ["null", "5", "[]"]) {
+      await writeFile(file, lines.join("\n") + "\n" + bad + "\n");
+      assert.throws(() => new OntologyAuditLog({ file }), (e: unknown) => e instanceof AuditChainError && /not a JSON object/.test(e.message) && e.seq === 5);
+    }
+    await writeFile(file, edited.join("\n") + "\n");
+    assert.throws(() => new OntologyAuditLog({ file }), (e: unknown) => e instanceof AuditChainError && e.seq === 2);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -219,4 +225,16 @@ test("policy: reads are redacted per role; other mailboxes are invisible", () =>
   const admin: Principal = { id: "root", roles: ["admin"] };
   assert.equal(policy.redact(admin, globalOntologyRegistry, "Message", msg)!.snippet, "secret body");
   assert.equal(policy.checkAction(admin, "move_to_folder", "Message", msg, ["folder"]).allowed, true);
+});
+
+test("actions: optional parameters named like Object.prototype members are treated as absent", () => {
+  const { exec } = setup();
+  const def = {
+    name: "proto_param", description: "x", objectType: "Message", writes: [] as string[],
+    parameters: { constructor: { type: "string" as const, required: false, description: "x" } },
+    plan: () => [],
+  };
+  const { params, errors } = exec.validateParams(def, {});
+  assert.deepEqual(errors, []);
+  assert.deepEqual(params, {});
 });

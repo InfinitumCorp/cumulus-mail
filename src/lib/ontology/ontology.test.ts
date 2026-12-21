@@ -184,3 +184,48 @@ test("lineage: object-level impact covers every field and stops at cycles and ma
   assert.deepEqual(g.impactAnalysis({ type: "d1.table", id: "messages", field: "is_read" }, { maxDepth: 1 }).length, 1);
   assert.deepEqual(g.impactAnalysis({ type: "route", id: "GET /api/ontology/metrics" }), []);
 });
+
+test("store: nested array values are isolated from callers on write and read", () => {
+  const reg = new OntologyRegistry();
+  reg.registerObjectType({
+    name: "Tagged", primaryKey: "id", schemaVersion: 1,
+    properties: {
+      id: { name: "id", type: "string", description: "", required: true },
+      tags: { name: "tags", type: "array", description: "", required: false },
+    },
+  });
+  const s = new OntologyStore(reg);
+  const input = { id: "t1", tags: ["a"] };
+  s.upsertObject("Tagged", input);
+  input.tags.push("mutated-after-write");
+  (s.getObject("Tagged", "t1")!.tags as string[]).push("mutated-via-get");
+  (s.listObjects("Tagged")[0].tags as string[]).push("mutated-via-list");
+  assert.deepEqual(s.getObject("Tagged", "t1")!.tags, ["a"]);
+});
+
+test("lineage edges deep-copy metadata so callers cannot mutate stored edges", () => {
+  const g = new LineageGraph();
+  const metadata = { tags: ["a"], nested: { n: 1 } };
+  const added = g.addEdge({
+    id: "m1",
+    source: { type: "table", id: "t" },
+    target: { type: "metric", id: "m" },
+    edgeType: "derived-from",
+    metadata,
+  });
+  metadata.tags.push("b");
+  added.metadata!.nested = { n: 2 };
+  (g.listEdges()[0].metadata!.tags as string[]).push("c");
+  assert.deepEqual(g.listEdges()[0].metadata, { tags: ["a"], nested: { n: 1 } });
+});
+
+test("lineage: rejects unparseable timestamps and invalid maxDepth", () => {
+  const g = new LineageGraph();
+  const edge = { id: "t1", source: { type: "a", id: "1" }, target: { type: "b", id: "2" }, edgeType: "derived-from" as const };
+  assert.throws(() => g.addEdge({ ...edge, timestamp: "not-a-date" }), /timestamp/);
+  assert.equal(g.listEdges().length, 0);
+  g.addEdge({ ...edge, timestamp: "2026-12-20T11:00:00.000Z" });
+  assert.throws(() => g.impactAnalysis({ type: "a", id: "1" }, { maxDepth: -1 }), /maxDepth/);
+  assert.throws(() => g.impactAnalysis({ type: "a", id: "1" }, { maxDepth: Number.NaN }), /maxDepth/);
+  assert.equal(g.impactAnalysis({ type: "a", id: "1" }, { maxDepth: 0 }).length, 0);
+});

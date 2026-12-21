@@ -37,6 +37,8 @@ export interface LinkTypeDefinition {
   metadata?: Record<string, string>;
 }
 
+const LINK_CARDINALITIES: readonly string[] = ['one-to-one', 'one-to-many', 'many-to-one', 'many-to-many'];
+
 export class OntologyRegistry {
   private objectTypes = new Map<string, ObjectTypeDefinition>();
   private linkTypes = new Map<string, LinkTypeDefinition>();
@@ -61,6 +63,9 @@ export class OntologyRegistry {
   registerLinkType(def: LinkTypeDefinition): void {
     if (!def.name || !def.sourceType || !def.targetType || !def.cardinality) {
       throw new Error(`Invalid LinkType definition: missing required fields.`);
+    }
+    if (!LINK_CARDINALITIES.includes(def.cardinality)) {
+      throw new Error(`Invalid LinkType '${def.name}': unknown cardinality '${String(def.cardinality)}'.`);
     }
     if (!this.objectTypes.has(def.sourceType)) {
       throw new Error(`Source object type '${def.sourceType}' is not registered.`);
@@ -94,12 +99,13 @@ export class OntologyRegistry {
     }
 
     const errors: string[] = [];
-    if (record[objType.primaryKey] === undefined || record[objType.primaryKey] === null) {
+    const pk = Object.hasOwn(record, objType.primaryKey) ? record[objType.primaryKey] : undefined;
+    if (pk === undefined || pk === null) {
       errors.push(`Missing primary key '${objType.primaryKey}' for object type '${objectTypeName}'.`);
     }
 
     for (const [propName, propDef] of Object.entries(objType.properties)) {
-      const val = record[propName];
+      const val = Object.hasOwn(record, propName) ? record[propName] : undefined;
       if (propDef.required && (val === undefined || val === null)) {
         errors.push(`Required property '${propName}' is missing.`);
       } else if (val !== undefined && val !== null) {

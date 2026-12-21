@@ -37,6 +37,9 @@ export class OntologyValidationError extends Error {
 
 const key = (type: string, id: string) => `${type}\u0000${id}`;
 
+/** Deep copy so callers can never mutate stored records through nested arrays/objects. */
+const cloneRecord = (r: OntologyRecord): OntologyRecord => structuredClone(r);
+
 export class OntologyStore {
   readonly registry: OntologyRegistry;
   private readonly now: () => Date;
@@ -62,13 +65,13 @@ export class OntologyStore {
     const pk = String(id);
     let bucket = this.objects.get(type);
     if (!bucket) this.objects.set(type, (bucket = new Map()));
-    bucket.set(pk, { ...record });
+    bucket.set(pk, cloneRecord(record));
     return pk;
   }
 
   getObject(type: string, id: string): OntologyRecord | undefined {
     const rec = this.objects.get(type)?.get(id);
-    return rec ? { ...rec } : undefined;
+    return rec ? cloneRecord(rec) : undefined;
   }
 
   /** Object type names that currently hold at least one object. */
@@ -77,7 +80,7 @@ export class OntologyStore {
   }
 
   listObjects(type: string): OntologyRecord[] {
-    return [...(this.objects.get(type)?.values() ?? [])].map((r) => ({ ...r }));
+    return [...(this.objects.get(type)?.values() ?? [])].map(cloneRecord);
   }
 
   /** Deletes an object and every link that touches it. Returns false if it did not exist. */
@@ -158,7 +161,7 @@ export class OntologyStore {
         const object = this.objects.get(nType)?.get(nId);
         if (seen.has(k) || !object) continue;
         seen.add(k);
-        out.push({ linkType: l.linkType, direction: dir, type: nType, id: nId, object: { ...object } });
+        out.push({ linkType: l.linkType, direction: dir, type: nType, id: nId, object: cloneRecord(object) });
       }
     }
     return out;
