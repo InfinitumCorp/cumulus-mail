@@ -61,3 +61,14 @@ test("policy: a later role can allow what an earlier role denied", () => {
   const p: Principal = { id: "m", roles: ["agent", "owner"], attributes: { mailboxIds: ["mb1"] } };
   assert.equal(policy.checkAction(p, "move_to_folder", "Message", msg, ["folder"]).allowed, true);
 });
+
+test("policy: malformed runtime grants/attributes never substring-match", async () => {
+  const bad = { id: "b", roles: ["owner"], attributes: { mailboxIds: "mb10" } } as unknown as Principal;
+  const d = defaultMailPolicy().checkAction(bad, "mark_read", "Message", msg, ["unread"]);
+  assert.equal(d.allowed, false);
+  assert.match(d.reasons[0], /not one of the principal's mailboxes/);
+  const { OntologyPolicy } = await import("./policy.ts");
+  const loose = new OntologyPolicy({ r: { actions: "mark_read_all" as never, rowScope: "all", columns: { Message: { write: "unread" as never } } } });
+  const p: Principal = { id: "r", roles: ["r"] };
+  assert.equal(loose.checkAction(p, "mark_read", "Message", msg, ["unread"]).allowed, false);
+});

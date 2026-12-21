@@ -32,7 +32,7 @@ export interface PolicyDecision {
 }
 
 const includes = (list: ColumnList | undefined, item: string) =>
-  list !== undefined && (list === "*" || list.includes(item));
+  list === "*" || (Array.isArray(list) && list.includes(item));
 
 export class OntologyPolicy {
   private readonly roles: Record<string, RoleGrant>;
@@ -55,7 +55,9 @@ export class OntologyPolicy {
     // A Mailbox row is scoped by its own primary key; everything else by its mailboxId column.
     const mailboxId = objectType === "Mailbox" && object.mailboxId === undefined ? object.id : object.mailboxId;
     if (typeof mailboxId !== "string") return "row scope own-mailbox needs an object with a mailboxId";
-    return principal.attributes?.mailboxIds?.includes(mailboxId)
+    // Array.isArray: a malformed string/object attribute must not substring-match (e.g. "mb10" matching "mb1").
+    const owned = principal.attributes?.mailboxIds;
+    return Array.isArray(owned) && owned.includes(mailboxId)
       ? null
       : `mailbox '${mailboxId}' is not one of the principal's mailboxes`;
   }
