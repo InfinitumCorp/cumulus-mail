@@ -38,3 +38,16 @@ test("adapter maps a mailbox without leaking bodies and syncs cleanly", () => {
   assert.equal(store.listLinks("Message-to-Contact").length, 3);
   assert.equal(store.getObject("Thread", "t1")?.messageCount, 2);
 });
+
+test("adapter: empty mailbox syncs cleanly and a repeat sync creates no duplicates", () => {
+  const empty = { ...box, messages: [] } as unknown as MailboxSnapshot;
+  const store = new OntologyStore(globalOntologyRegistry, { now: () => new Date("2026-12-21T12:00:00Z") });
+  const r0 = syncMailSnapshot(store, mailboxToSyncSnapshot("u1", empty));
+  assert.deepEqual(r0.skipped, []);
+  assert.equal(store.listObjects("Message").length, 0);
+  const snap = mailboxToSyncSnapshot("u1", box);
+  syncMailSnapshot(store, snap);
+  const before = [store.listObjects("Message").length, store.listLinks("Message-to-Contact").length];
+  syncMailSnapshot(store, snap);
+  assert.deepEqual([store.listObjects("Message").length, store.listLinks("Message-to-Contact").length], before);
+});
