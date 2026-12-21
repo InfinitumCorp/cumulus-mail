@@ -208,3 +208,7 @@ The runtime loads the snapshot and audit log once per process, registers the mai
 - Actions only change the ontology store; none of them sends mail.
 - The ontology store is separate from the mail database; there is no automatic ingestion of live mailboxes yet.
 - The HTTP surface is session-authenticated; agent roles are assigned by the caller of `OntologyApi` (the route maps every signed-in user to `owner`, or `admin` when listed).
+
+## Mail sync
+
+`src/lib/ontology/sync.ts` exports `syncMailSnapshot(store, snapshot, lineage?)`. Hand it plain rows (mailboxes, labels, messages with sender, recipients, label ids and attachments) read from the mail database. It upserts Objects, derives Contacts, Domains and Thread message counts, and adds the missing Links. It is idempotent and never sends or changes mail. Rows that fail validation are skipped and listed in the report. With a `LineageGraph` it records `source-table:mail -> <Type>` edges, so `impact` shows what depends on the mail source.
