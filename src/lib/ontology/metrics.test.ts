@@ -126,3 +126,16 @@ test("metrics: names containing dots do not collide and list() round-trips them"
   assert.equal(engine.compute(store, "a", "b.c").value, 2);
   assert.deepEqual(engine.list().map((l) => [l.objectType, l.metric]).sort(), [["a", "b.c"], ["a.b", "c"]]);
 });
+
+test("metrics: response_time honours rowFilter on the original message and skips negative gaps", () => {
+  const { store, engine } = fixture();
+  // Hide in1 (mb1 original): out1's reply gap must not be computed from a row the caller cannot see.
+  const r = engine.compute(store, "Message", "response_time", { rowFilter: (row) => row.id !== "in1" });
+  assert.equal(r.value, 180);
+  // A reply stamped before its original was received is clock skew, not a response time.
+  store.upsertObject("Message", {
+    id: "out6", threadId: "t1", mailboxId: "mb1", unread: false, direction: "outbound",
+    inReplyTo: "in2", sentAt: "2026-12-20T10:00:00Z", deliveryStatus: "delivered",
+  });
+  assert.equal(engine.compute(store, "Message", "response_time").value, 120);
+});
