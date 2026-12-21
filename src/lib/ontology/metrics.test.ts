@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { globalOntologyRegistry, OntologyRegistry } from "./registry.ts";
 import { OntologyStore } from "./store.ts";
-import { MetricEngine, MetricError, registerMailMetrics, toEpochMs } from "./metrics.ts";
+import { MetricEngine, MetricError, matchesWhere, registerMailMetrics, toEpochMs } from "./metrics.ts";
 
 function fixture() {
   const store = new OntologyStore(globalOntologyRegistry, { now: () => new Date("2026-12-20T00:00:00Z") });
@@ -104,4 +104,10 @@ test("metrics: toEpochMs parses ISO, numbers and Dates", () => {
   assert.equal(toEpochMs("not a date"), null);
   assert.equal(toEpochMs(""), null);
   assert.equal(toEpochMs(undefined), null);
+});
+
+test("matchesWhere: prototype-named keys read as missing, not as inherited members", () => {
+  assert.equal(matchesWhere({}, { constructor: null }), true);
+  assert.equal(matchesWhere({}, { toString: "x" }), false);
+  assert.equal(matchesWhere({ constructor: "x" }, { constructor: "x" }), true);
 });

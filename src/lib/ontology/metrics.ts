@@ -67,7 +67,7 @@ const mkey = (objectType: string, metric: string) => `${objectType}.${metric}`;
 export function matchesWhere(rec: OntologyRecord, where?: MetricQuery["where"]): boolean {
   if (!where) return true;
   for (const [prop, want] of Object.entries(where)) {
-    const got = rec[prop] === undefined ? null : rec[prop];
+    const got = Object.hasOwn(rec, prop) && rec[prop] !== undefined ? rec[prop] : null;
     if (Array.isArray(want)) {
       if (!want.some((w) => w === got)) return false;
     } else if (want !== got) return false;
@@ -137,7 +137,7 @@ export class MetricEngine {
     if (query.groupBy) {
       const by = new Map<string | null, OntologyRecord[]>();
       for (const r of rows) {
-        const v = r[query.groupBy];
+        const v = Object.hasOwn(r, query.groupBy) ? r[query.groupBy] : undefined;
         const k = v === undefined || v === null ? null : String(v);
         let g = by.get(k);
         if (!g) by.set(k, (g = []));

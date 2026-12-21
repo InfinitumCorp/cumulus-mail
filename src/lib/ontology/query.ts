@@ -99,6 +99,8 @@ function compare(a: unknown, b: unknown): number {
   return sa < sb ? -1 : sa > sb ? 1 : 0;
 }
 
+const own = (r: OntologyRecord, k: string): unknown => (Object.hasOwn(r, k) ? r[k] : undefined);
+
 function rangeValue(v: unknown, isDate: boolean): number | string | null {
   if (v === undefined || v === null) return null;
   if (isDate) {
@@ -182,13 +184,13 @@ export class OntologyQueryEngine {
     const rows = this.store.listObjects(q.type).filter((r) => this.visible(principal, q.type, r) !== null);
     this.requireReadable(principal, q.type, props, rows);
     const hits = rows.filter((r) =>
-      Object.entries(where).every(([p, cond]) => matches(r[p], cond, def.properties[p].type === "datetime")),
+      Object.entries(where).every(([p, cond]) => matches(Object.hasOwn(r, p) ? r[p] : undefined, cond, def.properties[p].type === "datetime")),
     );
     if (q.orderBy) {
       const { property, direction = "asc" } = q.orderBy;
       if (direction !== "asc" && direction !== "desc") throw new OntologyQueryError(`orderBy.direction must be asc or desc.`);
       const isDate = def.properties[property].type === "datetime";
-      const key = (r: OntologyRecord) => (isDate ? rangeValue(r[property], true) : r[property]);
+      const key = (r: OntologyRecord) => (isDate ? rangeValue(own(r, property), true) : own(r, property));
       hits.sort((a, b) => {
         const c = compare(key(a), key(b));
         const ka = key(a);
