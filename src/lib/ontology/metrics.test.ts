@@ -111,3 +111,18 @@ test("matchesWhere: prototype-named keys read as missing, not as inherited membe
   assert.equal(matchesWhere({}, { toString: "x" }), false);
   assert.equal(matchesWhere({ constructor: "x" }, { constructor: "x" }), true);
 });
+
+test("metrics: names containing dots do not collide and list() round-trips them", () => {
+  const reg = new OntologyRegistry();
+  const metric = (name: string) => ({ [name]: { name, description: "count", canonicalComputation: "count" } });
+  const props = { id: { name: "id", type: "string" as const, description: "id", required: true } };
+  reg.registerObjectType({ name: "a.b", primaryKey: "id", schemaVersion: 1, properties: props, metrics: metric("c") });
+  reg.registerObjectType({ name: "a", primaryKey: "id", schemaVersion: 1, properties: props, metrics: metric("b.c") });
+  const engine = new MetricEngine(reg);
+  engine.register("a.b", "c", { baseType: "a.b", compute: () => 1 });
+  engine.register("a", "b.c", { baseType: "a", compute: () => 2 });
+  const store = new OntologyStore(reg);
+  assert.equal(engine.compute(store, "a.b", "c").value, 1);
+  assert.equal(engine.compute(store, "a", "b.c").value, 2);
+  assert.deepEqual(engine.list().map((l) => [l.objectType, l.metric]).sort(), [["a", "b.c"], ["a.b", "c"]]);
+});

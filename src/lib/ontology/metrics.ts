@@ -62,7 +62,8 @@ export function toEpochMs(v: unknown): number | null {
   return null;
 }
 
-const mkey = (objectType: string, metric: string) => `${objectType}.${metric}`;
+const mkey = (objectType: string, metric: string) => `${objectType}\u0000${metric}`;
+const label = (objectType: string, metric: string) => `${objectType}.${metric}`;
 
 export function matchesWhere(rec: OntologyRecord, where?: MetricQuery["where"]): boolean {
   if (!where) return true;
@@ -95,10 +96,10 @@ export class MetricEngine {
   register(objectType: string, metric: string, impl: MetricImplementation): void {
     this.definition(objectType, metric);
     if (!this.registry.getObjectType(impl.baseType)) {
-      throw new MetricError(`Base type '${impl.baseType}' of ${mkey(objectType, metric)} is not registered.`);
+      throw new MetricError(`Base type '${impl.baseType}' of ${label(objectType, metric)} is not registered.`);
     }
     const k = mkey(objectType, metric);
-    if (this.impls.has(k)) throw new MetricError(`${k} already has a canonical computation.`);
+    if (this.impls.has(k)) throw new MetricError(`${label(objectType, metric)} already has a canonical computation.`);
     this.impls.set(k, impl);
   }
 
@@ -108,7 +109,7 @@ export class MetricEngine {
 
   list(): Array<{ objectType: string; metric: string; baseType: string; definition: MetricDefinition }> {
     return [...this.impls.entries()].map(([k, impl]) => {
-      const [objectType, metric] = k.split(".");
+      const [objectType, metric] = k.split("\u0000");
       return { objectType, metric, baseType: impl.baseType, definition: this.definition(objectType, metric) };
     });
   }
@@ -116,7 +117,7 @@ export class MetricEngine {
   compute(store: OntologyStore, objectType: string, metric: string, query: MetricQuery = {}): MetricResult {
     const def = this.definition(objectType, metric);
     const impl = this.impls.get(mkey(objectType, metric));
-    if (!impl) throw new MetricError(`${mkey(objectType, metric)} has no canonical computation bound.`);
+    if (!impl) throw new MetricError(`${label(objectType, metric)} has no canonical computation bound.`);
     const baseDef = this.registry.getObjectType(impl.baseType)!;
     for (const prop of [...Object.keys(query.where ?? {}), ...(query.groupBy ? [query.groupBy] : [])]) {
       if (!Object.hasOwn(baseDef.properties, prop)) throw new MetricError(`'${prop}' is not a property of ${impl.baseType}.`);
