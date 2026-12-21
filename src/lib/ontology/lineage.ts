@@ -119,8 +119,8 @@ export class LineageGraph {
   impactAnalysis(node: LineageNode, opts: { maxDepth?: number } = {}): ImpactEntry[] {
     checkNode(node, "query");
     const maxDepth = opts.maxDepth ?? 32;
-    if (typeof maxDepth !== "number" || Number.isNaN(maxDepth) || maxDepth < 0) {
-      throw new Error("impactAnalysis maxDepth must be a non-negative number.");
+    if (typeof maxDepth !== "number" || maxDepth < 0 || (maxDepth !== Infinity && !Number.isInteger(maxDepth))) {
+      throw new Error("impactAnalysis maxDepth must be a non-negative integer or Infinity.");
     }
     const seen = new Set<string>([nodeKey(node)]);
     const result: ImpactEntry[] = [];

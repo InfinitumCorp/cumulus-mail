@@ -87,6 +87,8 @@ test("lineage: impactAnalysis rejects non-numeric maxDepth and returns detached 
   const g = new LineageGraph({ now: fixedNow });
   g.addEdge({ id: "e1", source: n("t", "1"), target: n("o", "x"), edgeType: "source-of" });
   assert.throws(() => g.impactAnalysis(n("t", "1"), { maxDepth: "3" as never }), /maxDepth/);
+  assert.throws(() => g.impactAnalysis(n("t", "1"), { maxDepth: 1.5 }), /maxDepth/);
+  assert.throws(() => g.impactAnalysis(n("t", "1"), { maxDepth: NaN }), /maxDepth/);
   assert.throws(() => g.impactAnalysis(n("", "1")), /query needs/);
   assert.equal(g.impactAnalysis(n("t", "1"), { maxDepth: Infinity }).length, 1);
   g.impactAnalysis(n("t", "1"))[0].node.id = "mutated";
