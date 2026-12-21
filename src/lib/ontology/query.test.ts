@@ -231,3 +231,23 @@ test("query search: orderBy keeps missing values last in both directions and rej
   assert.throws(() => q.search(admin, { type: "Message", orderBy: { property: "sentAt", direction: "sideways" as never } }), /asc or desc/);
   assert.throws(() => q.search(agent, { type: "Message", orderBy: { property: "snippet" } }), /Not permitted/);
 });
+
+test("query traverse/paths: direction filter, same-endpoint paths and invalid depth or limit operands", () => {
+  const q = engine();
+  const m1 = { type: "Message", id: "m1" };
+  const outOnly = q.traverse(admin, m1, { maxDepth: 1, direction: "out" });
+  assert.deepEqual(outOnly.nodes.map((x) => x.id).sort(), ["carol@example.test", "l1", "t1"]);
+  assert.equal(q.traverse(admin, m1, { maxDepth: 1, direction: "in" }).nodes.length, 0, "nothing links into m1");
+  assert.equal(q.traverse(admin, m1).truncated, false);
+
+  const same = q.paths(admin, m1, m1);
+  assert.deepEqual(same.paths, []);
+  assert.equal(same.truncated, false);
+
+  for (const bad of [0, -1, 1.5, Number.NaN, "2" as unknown as number]) {
+    assert.throws(() => q.traverse(admin, m1, { maxDepth: bad }), OntologyQueryError, `traverse maxDepth ${String(bad)}`);
+    assert.throws(() => q.paths(admin, m1, { type: "Message", id: "x1" }, { maxDepth: bad }), OntologyQueryError, `paths maxDepth ${String(bad)}`);
+    assert.throws(() => q.traverse(admin, m1, { limit: bad }), OntologyQueryError, `traverse limit ${String(bad)}`);
+    assert.throws(() => q.paths(admin, m1, { type: "Message", id: "x1" }, { maxPaths: bad }), OntologyQueryError, `paths maxPaths ${String(bad)}`);
+  }
+});
