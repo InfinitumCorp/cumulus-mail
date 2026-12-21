@@ -162,3 +162,16 @@ test("persistence: an object type named __proto__ survives snapshot and restore"
   const back = restoreOntology(reg, JSON.parse(JSON.stringify(snap)));
   assert.deepEqual(back.store.listObjects("__proto__"), [{ id: "x1" }]);
 });
+
+test("persistence: objects without a declared schema version, or array-shaped schemaVersions, are refused", () => {
+  const { store } = fixture();
+  const missing = snapshotOntology(store);
+  delete missing.payload.schemaVersions.Message;
+  missing.checksum = ontologySnapshotChecksum(missing.payload);
+  assert.throws(() => restoreOntology(globalOntologyRegistry, missing), /no schema version/);
+
+  const arr = snapshotOntology(store);
+  (arr.payload as unknown as { schemaVersions: unknown }).schemaVersions = [];
+  arr.checksum = ontologySnapshotChecksum(arr.payload);
+  assert.throws(() => restoreOntology(globalOntologyRegistry, arr), /malformed/);
+});

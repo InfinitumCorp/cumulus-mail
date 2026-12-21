@@ -94,7 +94,7 @@ function assertSnapshot(raw: unknown): asserts raw is OntologySnapshot {
   const p = s.payload as Partial<OntologySnapshotPayload> | undefined;
   if (
     !p || typeof p !== "object" || typeof p.savedAt !== "string" ||
-    !p.schemaVersions || typeof p.schemaVersions !== "object" ||
+    !p.schemaVersions || typeof p.schemaVersions !== "object" || Array.isArray(p.schemaVersions) ||
     !p.objects || typeof p.objects !== "object" || Array.isArray(p.objects) ||
     !Array.isArray(p.links) || !Array.isArray(p.lineage)
   ) {
@@ -123,6 +123,13 @@ export function restoreOntology(
       throw new OntologyPersistenceError(
         `Snapshot ${type} schema v${String(version)} is newer than the registered v${def.schemaVersion}.`,
       );
+    }
+  }
+  // Every object type must declare its schema version, otherwise the "newer than code" gate above
+  // could be bypassed by simply omitting the type from schemaVersions.
+  for (const type of Object.keys(payload.objects)) {
+    if (!Object.hasOwn(payload.schemaVersions, type)) {
+      throw new OntologyPersistenceError(`Snapshot has objects of '${type}' but no schema version for it.`);
     }
   }
   const store = new OntologyStore(registry, opts);
