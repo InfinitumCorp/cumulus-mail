@@ -119,7 +119,7 @@ export class MetricEngine {
     if (!impl) throw new MetricError(`${mkey(objectType, metric)} has no canonical computation bound.`);
     const baseDef = this.registry.getObjectType(impl.baseType)!;
     for (const prop of [...Object.keys(query.where ?? {}), ...(query.groupBy ? [query.groupBy] : [])]) {
-      if (!baseDef.properties[prop]) throw new MetricError(`'${prop}' is not a property of ${impl.baseType}.`);
+      if (!Object.hasOwn(baseDef.properties, prop)) throw new MetricError(`'${prop}' is not a property of ${impl.baseType}.`);
     }
     const rows = store
       .listObjects(impl.baseType)

@@ -68,6 +68,8 @@ test("metrics: governance — undeclared metrics, duplicates and unknown propert
   assert.throws(() => engine.register("Mailbox", "unread_count", { baseType: "Message", compute: () => 0 }), /already has a canonical computation/);
   assert.throws(() => engine.compute(store, "Message", "bounce_rate", { groupBy: "colour" }), /not a property of Message/);
   assert.throws(() => engine.compute(store, "Message", "bounce_rate", { where: { colour: "x" } }), /not a property/);
+  assert.throws(() => engine.compute(store, "Message", "bounce_rate", { groupBy: "constructor" }), /not a property of Message/);
+  assert.throws(() => engine.compute(store, "Message", "bounce_rate", { where: { toString: "x" } }), /not a property/);
   const bare = new MetricEngine(globalOntologyRegistry);
   assert.throws(() => bare.compute(store, "Mailbox", "unread_count"), /no canonical computation bound/);
   assert.throws(() => bare.register("Mailbox", "made_up", { baseType: "Message", compute: () => 0 }), /not defined/);

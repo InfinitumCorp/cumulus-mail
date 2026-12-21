@@ -105,7 +105,7 @@ export class ActionExecutor {
         if (!link || (link.sourceType !== def.objectType && link.targetType !== def.objectType)) {
           throw new Error(`Action '${def.name}': '${col}' is not a link type of ${def.objectType}.`);
         }
-      } else if (!type.properties[col]) {
+      } else if (!Object.hasOwn(type.properties, col)) {
         throw new Error(`Action '${def.name}': ${def.objectType} has no property '${col}'.`);
       } else if (col === type.primaryKey) {
         throw new Error(`Action '${def.name}': the primary key may not be written.`);
