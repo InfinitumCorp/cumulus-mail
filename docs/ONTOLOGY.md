@@ -225,3 +225,7 @@ The runtime loads the snapshot and audit log once per process, registers the mai
 idempotent `syncMailSnapshot`, then saves the snapshot. Message bodies, headers and attachment
 bytes are never copied; labels become `<mailboxId>:<name>` Label objects; sent/outbox/drafts are
 `outbound`. Only the caller's mailbox is synced, whatever their role. It never sends mail.
+
+### Auto-sync throttle
+
+`SyncThrottle` (`sync-throttle.ts`) limits automatic mailbox syncs to one per mailbox per interval (default 60 s); `release()` allows an immediate retry after a failure. The manual `POST /api/ontology/sync` route is not throttled.
