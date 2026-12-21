@@ -8,9 +8,9 @@
  * - saveOntologyFile writes to a temp file in the same directory and renames it into place,
  *   so a crash mid-write never leaves a half-written snapshot.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile, unlink } from "node:fs/promises";
-import { dirname, basename, join } from "node:path";
+import { dirname, basename, join, resolve } from "node:path";
 import type { OntologyRegistry } from "./registry.ts";
 import { OntologyStore, type LinkInstance, type OntologyRecord } from "./store.ts";
 import { LineageGraph, type LineageEdge } from "./lineage.ts";
@@ -139,8 +139,28 @@ export function restoreOntology(
   return { store, lineage, savedAt: payload.savedAt };
 }
 
-/** Atomically writes a snapshot as JSON (temp file + rename in the same directory). */
-export async function saveOntologyFile(
+const saveQueues = new Map<string, Promise<unknown>>();
+
+/**
+ * Atomically writes a snapshot as JSON (temp file + rename in the same directory).
+ * Saves to the same path in this process run one at a time (concurrent renames onto one
+ * target can fail on Windows), each with its own unique temp file.
+ */
+export function saveOntologyFile(
+  path: string,
+  store: OntologyStore,
+  lineage?: LineageGraph,
+  opts: { now?: () => Date } = {},
+): Promise<OntologySnapshot> {
+  const key = resolve(path);
+  const run = (saveQueues.get(key) ?? Promise.resolve()).catch(() => {}).then(() => writeSnapshotFile(path, store, lineage, opts));
+  saveQueues.set(key, run);
+  const cleanup = () => { if (saveQueues.get(key) === run) saveQueues.delete(key); };
+  run.then(cleanup, cleanup);
+  return run;
+}
+
+async function writeSnapshotFile(
   path: string,
   store: OntologyStore,
   lineage?: LineageGraph,
@@ -149,7 +169,7 @@ export async function saveOntologyFile(
   const snap = snapshotOntology(store, lineage, opts);
   const dir = dirname(path);
   await mkdir(dir, { recursive: true });
-  const tmp = join(dir, `.${basename(path)}.${process.pid}.${Date.now()}.tmp`);
+  const tmp = join(dir, `.${basename(path)}.${process.pid}.${randomUUID()}.tmp`);
   try {
     await writeFile(tmp, `${JSON.stringify(snap, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
     await rename(tmp, path);

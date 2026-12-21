@@ -133,3 +133,20 @@ test("persistence: file save/load round-trip is atomic and missing files load em
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("saveOntologyFile: concurrent saves in the same millisecond use distinct temp files and leave a valid snapshot", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "onto-concurrent-"));
+  const realNow = Date.now;
+  Date.now = () => 1_700_000_000_000; // freeze the clock so a pid+timestamp temp name would collide
+  try {
+    const { store, lineage } = fixture();
+    const path = join(dir, "snap.json");
+    await Promise.all(Array.from({ length: 8 }, () => saveOntologyFile(path, store, lineage, { now: fixedNow })));
+    assert.deepEqual(await readdir(dir), ["snap.json"]);
+    const loaded = await loadOntologyFile(path, globalOntologyRegistry, { required: true });
+    assert.equal(loaded.store.listObjects("Message").length, 2);
+  } finally {
+    Date.now = realNow;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
