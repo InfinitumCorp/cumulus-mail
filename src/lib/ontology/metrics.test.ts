@@ -73,6 +73,8 @@ test("metrics: governance — undeclared metrics, duplicates and unknown propert
   const bare = new MetricEngine(globalOntologyRegistry);
   assert.throws(() => bare.compute(store, "Mailbox", "unread_count"), /no canonical computation bound/);
   assert.throws(() => bare.register("Mailbox", "made_up", { baseType: "Message", compute: () => 0 }), /not defined/);
+  assert.throws(() => bare.register("Mailbox", "constructor", { baseType: "Message", compute: () => 0 }), /not defined/);
+  assert.throws(() => engine.compute(store, "Mailbox", "toString"), /not defined/);
   assert.throws(() => bare.register("Mailbox", "unread_count", { baseType: "Ghost", compute: () => 0 }), /not registered/);
   assert.equal(engine.list().length, 4);
   assert.ok(engine.has("Message", "delivery_rate"));

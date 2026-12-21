@@ -86,7 +86,7 @@ export class MetricEngine {
   private definition(objectType: string, metric: string): MetricDefinition {
     const type = this.registry.getObjectType(objectType);
     if (!type) throw new MetricError(`Object type '${objectType}' not registered.`);
-    const def = type.metrics?.[metric];
+    const def = type.metrics && Object.hasOwn(type.metrics, metric) ? type.metrics[metric] : undefined;
     if (!def) throw new MetricError(`Metric '${metric}' is not defined on '${objectType}'.`);
     return def;
   }
