@@ -37,6 +37,8 @@ export interface LinkTypeDefinition {
   metadata?: Record<string, string>;
 }
 
+const LINK_CARDINALITIES: readonly string[] = ['one-to-one', 'one-to-many', 'many-to-one', 'many-to-many'];
+
 export class OntologyRegistry {
   private objectTypes = new Map<string, ObjectTypeDefinition>();
   private linkTypes = new Map<string, LinkTypeDefinition>();
@@ -61,6 +63,9 @@ export class OntologyRegistry {
   registerLinkType(def: LinkTypeDefinition): void {
     if (!def.name || !def.sourceType || !def.targetType || !def.cardinality) {
       throw new Error(`Invalid LinkType definition: missing required fields.`);
+    }
+    if (!LINK_CARDINALITIES.includes(def.cardinality)) {
+      throw new Error(`Invalid LinkType '${def.name}': unknown cardinality '${String(def.cardinality)}'.`);
     }
     if (!this.objectTypes.has(def.sourceType)) {
       throw new Error(`Source object type '${def.sourceType}' is not registered.`);

@@ -104,3 +104,18 @@ test('OntologyRegistry: validateObject ignores inherited prototype members as pr
   assert.ok(res.errors.some((e) => e.includes("Required property 'toString' is missing")));
   assert.strictEqual(reg.validateObject('Proto', { id: 'a', toString: 'x' }).valid, true);
 });
+
+test('OntologyRegistry: registerLinkType rejects unknown cardinality', () => {
+  const reg = new OntologyRegistry();
+  reg.registerObjectType({
+    name: 'A',
+    primaryKey: 'id',
+    schemaVersion: 1,
+    properties: { id: { name: 'id', type: 'string', description: 'ID', required: true } },
+  });
+  const bad = { name: 'A-A', sourceType: 'A', targetType: 'A', cardinality: 'toString', description: 'x' };
+  assert.throws(() => reg.registerLinkType(bad as never), /unknown cardinality 'toString'/);
+  assert.strictEqual(reg.getLinkType('A-A'), undefined);
+  reg.registerLinkType({ ...bad, cardinality: 'many-to-many' });
+  assert.ok(reg.getLinkType('A-A'));
+});
