@@ -72,3 +72,27 @@ test("policy: malformed runtime grants/attributes never substring-match", async 
   const p: Principal = { id: "r", roles: ["r"] };
   assert.equal(loose.checkAction(p, "mark_read", "Message", msg, ["unread"]).allowed, false);
 });
+
+test("policy: redact hides rows outside the principal's mailboxes and unions readable columns across roles", () => {
+  const policy = defaultMailPolicy();
+  const agent: Principal = { id: "a", roles: ["agent"], attributes: { mailboxIds: ["mb1"] } };
+  assert.equal(policy.redact(agent, globalOntologyRegistry, "Message", { ...msg, mailboxId: "mb2" }), null);
+  const both: Principal = { id: "b", roles: ["agent", "owner"], attributes: { mailboxIds: ["mb1"] } };
+  assert.equal(policy.redact(both, globalOntologyRegistry, "Message", msg)?.snippet, "secret");
+  assert.equal(policy.redact(agent, globalOntologyRegistry, "NoSuchType", msg), null);
+});
+
+test("policy: object type names matching Object.prototype members grant no write or read access", () => {
+  const policy = defaultMailPolicy();
+  for (const type of ["constructor", "__proto__", "toString"]) {
+    const d = policy.checkAction(owner, "mark_read", type, msg, ["unread"]);
+    assert.equal(d.allowed, false);
+    assert.equal(policy.redact(owner, globalOntologyRegistry, type, msg), null);
+  }
+});
+
+test("policy: an action that writes no columns is allowed only when the role grants it and the row is in scope", () => {
+  const policy = defaultMailPolicy();
+  assert.equal(policy.checkAction(owner, "mark_read", "Message", msg, []).allowed, true);
+  assert.equal(policy.checkAction(owner, "mark_read", "Message", { ...msg, mailboxId: "mb2" }, []).allowed, false);
+});
