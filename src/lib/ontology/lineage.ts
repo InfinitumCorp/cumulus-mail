@@ -35,7 +35,12 @@ export interface ImpactEntry {
 
 const EDGE_TYPES: ReadonlySet<string> = new Set(["transformation", "derived-from", "source-of", "consumed-by"]);
 
-const copyEdge = (e: LineageEdge): LineageEdge => ({ ...e, source: { ...e.source }, target: { ...e.target } });
+const copyEdge = (e: LineageEdge): LineageEdge => ({
+  ...e,
+  source: { ...e.source },
+  target: { ...e.target },
+  ...(e.metadata !== undefined ? { metadata: structuredClone(e.metadata) } : {}),
+});
 
 const nodeKey = (n: LineageNode) => `${n.type}\u0000${n.id}\u0000${n.field ?? ""}`;
 
@@ -71,12 +76,10 @@ export class LineageGraph {
     checkNode(edge.source, "source");
     checkNode(edge.target, "target");
     if (nodeKey(edge.source) === nodeKey(edge.target)) throw new Error("Lineage edge cannot point at itself.");
-    const stored: LineageEdge = {
+    const stored: LineageEdge = copyEdge({
       ...edge,
-      source: { ...edge.source },
-      target: { ...edge.target },
       timestamp: edge.timestamp ?? this.now().toISOString(),
-    };
+    });
     this.edges.push(stored);
     this.ids.add(stored.id);
     return copyEdge(stored);

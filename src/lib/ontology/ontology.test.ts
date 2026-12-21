@@ -202,3 +202,19 @@ test("store: nested array values are isolated from callers on write and read", (
   (s.listObjects("Tagged")[0].tags as string[]).push("mutated-via-list");
   assert.deepEqual(s.getObject("Tagged", "t1")!.tags, ["a"]);
 });
+
+test("lineage edges deep-copy metadata so callers cannot mutate stored edges", () => {
+  const g = new LineageGraph();
+  const metadata = { tags: ["a"], nested: { n: 1 } };
+  const added = g.addEdge({
+    id: "m1",
+    source: { type: "table", id: "t" },
+    target: { type: "metric", id: "m" },
+    edgeType: "derived-from",
+    metadata,
+  });
+  metadata.tags.push("b");
+  added.metadata!.nested = { n: 2 };
+  (g.listEdges()[0].metadata!.tags as string[]).push("c");
+  assert.deepEqual(g.listEdges()[0].metadata, { tags: ["a"], nested: { n: 1 } });
+});
