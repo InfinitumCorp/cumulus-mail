@@ -139,3 +139,18 @@ test("metrics: response_time honours rowFilter on the original message and skips
   });
   assert.equal(engine.compute(store, "Message", "response_time").value, 120);
 });
+
+test("metrics: rowFilter restricts count, value and groups; empty result yields null with zero count", () => {
+  const { store, engine } = fixture();
+  const r = engine.compute(store, "Mailbox", "unread_count", {
+    groupBy: "mailboxId",
+    rowFilter: (row) => row.mailboxId === "mb1",
+  });
+  assert.equal(r.value, 2);
+  assert.equal(r.count, store.listObjects("Message").filter((x) => x.mailboxId === "mb1").length);
+  assert.deepEqual(r.groups?.map((g) => [g.key, g.value]), [["mb1", 2]]);
+  const none = engine.compute(store, "Message", "delivery_rate", { rowFilter: () => false, groupBy: "mailboxId" });
+  assert.equal(none.value, null);
+  assert.equal(none.count, 0);
+  assert.deepEqual(none.groups, []);
+});
