@@ -93,3 +93,17 @@ test("lineage: impactAnalysis rejects non-numeric maxDepth and returns detached 
   assert.equal(g.listEdges()[0].target.id, "x");
   assert.equal(g.impactAnalysis(n("t", "1"))[0].node.id, "x");
 });
+
+test("lineage: impactAnalysis reports the shortest path for diamonds and visits each node once", () => {
+  const g = new LineageGraph({ now: fixedNow });
+  // long path a -> b -> c -> d declared first, shortcut a -> d declared last
+  g.addEdge({ id: "l1", source: n("s", "a"), target: n("s", "b"), edgeType: "transformation" });
+  g.addEdge({ id: "l2", source: n("s", "b"), target: n("s", "c"), edgeType: "transformation" });
+  g.addEdge({ id: "l3", source: n("s", "c"), target: n("s", "d"), edgeType: "transformation" });
+  g.addEdge({ id: "short", source: n("s", "a"), target: n("s", "d"), edgeType: "consumed-by" });
+  const res = g.impactAnalysis(n("s", "a"));
+  assert.equal(res.length, 3);
+  const d = res.find((i) => i.node.id === "d");
+  assert.deepEqual(d, { node: { type: "s", id: "d" }, depth: 1, via: ["short"] });
+  assert.equal(res.find((i) => i.node.id === "c")?.depth, 2);
+});
