@@ -130,7 +130,7 @@ test("api: tools are MCP-style descriptors for the query surface and every actio
   const tools = res.body.tools as Array<{ name: string; kind: string; action?: string; description: string; inputSchema: any }>;
   assert.deepEqual(
     tools.filter((t) => t.kind === "query").map((t) => t.name),
-    ["ontology_search", "ontology_get", "ontology_neighbours", "ontology_traverse", "ontology_paths", "ontology_aggregate", "ontology_impact"],
+    ["ontology_search", "ontology_get", "ontology_neighbours", "ontology_traverse", "ontology_paths", "ontology_aggregate", "ontology_impact", "ontology_provenance"],
   );
   const actionTools = tools.filter((t) => t.kind === "action");
   assert.deepEqual(actionTools.map((t) => t.action).sort(), ["apply_label", "mark_read", "move_to_folder"]);
@@ -474,4 +474,16 @@ test("runtime: principalForUser maps agent ids to the agent role, admin wins", (
   const env = { ONTOLOGY_ADMIN_USER_IDS: "root", ONTOLOGY_AGENT_USER_IDS: "bot, root" };
   assert.deepEqual(principalForUser("bot", env), { id: "user:bot", roles: ["agent"], attributes: { mailboxIds: ["bot"] } });
   assert.deepEqual(principalForUser("root", env), { id: "user:root", roles: ["admin"] });
+});
+
+test("api: query provenance returns upstream lineage and validates input", async () => {
+  const { api } = setup();
+  const res = await call(api, owner, "POST", "/api/ontology/query", { op: "provenance", type: "Agent", id: "triage" });
+  assert.equal(res.status, 200);
+  const ids = res.body.provenance.map((e: any) => `${e.node.type}:${e.node.id}`);
+  assert.ok(ids.includes("Metric:response_time"));
+  const limited = await call(api, owner, "POST", "/api/ontology/query", { op: "provenance", type: "Agent", id: "triage", maxDepth: 1 });
+  assert.equal(limited.body.provenance.length, 1);
+  assert.equal((await call(api, owner, "POST", "/api/ontology/query", { op: "provenance", type: "Agent", id: "triage", maxDepth: 0 })).status, 400);
+  assert.equal((await call(api, owner, "POST", "/api/ontology/query", { op: "provenance", type: "Agent" })).status, 400);
 });

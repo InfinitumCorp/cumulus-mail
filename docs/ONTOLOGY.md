@@ -148,8 +148,8 @@ Mounted by `src/routes/api/ontology/*.ts`; the same handler (`OntologyApi.handle
 | Route | Method | Purpose |
 | --- | --- | --- |
 | `/api/ontology/types` | GET | Object Types (primary key, properties, metrics, `schemaVersion`, `deprecated`) and Link Types (source/target, cardinality). Schema metadata only — no rows. |
-| `/api/ontology/tools` | GET | MCP-style tool descriptors: `ontology_search`, `ontology_get`, `ontology_neighbours`, `ontology_traverse`, `ontology_paths`, `ontology_aggregate`, `ontology_impact`, plus one `ontology_<action>` tool per Action Type (with `action` naming the Action Type). |
-| `/api/ontology/query` | POST | `{ op, ... }` for `search`, `get`, `neighbours`, `traverse`, `paths`, `aggregate`, `impact`. |
+| `/api/ontology/tools` | GET | MCP-style tool descriptors: `ontology_search`, `ontology_get`, `ontology_neighbours`, `ontology_traverse`, `ontology_paths`, `ontology_aggregate`, `ontology_impact`, `ontology_provenance`, plus one `ontology_<action>` tool per Action Type (with `action` naming the Action Type). |
+| `/api/ontology/query` | POST | `{ op, ... }` for `search`, `get`, `neighbours`, `traverse`, `paths`, `aggregate`, `impact`, `provenance` (upstream trace; same params as `impact`). |
 | `/api/ontology/actions` | POST | `{ action, objectId, dryRun?, params? }` or flat `{ action, objectId, dryRun?, ...params }` (the shape of the action tool descriptors). |
 | `/api/ontology/audit` | GET | Hash-chained audit entries and chain verification. **Admin role only.** Optional `objectType`, `objectId`, `actor`, `limit` (default 100, max 1000). |
 
