@@ -195,3 +195,24 @@ test("lineage: provenance traces a metric back to its source columns, cycle-safe
   assert.equal(g.provenance({ type: "Metric", id: "unread_count" }, { maxDepth: 1 }).length, 2);
   assert.deepEqual(g.provenance({ type: "d1.table", id: "messages", field: "is_read" }), []);
 });
+
+test("registry: wrong property type is rejected and reported", () => {
+  const res = globalOntologyRegistry.validateObject("Mailbox", { id: "mb3", email: 42, paused: "no" });
+  assert.equal(res.valid, false);
+  assert.ok(res.errors.length >= 1);
+});
+
+test("store: deleting an object also removes links on both ends", () => {
+  const reg = new OntologyRegistry();
+  const prop = (name: string) => ({ name, type: "string" as const, description: "", required: true });
+  reg.registerObjectType({ name: "A", primaryKey: "id", schemaVersion: 1, properties: { id: prop("id") } });
+  reg.registerObjectType({ name: "B", primaryKey: "id", schemaVersion: 1, properties: { id: prop("id") } });
+  reg.registerLinkType({ name: "A-to-B", sourceType: "A", targetType: "B", cardinality: "many-to-many", directional: true } as never);
+  const s = new OntologyStore(reg);
+  s.upsertObject("A", { id: "a" });
+  s.upsertObject("B", { id: "b" });
+  s.addLink("A-to-B", "a", "b");
+  assert.equal(s.listLinks("A-to-B").length, 1);
+  s.deleteObject("B", "b");
+  assert.equal(s.listLinks("A-to-B").length, 0);
+});
