@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { globalOntologyRegistry } from "./registry.ts";
 import { OntologyStore } from "./store.ts";
-import { OntologyAuditLog, AuditChainError, AUDIT_GENESIS_HASH } from "./audit.ts";
+import { OntologyAuditLog, AuditChainError, AUDIT_GENESIS_HASH, verifyAuditChain, auditEntryHash } from "./audit.ts";
 import { defaultMailPolicy, type Principal } from "./policy.ts";
 import { ActionExecutor, mailActionTypes } from "./actions.ts";
 
@@ -219,4 +219,22 @@ test("policy: reads are redacted per role; other mailboxes are invisible", () =>
   const admin: Principal = { id: "root", roles: ["admin"] };
   assert.equal(policy.redact(admin, globalOntologyRegistry, "Message", msg)!.snippet, "secret body");
   assert.equal(policy.checkAction(admin, "move_to_folder", "Message", msg, ["folder"]).allowed, true);
+});
+
+test("verifyAuditChain: reordered, removed, re-sequenced and forged entries are all reported", () => {
+  const { exec, audit } = setup();
+  exec.execute({ action: "mark_read", objectId: "m1", principal: owner, dryRun: true });
+  exec.execute({ action: "mark_read", objectId: "m1", principal: owner });
+  exec.execute({ action: "mark_read", objectId: "m1", principal: stranger });
+  const entries = audit.list();
+  assert.deepEqual(verifyAuditChain(entries), []);
+  assert.ok(verifyAuditChain([entries[1], entries[0], entries[2]]).length > 0);
+  assert.ok(verifyAuditChain([entries[0], entries[2]]).length > 0);
+  assert.ok(verifyAuditChain([entries[1], entries[2]]).some((p) => p.includes("prevHash")));
+  const forged = { ...entries[2], outcome: "committed" as const };
+  assert.ok(verifyAuditChain([entries[0], entries[1], forged]).some((p) => p.includes("hash does not match")));
+  // A forger who recomputes the hash still breaks the link if they rewrite a middle entry.
+  const { hash: _h, ...rest } = { ...entries[1], actor: "user:eve" };
+  const rehashed = { ...rest, hash: auditEntryHash(rest) };
+  assert.ok(verifyAuditChain([entries[0], rehashed, entries[2]]).some((p) => p.includes("entry 3") && p.includes("prevHash")));
 });
