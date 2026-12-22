@@ -197,3 +197,13 @@ test("query: results are copies and a persisted store answers identically after 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("orderBy keeps missing values last in both directions and rejects bad direction", () => {
+  const q = engine();
+  const asc = q.search(admin, { type: "Message", where: { mailboxId: "mb1" }, orderBy: { property: "receivedAt", direction: "asc" } }).objects.map((o) => o.id);
+  const desc = q.search(admin, { type: "Message", where: { mailboxId: "mb1" }, orderBy: { property: "receivedAt", direction: "desc" } }).objects.map((o) => o.id);
+  assert.equal(asc[asc.length - 1], "m4", "m4 has no receivedAt");
+  assert.equal(desc[desc.length - 1], "m4", "missing stays last when descending");
+  assert.deepEqual(desc.slice(0, 3), ["m3", "m2", "m1"]);
+  assert.throws(() => q.search(admin, { type: "Message", orderBy: { property: "receivedAt", direction: "up" as never } }), /asc or desc/);
+});
