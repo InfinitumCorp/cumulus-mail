@@ -228,4 +228,4 @@ bytes are never copied; labels become `<mailboxId>:<name>` Label objects; sent/o
 
 ### Auto-sync throttle
 
-`SyncThrottle` (`sync-throttle.ts`) limits automatic mailbox syncs to one per mailbox per interval (default 60 s); `release()` allows an immediate retry after a failure. The manual `POST /api/ontology/sync` route is not throttled.
+`SyncThrottle` (`sync-throttle.ts`) limits automatic mailbox syncs to one per mailbox per interval (default 60 s); `release()` allows an immediate retry after a failure. `POST /api/ontology/sync` without parameters is a manual sync and is not throttled. `POST /api/ontology/sync?auto=1` claims the throttle first and answers `{ok:true, skipped:"throttled"}` when the mailbox synced within the last minute; a failed auto sync releases the claim.
