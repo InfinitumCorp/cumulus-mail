@@ -61,6 +61,7 @@ Seeded metrics: `Mailbox.unread_count` (count of unread messages, base `Message`
 
 - `getUpstream(type, id, field?)` / `getDownstream(type, id, field?)` return direct edges.
 - `impactAnalysis(node, { maxDepth })` walks everything downstream transitively (breadth-first, cycle-safe, default depth 32). An edge without a `field` on its source carries every field of that object, so field-level impact includes object-level edges out of the same object.
+- `provenance(node, { maxDepth })` is the mirror image: everything the node is built from, transitively, with `via` listing edge ids from the node out to the origin.
 
 `snapshotOntology` saves the lineage edges with the store; `restoreOntology` replays them.
 
