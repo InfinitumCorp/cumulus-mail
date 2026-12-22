@@ -184,3 +184,14 @@ test("lineage: object-level impact covers every field and stops at cycles and ma
   assert.deepEqual(g.impactAnalysis({ type: "d1.table", id: "messages", field: "is_read" }, { maxDepth: 1 }).length, 1);
   assert.deepEqual(g.impactAnalysis({ type: "route", id: "GET /api/ontology/metrics" }), []);
 });
+
+test("lineage: provenance traces a metric back to its source columns, cycle-safe", () => {
+  const g = mailLineage();
+  const prov = g.provenance({ type: "Metric", id: "unread_count" });
+  const ids = prov.map((e) => `${e.depth}:${e.node.type}/${e.node.id}${e.node.field ? "." + e.node.field : ""}`);
+  assert.deepEqual(ids.slice(0, 3), ["1:Message/*.unread", "1:agent/inbox-triage", "2:d1.table/messages.is_read"]);
+  assert.deepEqual(prov.find((e) => e.node.type === "d1.table")?.via, ["l3", "l1"]);
+  assert.ok(!ids.some((i) => i.includes("received_at")));
+  assert.equal(g.provenance({ type: "Metric", id: "unread_count" }, { maxDepth: 1 }).length, 2);
+  assert.deepEqual(g.provenance({ type: "d1.table", id: "messages", field: "is_read" }), []);
+});

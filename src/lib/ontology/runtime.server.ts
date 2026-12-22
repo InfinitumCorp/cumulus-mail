@@ -21,6 +21,10 @@ import { loadOntologyFile, saveOntologyFile } from "./persistence.ts";
 import { defaultMailPolicy, type Principal } from "./policy.ts";
 import { globalOntologyRegistry } from "./registry.ts";
 import { OntologyStore } from "./store.ts";
+import { SyncThrottle } from "./sync-throttle.ts";
+
+/** Throttle for `POST /api/ontology/sync?auto=1` (one automatic sync per mailbox per minute). */
+export const autoSyncThrottle = new SyncThrottle(60_000);
 
 export interface OntologyRuntime {
   api: OntologyApi;
@@ -205,6 +209,10 @@ export async function handleOntologySyncRoute(
   } catch {
     return Response.json({ error: "unauthorized" }, { status: 401, headers });
   }
+  const auto = new URL(request.url).searchParams.get("auto") === "1";
+  if (auto && !autoSyncThrottle.claim(userId)) {
+    return Response.json({ ok: true, skipped: "throttled" }, { headers });
+  }
   try {
     const runtime = await getOntologyRuntime(env);
     const { readMailboxForSession } = await import("@/lib/mail/mailbox.server");
@@ -215,6 +223,7 @@ export async function handleOntologySyncRoute(
     await saveOntologyFile(runtime.dataPath, runtime.store, runtime.lineage);
     return Response.json({ ok: true, report }, { headers });
   } catch (error) {
+    if (auto) autoSyncThrottle.release(userId);
     console.error("[ontology] sync failed:", error);
     return Response.json({ error: "ontology_unavailable" }, { status: 503, headers });
   }

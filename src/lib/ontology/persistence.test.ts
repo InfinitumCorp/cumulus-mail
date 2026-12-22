@@ -133,3 +133,17 @@ test("persistence: file save/load round-trip is atomic and missing files load em
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("persistence: concurrent saves in the same millisecond never collide on the temp file", async () => {
+  const dir = await tmp();
+  try {
+    const path = join(dir, "ontology.json");
+    const { store, lineage } = fixture();
+    await Promise.all(Array.from({ length: 12 }, () => saveOntologyFile(path, store, lineage, { now: fixedNow })));
+    assert.deepEqual(await readdir(dir), ["ontology.json"]);
+    const loaded = await loadOntologyFile(path, globalOntologyRegistry, { required: true });
+    assert.deepEqual(loaded.store.listObjects("Message"), store.listObjects("Message"));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

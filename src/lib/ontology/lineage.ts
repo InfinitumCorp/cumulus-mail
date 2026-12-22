@@ -55,6 +55,13 @@ function carries(edgeSource: LineageNode, node: LineageNode): boolean {
   return edgeSource.field === undefined || edgeSource.field === node.field;
 }
 
+/** True if an edge arriving at `edgeTarget` feeds `node` (object-level edges feed every field). */
+function feeds(edgeTarget: LineageNode, node: LineageNode): boolean {
+  if (edgeTarget.type !== node.type || edgeTarget.id !== node.id) return false;
+  if (node.field === undefined) return true;
+  return edgeTarget.field === undefined || edgeTarget.field === node.field;
+}
+
 export class LineageGraph {
   private readonly edges: LineageEdge[] = [];
   private readonly ids = new Set<string>();
@@ -123,6 +130,34 @@ export class LineageGraph {
           if (seen.has(k)) continue;
           seen.add(k);
           const entry: ImpactEntry = { node: { ...e.target }, depth: cur.depth + 1, via: [...cur.via, e.id] };
+          result.push(entry);
+          next.push(entry);
+        }
+      }
+      frontier = next;
+    }
+    return result;
+  }
+
+  /**
+   * Provenance: everything `node` is built from, transitively, breadth-first and cycle-safe.
+   * Mirror image of impactAnalysis; `via` lists edge ids from the node outwards to the origin.
+   */
+  provenance(node: LineageNode, opts: { maxDepth?: number } = {}): ImpactEntry[] {
+    checkNode(node, "query");
+    const maxDepth = opts.maxDepth ?? 32;
+    const seen = new Set<string>([nodeKey(node)]);
+    const result: ImpactEntry[] = [];
+    let frontier: ImpactEntry[] = [{ node, depth: 0, via: [] }];
+    while (frontier.length && frontier[0].depth < maxDepth) {
+      const next: ImpactEntry[] = [];
+      for (const cur of frontier) {
+        for (const e of this.edges) {
+          if (!feeds(e.target, cur.node)) continue;
+          const k = nodeKey(e.source);
+          if (seen.has(k)) continue;
+          seen.add(k);
+          const entry: ImpactEntry = { node: { ...e.source }, depth: cur.depth + 1, via: [...cur.via, e.id] };
           result.push(entry);
           next.push(entry);
         }

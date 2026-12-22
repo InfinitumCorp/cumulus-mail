@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 /**
  * Ontology persistence: JSON snapshot of an OntologyStore (objects + links) and a LineageGraph.
  *
@@ -149,7 +150,7 @@ export async function saveOntologyFile(
   const snap = snapshotOntology(store, lineage, opts);
   const dir = dirname(path);
   await mkdir(dir, { recursive: true });
-  const tmp = join(dir, `.${basename(path)}.${process.pid}.${Date.now()}.tmp`);
+  const tmp = join(dir, `.${basename(path)}.${process.pid}.${Date.now()}.${randomBytes(6).toString("hex")}.tmp`);
   try {
     await writeFile(tmp, `${JSON.stringify(snap, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
     await rename(tmp, path);

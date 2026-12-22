@@ -61,6 +61,7 @@ Seeded metrics: `Mailbox.unread_count` (count of unread messages, base `Message`
 
 - `getUpstream(type, id, field?)` / `getDownstream(type, id, field?)` return direct edges.
 - `impactAnalysis(node, { maxDepth })` walks everything downstream transitively (breadth-first, cycle-safe, default depth 32). An edge without a `field` on its source carries every field of that object, so field-level impact includes object-level edges out of the same object.
+- `provenance(node, { maxDepth })` is the mirror image: everything the node is built from, transitively, with `via` listing edge ids from the node out to the origin.
 
 `snapshotOntology` saves the lineage edges with the store; `restoreOntology` replays them.
 
@@ -147,8 +148,8 @@ Mounted by `src/routes/api/ontology/*.ts`; the same handler (`OntologyApi.handle
 | Route | Method | Purpose |
 | --- | --- | --- |
 | `/api/ontology/types` | GET | Object Types (primary key, properties, metrics, `schemaVersion`, `deprecated`) and Link Types (source/target, cardinality). Schema metadata only — no rows. |
-| `/api/ontology/tools` | GET | MCP-style tool descriptors: `ontology_search`, `ontology_get`, `ontology_neighbours`, `ontology_traverse`, `ontology_paths`, `ontology_aggregate`, `ontology_impact`, plus one `ontology_<action>` tool per Action Type (with `action` naming the Action Type). |
-| `/api/ontology/query` | POST | `{ op, ... }` for `search`, `get`, `neighbours`, `traverse`, `paths`, `aggregate`, `impact`. |
+| `/api/ontology/tools` | GET | MCP-style tool descriptors: `ontology_search`, `ontology_get`, `ontology_neighbours`, `ontology_traverse`, `ontology_paths`, `ontology_aggregate`, `ontology_impact`, `ontology_provenance`, plus one `ontology_<action>` tool per Action Type (with `action` naming the Action Type). |
+| `/api/ontology/query` | POST | `{ op, ... }` for `search`, `get`, `neighbours`, `traverse`, `paths`, `aggregate`, `impact`, `provenance` (upstream trace; same params as `impact`). |
 | `/api/ontology/actions` | POST | `{ action, objectId, dryRun?, params? }` or flat `{ action, objectId, dryRun?, ...params }` (the shape of the action tool descriptors). |
 | `/api/ontology/audit` | GET | Hash-chained audit entries and chain verification. **Admin role only.** Optional `objectType`, `objectId`, `actor`, `limit` (default 100, max 1000). |
 
@@ -225,3 +226,7 @@ The runtime loads the snapshot and audit log once per process, registers the mai
 idempotent `syncMailSnapshot`, then saves the snapshot. Message bodies, headers and attachment
 bytes are never copied; labels become `<mailboxId>:<name>` Label objects; sent/outbox/drafts are
 `outbound`. Only the caller's mailbox is synced, whatever their role. It never sends mail.
+
+### Auto-sync throttle
+
+`SyncThrottle` (`sync-throttle.ts`) limits automatic mailbox syncs to one per mailbox per interval (default 60 s); `release()` allows an immediate retry after a failure. `POST /api/ontology/sync` without parameters is a manual sync and is not throttled. `POST /api/ontology/sync?auto=1` claims the throttle first and answers `{ok:true, skipped:"throttled"}` when the mailbox synced within the last minute; a failed auto sync releases the claim.

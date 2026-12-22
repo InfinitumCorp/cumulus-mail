@@ -7,7 +7,7 @@
  *
  *   GET  /api/ontology/types    Object Types, Link Types, governed metrics (schema metadata)
  *   GET  /api/ontology/tools    MCP-style tool descriptors (query tools + action tools)
- *   POST /api/ontology/query    { op: search | get | neighbours | traverse | paths | aggregate | impact, ... }
+ *   POST /api/ontology/query    { op: search | get | neighbours | traverse | paths | aggregate | impact | provenance, ... }
  *   POST /api/ontology/actions  { action, objectId, dryRun?, params? } or flat { action, objectId, dryRun?, ...params }
  *   GET  /api/ontology/audit    hash-chained audit entries (admin role only)
  *
@@ -178,6 +178,23 @@ const QUERY_TOOLS: readonly AgentToolDescriptor[] = [
         type: { type: "string" },
         id: { type: "string" },
         field: { type: "string", description: "Field/column name; omit for object-level impact" },
+        maxDepth: { type: "integer", minimum: 1, maximum: 64 },
+      },
+      required: ["op", "type", "id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "ontology_provenance",
+    kind: "query",
+    description: "Provenance: everything upstream (transitively) that an ontology object or one of its fields is derived from.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        op: { const: "provenance" },
+        type: { type: "string" },
+        id: { type: "string" },
+        field: { type: "string", description: "Field/column name; omit for object-level provenance" },
         maxDepth: { type: "integer", minimum: 1, maximum: 64 },
       },
       required: ["op", "type", "id"],
@@ -441,6 +458,16 @@ export class OntologyApi {
         const node: LineageNode = { type, id, ...(field !== undefined ? { field } : {}) };
         const impact = this.lineage.impactAnalysis(node, maxDepth !== undefined ? { maxDepth } : {});
         return json({ op, node, impact });
+      }
+      case "provenance": {
+        if (!this.lineage) return json({ error: "not_available", message: "lineage graph is not configured." }, 501);
+        const type = requireString(body.type, "type");
+        const id = requireString(body.id, "id");
+        const field = optionalString(body.field, "field");
+        const maxDepth = optionalInteger(body.maxDepth, "maxDepth", 1, MAX_IMPACT_DEPTH);
+        const node: LineageNode = { type, id, ...(field !== undefined ? { field } : {}) };
+        const provenance = this.lineage.provenance(node, maxDepth !== undefined ? { maxDepth } : {});
+        return json({ op, node, provenance });
       }
       default:
         return json({ error: "bad_request", message: `Unknown query op '${op}'.` }, 400);
