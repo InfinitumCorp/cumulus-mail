@@ -207,3 +207,12 @@ test("orderBy keeps missing values last in both directions and rejects bad direc
   assert.deepEqual(desc.slice(0, 3), ["m3", "m2", "m1"]);
   assert.throws(() => q.search(admin, { type: "Message", orderBy: { property: "receivedAt", direction: "up" as never } }), /asc or desc/);
 });
+
+test("query: outsider cannot get or search rows of another mailbox", () => {
+  const q = engine();
+  assert.equal(q.get(outsider, { type: "Message", id: "m1" }), null);
+  const r = q.search(outsider, { type: "Message", where: { mailboxId: "mb1" } });
+  assert.equal(r.objects.length, 0);
+  assert.equal(r.total, 0);
+  assert.ok(q.get(owner, { type: "Message", id: "m1" }));
+});
