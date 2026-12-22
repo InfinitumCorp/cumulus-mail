@@ -216,3 +216,11 @@ test("query: outsider cannot get or search rows of another mailbox", () => {
   assert.equal(r.total, 0);
   assert.ok(q.get(owner, { type: "Message", id: "m1" }));
 });
+
+test("query aggregate: agent cannot filter on a hidden column and an empty scope yields no groups", () => {
+  const q = engine();
+  assert.throws(() => q.aggregate(agent, "Message", "bounce_rate", { where: { snippet: "secret numbers" } }), /Not permitted/);
+  const none = q.aggregate({ id: "user:nobody", roles: ["owner"], attributes: { mailboxIds: ["mb404"] } }, "Mailbox", "unread_count", { groupBy: "mailboxId" });
+  assert.equal(none.value, 0);
+  assert.deepEqual(none.groups ?? [], []);
+});
