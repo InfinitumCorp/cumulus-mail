@@ -216,3 +216,19 @@ test("store: deleting an object also removes links on both ends", () => {
   s.deleteObject("B", "b");
   assert.equal(s.listLinks("A-to-B").length, 0);
 });
+
+test("lineage: addEdge rejects self-edges, duplicate ids and unknown edge types; provenance honours maxDepth", () => {
+  const g = new LineageGraph({ now: () => new Date("2026-12-22T00:00:00Z") });
+  const a = { type: "d1.table", id: "a" };
+  const b = { type: "d1.table", id: "b" };
+  const c = { type: "d1.table", id: "c" };
+  const e1 = g.addEdge({ id: "e1", edgeType: "transformation", source: a, target: b });
+  assert.equal(e1.timestamp, "2026-12-22T00:00:00.000Z");
+  g.addEdge({ id: "e2", edgeType: "derived-from", source: b, target: c });
+  assert.throws(() => g.addEdge({ id: "e1", edgeType: "transformation", source: b, target: c }), /already exists/);
+  assert.throws(() => g.addEdge({ id: "e3", edgeType: "transformation", source: a, target: a }), /itself/);
+  assert.throws(() => g.addEdge({ id: "e4", edgeType: "bogus" as never, source: a, target: c }), /Unknown lineage edge type/);
+  assert.equal(g.listEdges().length, 2);
+  assert.deepEqual(g.provenance(c).map((e) => e.node.id), ["b", "a"]);
+  assert.deepEqual(g.provenance(c, { maxDepth: 1 }).map((e) => e.node.id), ["b"]);
+});
