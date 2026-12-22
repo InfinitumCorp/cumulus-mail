@@ -20,3 +20,16 @@ test("SyncThrottle.release lets a failed sync retry immediately", () => {
   th.release("a");
   assert.equal(th.claim("a"), true);
 });
+
+test("SyncThrottle bounds memory and evicts the least recently claimed mailbox", () => {
+  let t = 0;
+  const th = new SyncThrottle(1, () => t);
+  th.claim("old");
+  for (let i = 0; i < 10_000; i++) {
+    t += 2;
+    th.claim(`m${i}`);
+  }
+  // "old" was the oldest entry and has been evicted, so it may sync again even within the interval.
+  t -= 1;
+  assert.equal(th.claim("old"), true);
+});

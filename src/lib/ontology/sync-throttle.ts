@@ -17,6 +17,7 @@ export class SyncThrottle {
     const t = this.now();
     const prev = this.last.get(mailboxId);
     if (prev !== undefined && t - prev < this.minIntervalMs) return false;
+    this.last.delete(mailboxId); // re-insert so Map order tracks recency
     this.last.set(mailboxId, t);
     if (this.last.size > 10_000) {
       const oldest = this.last.keys().next().value;
