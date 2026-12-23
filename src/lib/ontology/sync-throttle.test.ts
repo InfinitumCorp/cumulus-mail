@@ -33,3 +33,10 @@ test("SyncThrottle bounds memory and evicts the least recently claimed mailbox",
   t -= 1;
   assert.equal(th.claim("old"), true);
 });
+
+test("SyncThrottle.release on an unknown mailbox is a no-op and a zero interval never blocks", () => {
+  const th = new SyncThrottle(0, () => 7);
+  assert.doesNotThrow(() => th.release("never-claimed"));
+  assert.equal(th.claim("a"), true);
+  assert.equal(th.claim("a"), true);
+});
