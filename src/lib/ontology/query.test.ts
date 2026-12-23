@@ -243,3 +243,11 @@ test("query search: exists and in conditions combine with AND semantics", () => 
   const bounced = q.search(admin, { type: "Message", where: { mailboxId: "mb1", deliveryStatus: { exists: true }, folder: { in: ["sent"] }, unread: false, direction: "outbound", subject: { contains: "Invoice" } } }).objects.map((o) => o.id);
   assert.deepEqual(bounced, ["m4"]);
 });
+
+test("search pagination: offset/limit slice with stable total", () => {
+  const q = engine();
+  const all = q.search(admin, { type: "Message", orderBy: { property: "id" } });
+  const page = q.search(admin, { type: "Message", orderBy: { property: "id" }, limit: 2, offset: 1 });
+  assert.equal(page.total, all.total);
+  assert.deepEqual(page.objects.map((o) => o.id), all.objects.slice(1, 3).map((o) => o.id));
+});
