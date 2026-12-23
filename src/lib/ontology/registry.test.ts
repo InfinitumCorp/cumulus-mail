@@ -87,3 +87,19 @@ test('OntologyRegistry: link type registration constraints', () => {
   });
   assert.ok(reg.getLinkType('User-has-Role'));
 });
+
+test('OntologyRegistry: deprecated flag is kept and version bumps on re-register', () => {
+  const reg = new OntologyRegistry();
+  const def = {
+    name: 'Old',
+    primaryKey: 'id',
+    schemaVersion: 1,
+    deprecated: true,
+    properties: { id: { name: 'id', type: 'string' as const, description: 'ID', required: true } }
+  };
+  reg.registerObjectType(def);
+  assert.strictEqual(reg.getObjectType('Old')?.deprecated, true);
+  reg.registerObjectType(def);
+  assert.strictEqual(reg.getObjectType('Old')?.schemaVersion, 2);
+  assert.strictEqual(reg.getObjectType('Old')?.deprecated, true);
+});
