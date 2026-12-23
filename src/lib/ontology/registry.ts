@@ -46,6 +46,9 @@ export class OntologyRegistry {
     if (!def.name || !def.primaryKey || !def.properties) {
       throw new Error(`Invalid ObjectType definition: missing name, primaryKey, or properties.`);
     }
+    if (!Object.prototype.hasOwnProperty.call(def.properties, def.primaryKey)) {
+      throw new Error(`Invalid ObjectType definition: primaryKey '${def.primaryKey}' is not a declared property.`);
+    }
     const existing = this.objectTypes.get(def.name);
     const newVersion = existing ? existing.schemaVersion + 1 : (def.schemaVersion || 1);
     

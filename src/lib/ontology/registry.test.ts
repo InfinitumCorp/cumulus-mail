@@ -103,3 +103,12 @@ test('OntologyRegistry: deprecated flag is kept and version bumps on re-register
   assert.strictEqual(reg.getObjectType('Old')?.schemaVersion, 2);
   assert.strictEqual(reg.getObjectType('Old')?.deprecated, true);
 });
+
+test('OntologyRegistry: primaryKey must be a declared property', () => {
+  const reg = new OntologyRegistry();
+  assert.throws(
+    () => reg.registerObjectType({ name: 'Bad', primaryKey: 'id', schemaVersion: 1, properties: { title: { name: 'title', type: 'string', description: 'T' } } }),
+    /primaryKey 'id' is not a declared property/
+  );
+  assert.strictEqual(reg.getObjectType('Bad'), undefined);
+});
