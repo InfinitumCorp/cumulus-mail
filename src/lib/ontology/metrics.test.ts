@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { globalOntologyRegistry, OntologyRegistry } from "./registry.ts";
 import { OntologyStore } from "./store.ts";
-import { MetricEngine, MetricError, registerMailMetrics, toEpochMs } from "./metrics.ts";
+import { MetricEngine, MetricError, matchesWhere, registerMailMetrics, toEpochMs } from "./metrics.ts";
 
 function fixture() {
   const store = new OntologyStore(globalOntologyRegistry, { now: () => new Date("2026-12-20T00:00:00Z") });
@@ -112,4 +112,15 @@ test("metrics: rowFilter scopes overall and grouped values (policy row scope)", 
   assert.equal(r.count, 3);
   assert.deepEqual(r.groups?.map((g) => g.key), ["mb2"]);
   assert.equal(r.groups?.[0].value, 1);
+});
+
+test("metrics: matchesWhere handles empty where, arrays and null; unknown object type is refused", () => {
+  const { store, engine } = fixture();
+  const rec = { id: "x", unread: true, tag: null } as never;
+  assert.equal(matchesWhere(rec, undefined), true);
+  assert.equal(matchesWhere(rec, {}), true);
+  assert.equal(matchesWhere(rec, { unread: [true, false] }), true);
+  assert.equal(matchesWhere(rec, { unread: false }), false);
+  assert.equal(matchesWhere(rec, { tag: null }), true);
+  assert.throws(() => engine.compute(store, "NoSuchType", "unread_count"), MetricError);
 });
