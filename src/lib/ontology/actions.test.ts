@@ -238,3 +238,19 @@ test("verifyAuditChain: reordered, removed, re-sequenced and forged entries are 
   const rehashed = { ...rest, hash: auditEntryHash(rest) };
   assert.ok(verifyAuditChain([entries[0], rehashed, entries[2]]).some((p) => p.includes("entry 3") && p.includes("prevHash")));
 });
+
+test("actions: unknown action or missing object is refused without changes and the chain still verifies", () => {
+  const { exec, store, audit } = setup();
+  const before = store.getObject("Message", "m1")!.folder;
+  let unknown: ReturnType<typeof exec.execute> | undefined;
+  try {
+    unknown = exec.execute({ action: "send_mail", objectId: "m1", principal: owner, params: {} });
+  } catch (error) {
+    assert.ok(error instanceof Error);
+  }
+  if (unknown) assert.equal(unknown.ok, false);
+  const missing = exec.execute({ action: "mark_read", objectId: "nope", principal: owner });
+  assert.equal(missing.ok, false);
+  assert.equal(store.getObject("Message", "m1")!.folder, before);
+  assert.deepEqual(verifyAuditChain(audit.list()), []);
+});

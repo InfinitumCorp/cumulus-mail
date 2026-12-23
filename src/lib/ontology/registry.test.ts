@@ -87,3 +87,47 @@ test('OntologyRegistry: link type registration constraints', () => {
   });
   assert.ok(reg.getLinkType('User-has-Role'));
 });
+
+test('OntologyRegistry: deprecated flag is kept and version bumps on re-register', () => {
+  const reg = new OntologyRegistry();
+  const def = {
+    name: 'Old',
+    primaryKey: 'id',
+    schemaVersion: 1,
+    deprecated: true,
+    properties: { id: { name: 'id', type: 'string' as const, description: 'ID', required: true } }
+  };
+  reg.registerObjectType(def);
+  assert.strictEqual(reg.getObjectType('Old')?.deprecated, true);
+  reg.registerObjectType(def);
+  assert.strictEqual(reg.getObjectType('Old')?.schemaVersion, 2);
+  assert.strictEqual(reg.getObjectType('Old')?.deprecated, true);
+});
+
+test('OntologyRegistry: primaryKey must be a declared property', () => {
+  const reg = new OntologyRegistry();
+  assert.throws(
+    () => reg.registerObjectType({ name: 'Bad', primaryKey: 'id', schemaVersion: 1, properties: { title: { name: 'title', type: 'string', description: 'T' } } }),
+    /primaryKey 'id' is not a declared property/
+  );
+  assert.strictEqual(reg.getObjectType('Bad'), undefined);
+});
+
+test("registry: link type rejects bad cardinality and duplicate names", () => {
+  const reg = new OntologyRegistry();
+  const t = (n: string) => ({ name: n, primaryKey: "id", properties: { id: { type: "string", required: true } }, version: 1 }) as never;
+  reg.registerObjectType(t("A"));
+  reg.registerObjectType(t("B"));
+  const ok = { name: "A-B", sourceType: "A", targetType: "B", cardinality: "one-to-one", description: "" } as never;
+  reg.registerLinkType(ok);
+  assert.throws(() => reg.registerLinkType(ok), /already registered/);
+  assert.throws(() => reg.registerLinkType({ ...(ok as object), name: "X", cardinality: "weird" } as never), /Invalid cardinality/);
+});
+
+test('registry: rejects unsupported property types and non-object records', () => {
+  const r = new OntologyRegistry();
+  assert.throws(() => r.registerObjectType({ name: 'X', primaryKey: 'id', schemaVersion: 1, properties: { id: { name: 'id', type: 'bogus' as any, description: '' } } }), /unsupported type/);
+  r.registerObjectType({ name: 'Y', primaryKey: 'id', schemaVersion: 1, properties: { id: { name: 'id', type: 'string', description: '' } } });
+  assert.equal(r.validateObject('Y', null as any).valid, false);
+  assert.equal(r.validateObject('Y', [] as any).valid, false);
+});
