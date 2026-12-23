@@ -1,0 +1,32 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { LineageGraph } from "./lineage.ts";
+
+const fixed = () => new Date("2026-01-01T00:00:00Z");
+const edge = (id: string, s: string, t: string) => ({
+  id,
+  source: { type: "X", id: s },
+  target: { type: "X", id: t },
+  edgeType: "derived-from" as const,
+});
+
+test("lineage: impact analysis is cycle-safe and records shortest path", () => {
+  const g = new LineageGraph({ now: fixed });
+  g.addEdge(edge("e1", "a", "b"));
+  g.addEdge(edge("e2", "b", "c"));
+  g.addEdge(edge("e3", "c", "a"));
+  g.addEdge(edge("e4", "a", "c"));
+  const impact = g.impactAnalysis({ type: "X", id: "a" });
+  assert.deepEqual(impact.map((i) => i.node.id).sort(), ["b", "c"]);
+  const c = impact.find((i) => i.node.id === "c")!;
+  assert.equal(c.depth, 1);
+  assert.deepEqual(c.via, ["e4"]);
+});
+
+test("lineage: edges get the injected timestamp and provenance mirrors impact", () => {
+  const g = new LineageGraph({ now: fixed });
+  const e = g.addEdge(edge("e1", "a", "b"));
+  assert.equal(e.timestamp, "2026-01-01T00:00:00.000Z");
+  assert.deepEqual(g.provenance({ type: "X", id: "b" }).map((i) => i.node.id), ["a"]);
+  assert.deepEqual(g.impactAnalysis({ type: "X", id: "b" }), []);
+});
