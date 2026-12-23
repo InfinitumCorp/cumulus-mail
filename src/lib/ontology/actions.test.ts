@@ -254,3 +254,14 @@ test("actions: unknown action or missing object is refused without changes and t
   assert.equal(store.getObject("Message", "m1")!.folder, before);
   assert.deepEqual(verifyAuditChain(audit.list()), []);
 });
+
+test("actions: registration refuses invalid action/parameter names and enums on non-strings", () => {
+  const { exec } = setup();
+  const base = { description: "x", objectType: "Message", writes: [] as string[], plan: () => [] };
+  assert.throws(() => exec.register({ ...base, name: "bad name", parameters: {} }), /is invalid/);
+  assert.throws(() => exec.register({ ...base, name: "ok1", parameters: { "bad-param": { type: "string" } } } as never), /parameter name/);
+  assert.throws(
+    () => exec.register({ ...base, name: "ok2", parameters: { n: { type: "number", enum: ["a"] } } } as never),
+    /enum only applies/,
+  );
+});
