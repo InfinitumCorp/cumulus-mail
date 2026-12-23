@@ -86,3 +86,15 @@ test("mcp: unknown tool, bad params, parse errors and batches", async () => {
   assert.equal(batch.length, 2);
   assert.equal(await handleMcpText(api, owner, JSON.stringify([{ jsonrpc: "2.0", method: "notifications/x" }])), null);
 });
+
+test("mcp: oversized batch and wrong jsonrpc version are rejected; tool schemas are well-formed", async () => {
+  const { api } = setup();
+  const big = JSON.stringify(Array.from({ length: 21 }, (_, i) => rpc(i, "ping")));
+  assert.equal(((await handleMcpText(api, owner, big)) as any).error.code, -32600);
+  assert.equal((await handleMcpMessage(api, owner, { jsonrpc: "1.0", id: 1, method: "ping" }))?.error?.code, -32600);
+  const list = (await handleMcpMessage(api, owner, rpc(1, "tools/list")))?.result as any;
+  for (const t of list.tools) {
+    assert.equal(typeof t.description, "string");
+    assert.equal(t.inputSchema.type, "object");
+  }
+});
