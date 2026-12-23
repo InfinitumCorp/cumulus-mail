@@ -270,3 +270,15 @@ test("store: removeLink, listLinks filter, copy isolation and createdAt validati
   assert.equal(s.removeLink("A-to-B", "a", "b"), true);
   assert.equal(s.listLinks().length, 0);
 });
+
+test("store: getObject/listObjects return copies and upsert stores a copy", () => {
+  const store = new OntologyStore(globalOntologyRegistry);
+  const rec = { id: "mbx", email: "z@example.test", name: "Zed" };
+  store.upsertObject("Mailbox", rec);
+  rec.name = "Mutated";
+  assert.equal(store.getObject("Mailbox", "mbx")?.name, "Zed");
+  const got = store.getObject("Mailbox", "mbx")!;
+  got.name = "Changed";
+  store.listObjects("Mailbox")[0].name = "Changed";
+  assert.equal(store.getObject("Mailbox", "mbx")?.name, "Zed");
+});

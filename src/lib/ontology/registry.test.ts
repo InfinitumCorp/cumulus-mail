@@ -131,3 +131,25 @@ test('registry: rejects unsupported property types and non-object records', () =
   assert.equal(r.validateObject('Y', null as any).valid, false);
   assert.equal(r.validateObject('Y', [] as any).valid, false);
 });
+
+test('registry: registered definitions are isolated from caller mutation', () => {
+  const reg = new OntologyRegistry();
+  const def = {
+    name: 'Iso',
+    primaryKey: 'id',
+    schemaVersion: 1,
+    properties: { id: { name: 'id', type: 'string' as const, description: 'ID', required: true } },
+  };
+  reg.registerObjectType(def);
+  def.properties.id.type = 'number' as any;
+  (def.properties as any).extra = { name: 'extra', type: 'string', description: 'x' };
+  const stored = reg.getObjectType('Iso')!;
+  assert.strictEqual(stored.properties.id.type, 'string');
+  assert.ok(!('extra' in stored.properties));
+  assert.strictEqual(reg.validateObject('Iso', { id: 'a' }).valid, true);
+
+  const link = { name: 'Iso-self', sourceType: 'Iso', targetType: 'Iso', cardinality: 'many-to-many' as const, description: 'd' };
+  reg.registerLinkType(link);
+  link.cardinality = 'one-to-one' as any;
+  assert.strictEqual(reg.getLinkType('Iso-self')!.cardinality, 'many-to-many');
+});

@@ -57,8 +57,9 @@ export class OntologyRegistry {
     const existing = this.objectTypes.get(def.name);
     const newVersion = existing ? existing.schemaVersion + 1 : (def.schemaVersion || 1);
     
+    // Defensive deep copy so callers cannot mutate registered schemas afterwards.
     const finalizedDef: ObjectTypeDefinition = {
-      ...def,
+      ...structuredClone(def),
       schemaVersion: newVersion,
     };
 
@@ -82,7 +83,7 @@ export class OntologyRegistry {
     if (this.linkTypes.has(def.name)) {
       throw new Error(`Link type '${def.name}' is already registered.`);
     }
-    this.linkTypes.set(def.name, def);
+    this.linkTypes.set(def.name, structuredClone(def));
   }
 
   getObjectType(name: string): ObjectTypeDefinition | undefined {
