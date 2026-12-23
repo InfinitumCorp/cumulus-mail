@@ -224,3 +224,14 @@ test("query aggregate: agent cannot filter on a hidden column and an empty scope
   assert.equal(none.value, 0);
   assert.deepEqual(none.groups ?? [], []);
 });
+
+test("query traverse: rejects bad maxDepth and clamps oversized depth to MAX_DEPTH", () => {
+  const q = engine();
+  const start = { type: "Thread", id: "t1" };
+  assert.throws(() => q.traverse(admin, start, { maxDepth: 0 }), OntologyQueryError);
+  assert.throws(() => q.traverse(admin, start, { maxDepth: 1.5 }), OntologyQueryError);
+  const big = q.traverse(admin, start, { maxDepth: MAX_DEPTH + 50 });
+  const capped = q.traverse(admin, start, { maxDepth: MAX_DEPTH });
+  assert.deepEqual(big.nodes.map((n) => n.id), capped.nodes.map((n) => n.id));
+  assert.ok(big.nodes.every((n) => n.depth <= MAX_DEPTH));
+});
