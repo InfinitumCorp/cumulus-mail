@@ -123,3 +123,11 @@ test("registry: link type rejects bad cardinality and duplicate names", () => {
   assert.throws(() => reg.registerLinkType(ok), /already registered/);
   assert.throws(() => reg.registerLinkType({ ...(ok as object), name: "X", cardinality: "weird" } as never), /Invalid cardinality/);
 });
+
+test('registry: rejects unsupported property types and non-object records', () => {
+  const r = new OntologyRegistry();
+  assert.throws(() => r.registerObjectType({ name: 'X', primaryKey: 'id', schemaVersion: 1, properties: { id: { name: 'id', type: 'bogus' as any, description: '' } } }), /unsupported type/);
+  r.registerObjectType({ name: 'Y', primaryKey: 'id', schemaVersion: 1, properties: { id: { name: 'id', type: 'string', description: '' } } });
+  assert.equal(r.validateObject('Y', null as any).valid, false);
+  assert.equal(r.validateObject('Y', [] as any).valid, false);
+});

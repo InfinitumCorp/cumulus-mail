@@ -49,6 +49,11 @@ export class OntologyRegistry {
     if (!Object.prototype.hasOwnProperty.call(def.properties, def.primaryKey)) {
       throw new Error(`Invalid ObjectType definition: primaryKey '${def.primaryKey}' is not a declared property.`);
     }
+    for (const [key, prop] of Object.entries(def.properties)) {
+      if (!['string', 'number', 'boolean', 'datetime', 'array'].includes(prop?.type)) {
+        throw new Error(`Invalid ObjectType definition: property '${key}' has unsupported type '${prop?.type}'.`);
+      }
+    }
     const existing = this.objectTypes.get(def.name);
     const newVersion = existing ? existing.schemaVersion + 1 : (def.schemaVersion || 1);
     
@@ -102,6 +107,9 @@ export class OntologyRegistry {
       return { valid: false, errors: [`Object type '${objectTypeName}' not registered.`] };
     }
 
+    if (record === null || typeof record !== 'object' || Array.isArray(record)) {
+      return { valid: false, errors: ['Record must be an object.'] };
+    }
     const errors: string[] = [];
     if (record[objType.primaryKey] === undefined || record[objType.primaryKey] === null) {
       errors.push(`Missing primary key '${objType.primaryKey}' for object type '${objectTypeName}'.`);
