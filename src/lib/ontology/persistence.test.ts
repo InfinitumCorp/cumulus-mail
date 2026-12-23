@@ -147,3 +147,27 @@ test("persistence: concurrent saves in the same millisecond never collide on the
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("persistence: unregistered types, dangling links and bad lineage edges are rejected with a valid checksum", () => {
+  const { store } = fixture();
+  const resign = (mutate: (s: ReturnType<typeof snapshotOntology>) => void) => {
+    const snap = snapshotOntology(store);
+    mutate(snap);
+    snap.checksum = ontologySnapshotChecksum(snap.payload);
+    return snap;
+  };
+  const unknownType = resign((s) => {
+    s.payload.schemaVersions.Ghost = 1;
+  });
+  assert.throws(() => restoreOntology(globalOntologyRegistry, unknownType), /'Ghost' which is not registered/);
+
+  const dangling = resign((s) => {
+    s.payload.links.push({ linkType: "Message-in-Thread", sourceId: "m1", targetId: "nope", createdAt: "2026-12-20T00:00:00Z" } as never);
+  });
+  assert.throws(() => restoreOntology(globalOntologyRegistry, dangling), OntologyPersistenceError);
+
+  const badEdge = resign((s) => {
+    s.payload.lineage.push({ id: "bad" } as never);
+  });
+  assert.throws(() => restoreOntology(globalOntologyRegistry, badEdge), OntologyPersistenceError);
+});
