@@ -41,3 +41,9 @@ test("policy: redact hides unreadable columns and invisible rows", () => {
   assert.equal(p.redact(agent, reg, "Message", { ...msg, mailboxId: "mb9" }), null);
   assert.deepEqual(new OntologyPolicy({}).roleNames(), []);
 });
+
+test("policy: owner without mailboxIds attribute cannot act on any row", () => {
+  const p = defaultMailPolicy();
+  const owner: Principal = { id: "o", roles: ["owner"] };
+  assert.equal(p.checkAction(owner, "mark_read", "Message", msg, ["unread"]).allowed, false);
+});
