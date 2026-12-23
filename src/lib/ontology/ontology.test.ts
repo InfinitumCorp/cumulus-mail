@@ -247,3 +247,26 @@ test("lineage: getUpstream/getDownstream filter by field and return copies", () 
   up[0].id = "tampered";
   assert.ok(g.listEdges().every((e) => e.id !== "tampered"));
 });
+
+test("store: removeLink, listLinks filter, copy isolation and createdAt validation", () => {
+  const reg = new OntologyRegistry();
+  const prop = (name: string) => ({ name, type: "string" as const, description: "", required: true });
+  reg.registerObjectType({ name: "A", primaryKey: "id", schemaVersion: 1, properties: { id: prop("id") } });
+  reg.registerObjectType({ name: "B", primaryKey: "id", schemaVersion: 1, properties: { id: prop("id") } });
+  reg.registerLinkType({ name: "A-to-B", sourceType: "A", targetType: "B", cardinality: "many-to-many", directional: true } as never);
+  const s = new OntologyStore(reg, { now: () => new Date("2026-12-23T00:00:00Z") });
+  s.upsertObject("A", { id: "a" });
+  s.upsertObject("B", { id: "b" });
+  assert.throws(() => s.addLink("A-to-B", "a", "b", { createdAt: "nope" }), OntologyValidationError);
+  const l = s.addLink("A-to-B", "a", "b");
+  assert.equal(l.createdAt, "2026-12-23T00:00:00.000Z");
+  l.createdAt = "tampered";
+  assert.equal(s.listLinks()[0].createdAt, "2026-12-23T00:00:00.000Z");
+  assert.equal(s.listLinks("missing").length, 0);
+  const rec = s.getObject("A", "a")!;
+  rec.id = "zzz";
+  assert.equal(s.getObject("A", "a")!.id, "a");
+  assert.equal(s.removeLink("A-to-B", "a", "x"), false);
+  assert.equal(s.removeLink("A-to-B", "a", "b"), true);
+  assert.equal(s.listLinks().length, 0);
+});
