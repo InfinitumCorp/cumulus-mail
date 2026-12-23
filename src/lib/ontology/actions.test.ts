@@ -265,3 +265,14 @@ test("actions: registration refuses invalid action/parameter names and enums on 
     /enum only applies/,
   );
 });
+
+test("actions: validateParams rejects unknown, non-object and wrongly typed params", () => {
+  const { exec } = setup();
+  const def = mailActionTypes().find((a) => a.name === "apply_label")!;
+  assert.deepEqual(exec.validateParams(def, [1]).errors, ["params must be an object"]);
+  assert.deepEqual(exec.validateParams(def, null).errors, ["params must be an object"]);
+  const unknown = exec.validateParams(def, { bogus: 1 });
+  assert.ok(unknown.errors.includes("unknown parameter 'bogus'"));
+  const wrongType = exec.validateParams(def, { labelId: 42 });
+  assert.ok(wrongType.errors.some((e) => /must be a string/.test(e)));
+});
