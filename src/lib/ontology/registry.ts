@@ -71,6 +71,12 @@ export class OntologyRegistry {
     if (!this.objectTypes.has(def.targetType)) {
       throw new Error(`Target object type '${def.targetType}' is not registered.`);
     }
+    if (!['one-to-one', 'one-to-many', 'many-to-one', 'many-to-many'].includes(def.cardinality)) {
+      throw new Error(`Invalid cardinality '${def.cardinality}' for link type '${def.name}'.`);
+    }
+    if (this.linkTypes.has(def.name)) {
+      throw new Error(`Link type '${def.name}' is already registered.`);
+    }
     this.linkTypes.set(def.name, def);
   }
 

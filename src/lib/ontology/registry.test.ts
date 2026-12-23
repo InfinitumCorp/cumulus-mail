@@ -112,3 +112,14 @@ test('OntologyRegistry: primaryKey must be a declared property', () => {
   );
   assert.strictEqual(reg.getObjectType('Bad'), undefined);
 });
+
+test("registry: link type rejects bad cardinality and duplicate names", () => {
+  const reg = new OntologyRegistry();
+  const t = (n: string) => ({ name: n, primaryKey: "id", properties: { id: { type: "string", required: true } }, version: 1 }) as never;
+  reg.registerObjectType(t("A"));
+  reg.registerObjectType(t("B"));
+  const ok = { name: "A-B", sourceType: "A", targetType: "B", cardinality: "one-to-one", description: "" } as never;
+  reg.registerLinkType(ok);
+  assert.throws(() => reg.registerLinkType(ok), /already registered/);
+  assert.throws(() => reg.registerLinkType({ ...(ok as object), name: "X", cardinality: "weird" } as never), /Invalid cardinality/);
+});
