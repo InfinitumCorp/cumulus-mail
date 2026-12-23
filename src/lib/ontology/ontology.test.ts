@@ -232,3 +232,18 @@ test("lineage: addEdge rejects self-edges, duplicate ids and unknown edge types;
   assert.deepEqual(g.provenance(c).map((e) => e.node.id), ["b", "a"]);
   assert.deepEqual(g.provenance(c, { maxDepth: 1 }).map((e) => e.node.id), ["b"]);
 });
+
+test("lineage: getUpstream/getDownstream filter by field and return copies", () => {
+  const g = mailLineage();
+  const all = g.getDownstream("d1.table", "messages");
+  assert.ok(all.length >= 1);
+  const onlyIsRead = g.getDownstream("d1.table", "messages", "is_read");
+  assert.ok(onlyIsRead.every((e) => e.source.field === "is_read"));
+  assert.deepEqual(g.getDownstream("d1.table", "messages", "no_such_column"), []);
+  assert.deepEqual(g.getUpstream("nothing", "nowhere"), []);
+  const target = all[0].target;
+  const up = g.getUpstream(target.type, target.id);
+  assert.ok(up.some((e) => e.id === all[0].id));
+  up[0].id = "tampered";
+  assert.ok(g.listEdges().every((e) => e.id !== "tampered"));
+});
