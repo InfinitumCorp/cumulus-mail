@@ -30,3 +30,18 @@ test("lineage: edges get the injected timestamp and provenance mirrors impact", 
   assert.deepEqual(g.provenance({ type: "X", id: "b" }).map((i) => i.node.id), ["a"]);
   assert.deepEqual(g.impactAnalysis({ type: "X", id: "b" }), []);
 });
+
+test("lineage: maxDepth limits impact, duplicates and self-edges are rejected, edge copies are isolated", () => {
+  const g = new LineageGraph({ now: fixed });
+  g.addEdge(edge("e1", "a", "b"));
+  g.addEdge(edge("e2", "b", "c"));
+  g.addEdge(edge("e3", "c", "d"));
+  assert.deepEqual(g.impactAnalysis({ type: "X", id: "a" }, { maxDepth: 2 }).map((i) => i.node.id), ["b", "c"]);
+  assert.deepEqual(g.provenance({ type: "X", id: "d" }, { maxDepth: 1 }).map((i) => i.node.id), ["c"]);
+  assert.throws(() => g.addEdge(edge("e1", "x", "y")), /already exists/);
+  assert.throws(() => g.addEdge(edge("e9", "a", "a")), /itself/);
+  assert.deepEqual(g.getDownstream("X", "b").map((e) => e.id), ["e2"]);
+  assert.deepEqual(g.getUpstream("X", "b").map((e) => e.id), ["e1"]);
+  g.listEdges()[0].source.id = "tampered";
+  assert.equal(g.listEdges()[0].source.id, "a");
+});
