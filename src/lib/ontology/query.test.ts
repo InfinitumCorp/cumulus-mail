@@ -235,3 +235,11 @@ test("query traverse: rejects bad maxDepth and clamps oversized depth to MAX_DEP
   assert.deepEqual(big.nodes.map((n) => n.id), capped.nodes.map((n) => n.id));
   assert.ok(big.nodes.every((n) => n.depth <= MAX_DEPTH));
 });
+
+test("query search: exists and in conditions combine with AND semantics", () => {
+  const q = engine();
+  const withStatus = q.search(admin, { type: "Message", where: { mailboxId: "mb1", deliveryStatus: { exists: true } } }).objects.map((o) => o.id).sort();
+  assert.deepEqual(withStatus, ["m2", "m4"]);
+  const bounced = q.search(admin, { type: "Message", where: { mailboxId: "mb1", deliveryStatus: { exists: true }, folder: { in: ["sent"] }, unread: false, direction: "outbound", subject: { contains: "Invoice" } } }).objects.map((o) => o.id);
+  assert.deepEqual(bounced, ["m4"]);
+});
