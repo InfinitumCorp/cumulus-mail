@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { OntologyAuditLog, AUDIT_GENESIS_HASH } from "./audit.ts";
+import { OntologyAuditLog, AUDIT_GENESIS_HASH, verifyAuditChain } from "./audit.ts";
 
 const base = { objectType: "Message", params: {}, outcome: "dry_run" as const, changes: [] };
 const fixed = () => new Date("2026-01-01T00:00:00Z");
@@ -27,4 +27,15 @@ test("audit: appended entries are chained and the input is not aliased", () => {
   const e2 = log.append({ ...base, actor: "a", action: "x", objectId: "m1" });
   assert.equal(e2.prevHash, e1.hash);
   assert.deepEqual(log.list()[0].params, { x: 1 });
+});
+
+test("audit: verifyAuditChain detects tampering and broken links", () => {
+  const log = new OntologyAuditLog({ now: fixed });
+  log.append({ ...base, actor: "a", action: "x", objectId: "m1" });
+  log.append({ ...base, actor: "a", action: "x", objectId: "m2" });
+  const entries = log.list();
+  assert.deepEqual(verifyAuditChain(entries), []);
+  const tampered = entries.map((e, i) => (i === 0 ? { ...e, actor: "evil" } : e));
+  assert.ok(verifyAuditChain(tampered).length > 0);
+  assert.ok(verifyAuditChain([entries[1]]).length > 0);
 });
