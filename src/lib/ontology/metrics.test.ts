@@ -101,3 +101,15 @@ test("metrics: toEpochMs parses ISO, numbers and Dates", () => {
   assert.equal(toEpochMs(""), null);
   assert.equal(toEpochMs(undefined), null);
 });
+
+test("metrics: rowFilter scopes overall and grouped values (policy row scope)", () => {
+  const { store, engine } = fixture();
+  const r = engine.compute(store, "Mailbox", "unread_count", {
+    rowFilter: (row) => row.mailboxId === "mb2",
+    groupBy: "mailboxId",
+  });
+  assert.equal(r.value, 1);
+  assert.equal(r.count, 3);
+  assert.deepEqual(r.groups?.map((g) => g.key), ["mb2"]);
+  assert.equal(r.groups?.[0].value, 1);
+});
