@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, stat, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { globalOntologyRegistry, OntologyRegistry } from "./registry.ts";
@@ -170,4 +170,18 @@ test("persistence: unregistered types, dangling links and bad lineage edges are 
     s.payload.lineage.push({ id: "bad" } as never);
   });
   assert.throws(() => restoreOntology(globalOntologyRegistry, badEdge), OntologyPersistenceError);
+});
+
+test("persistence: snapshot files are written owner-only (0600)", async () => {
+  const dir = await tmp();
+  try {
+    const path = join(dir, "ontology.json");
+    const { store, lineage } = fixture();
+    await saveOntologyFile(path, store, lineage, { now: fixedNow });
+    if (process.platform !== "win32") {
+      assert.equal((await stat(path)).mode & 0o777, 0o600);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
