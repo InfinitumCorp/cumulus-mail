@@ -45,3 +45,24 @@ test("lineage: maxDepth limits impact, duplicates and self-edges are rejected, e
   g.listEdges()[0].source.id = "tampered";
   assert.equal(g.listEdges()[0].source.id, "a");
 });
+
+test("lineage: getUpstream/getDownstream filter by field and unknown edge types are rejected", () => {
+  const g = new LineageGraph({ now: fixed });
+  g.addEdge({
+    id: "f1",
+    source: { type: "X", id: "a", field: "p" },
+    target: { type: "X", id: "b", field: "q" },
+    edgeType: "transformation",
+  });
+  g.addEdge({
+    id: "f2",
+    source: { type: "X", id: "a", field: "r" },
+    target: { type: "X", id: "b", field: "s" },
+    edgeType: "transformation",
+  });
+  assert.deepEqual(g.getDownstream("X", "a", "p").map((e) => e.id), ["f1"]);
+  assert.deepEqual(g.getDownstream("X", "a").map((e) => e.id), ["f1", "f2"]);
+  assert.deepEqual(g.getUpstream("X", "b", "s").map((e) => e.id), ["f2"]);
+  assert.deepEqual(g.getUpstream("X", "zzz"), []);
+  assert.throws(() => g.addEdge({ ...edge("bad", "a", "b"), edgeType: "nope" as never }), /Unknown lineage edge type/);
+});
