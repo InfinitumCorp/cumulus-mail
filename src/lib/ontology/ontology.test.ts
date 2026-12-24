@@ -282,3 +282,13 @@ test("store: getObject/listObjects return copies and upsert stores a copy", () =
   store.listObjects("Mailbox")[0].name = "Changed";
   assert.equal(store.getObject("Mailbox", "mbx")?.name, "Zed");
 });
+
+test("store: deleteObject cascades links and reports missing objects", () => {
+  const store = seeded();
+  store.addLink("Message-in-Thread", "m1", "t1");
+  store.addLink("Message-in-Thread", "m2", "t1");
+  assert.equal(store.deleteObject("Thread", "t1"), true);
+  assert.equal(store.listLinks("Message-in-Thread").length, 0);
+  assert.equal(store.getObject("Message", "m1")?.id, "m1");
+  assert.equal(store.deleteObject("Thread", "t1"), false);
+});
