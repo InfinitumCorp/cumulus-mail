@@ -137,3 +137,9 @@ test("toEpochMs: handles Date, number, ISO string and rejects invalid input", ()
   assert.equal(toEpochMs(undefined), null);
   assert.equal(toEpochMs({}), null);
 });
+
+test("metrics: where filter narrows unread_count to one mailbox", () => {
+  const { store, engine } = fixture();
+  const r = engine.compute(store, "Mailbox", "unread_count", { where: { mailboxId: "mb1" } });
+  assert.equal(r.value, 2);
+});
