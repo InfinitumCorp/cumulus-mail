@@ -41,3 +41,30 @@ test("policy: redact hides unreadable columns and invisible rows", () => {
   assert.equal(p.redact(agent, reg, "Message", { ...msg, mailboxId: "mb9" }), null);
   assert.deepEqual(new OntologyPolicy({}).roleNames(), []);
 });
+
+test("policy: owner without mailboxIds attribute cannot act on any row", () => {
+  const p = defaultMailPolicy();
+  const owner: Principal = { id: "o", roles: ["owner"] };
+  assert.equal(p.checkAction(owner, "mark_read", "Message", msg, ["unread"]).allowed, false);
+});
+
+test("policy: Mailbox rows are scoped by their own id and multiple roles union readable columns", () => {
+  const p = defaultMailPolicy();
+  const reg = new OntologyRegistry();
+  reg.registerObjectType({
+    name: "Message",
+    primaryKey: "id",
+    properties: { id: { type: "string" }, mailboxId: { type: "string" }, subject: { type: "string" }, unread: { type: "boolean" }, snippet: { type: "string" } },
+  } as never);
+  reg.registerObjectType({
+    name: "Mailbox",
+    primaryKey: "id",
+    properties: { id: { type: "string" }, email: { type: "string" }, name: { type: "string" } },
+  } as never);
+  const agent: Principal = { id: "a", roles: ["agent"], attributes: { mailboxIds: ["mb1"] } };
+  assert.ok(p.redact(agent, reg, "Mailbox", { id: "mb1", email: "a@b.c", name: "n" }));
+  assert.equal(p.redact(agent, reg, "Mailbox", { id: "mb2", email: "x@y.z", name: "n" }), null);
+  const both: Principal = { id: "b", roles: ["agent", "owner"], attributes: { mailboxIds: ["mb1"] } };
+  assert.ok(p.readableColumns(both, reg, "Message", msg).has("snippet"));
+  assert.ok(!p.readableColumns(agent, reg, "Message", msg).has("snippet"));
+});

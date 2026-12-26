@@ -124,3 +124,22 @@ test("metrics: matchesWhere handles empty where, arrays and null; unknown object
   assert.equal(matchesWhere(rec, { tag: null }), true);
   assert.throws(() => engine.compute(store, "NoSuchType", "unread_count"), MetricError);
 });
+
+test("toEpochMs: handles Date, number, ISO string and rejects invalid input", () => {
+  assert.equal(toEpochMs(new Date("2026-12-20T00:00:00Z")), Date.parse("2026-12-20T00:00:00Z"));
+  assert.equal(toEpochMs(new Date("nope")), null);
+  assert.equal(toEpochMs(1234), 1234);
+  assert.equal(toEpochMs(Number.NaN), null);
+  assert.equal(toEpochMs(Number.POSITIVE_INFINITY), null);
+  assert.equal(toEpochMs("2026-12-20T00:00:00Z"), Date.parse("2026-12-20T00:00:00Z"));
+  assert.equal(toEpochMs("   "), null);
+  assert.equal(toEpochMs("garbage"), null);
+  assert.equal(toEpochMs(undefined), null);
+  assert.equal(toEpochMs({}), null);
+});
+
+test("metrics: where filter narrows unread_count to one mailbox", () => {
+  const { store, engine } = fixture();
+  const r = engine.compute(store, "Mailbox", "unread_count", { where: { mailboxId: "mb1" } });
+  assert.equal(r.value, 2);
+});
