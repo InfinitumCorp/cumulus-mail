@@ -302,3 +302,37 @@ test("store: removeLink removes only the matching link and reports misses", () =
   assert.equal(store.removeLink("Message-in-Thread", "m9", "t1"), false);
   assert.deepEqual(store.listLinks("Message-in-Thread").map((l) => l.sourceId), ["m2"]);
 });
+
+test("store: upsert refuses unregistered types and replaces (not merges) existing records", () => {
+  const store = seeded();
+  assert.throws(() => store.upsertObject("Nope", { id: "x" }), OntologyValidationError);
+  store.upsertObject("Mailbox", { id: "mbx", email: "a@example.com", name: "First" });
+  store.upsertObject("Mailbox", { id: "mbx", email: "a@example.com" });
+  assert.equal(store.listObjects("Mailbox").filter((r) => r.id === "mbx").length, 1);
+  assert.equal(store.getObject("Mailbox", "mbx")?.name, undefined);
+});
+
+test("store: numeric primary keys are stored as strings and returned records are copies", () => {
+  const reg = new OntologyRegistry();
+  reg.registerObjectType({ name: "Num", primaryKey: "id", schemaVersion: 1, properties: { id: { name: "id", type: "number", description: "", required: true }, tag: { name: "tag", type: "string", description: "", required: false } } });
+  const store = new OntologyStore(reg);
+  assert.equal(store.upsertObject("Num", { id: 7, tag: "a" }), "7");
+  const got = store.getObject("Num", "7");
+  assert.ok(got);
+  got.tag = "mutated";
+  assert.equal(store.getObject("Num", "7")?.tag, "a");
+  assert.equal(store.getObject("Num", "8"), undefined);
+});
+
+test("store: neighbours of unknown objects/types are empty and returned neighbour objects are copies", () => {
+  const store = seeded();
+  store.addLink("Message-in-Thread", "m1", "t1");
+  assert.deepEqual(store.neighbours("Message", "nope"), []);
+  assert.deepEqual(store.neighbours("NoSuchType", "m1"), []);
+  assert.deepEqual(store.neighbours("Message", "m1", { linkType: "No-Such-Link" }), []);
+  const [n] = store.neighbours("Message", "m1", { direction: "out" });
+  assert.ok(n);
+  n.object.subject = "mutated";
+  assert.notEqual(store.getObject("Thread", "t1")?.subject, "mutated");
+  assert.deepEqual(store.neighbours("Message", "m1", { direction: "out" }).length, 1);
+});

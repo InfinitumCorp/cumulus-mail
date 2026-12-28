@@ -153,3 +153,34 @@ test('registry: registered definitions are isolated from caller mutation', () =>
   link.cardinality = 'one-to-one' as any;
   assert.strictEqual(reg.getLinkType('Iso-self')!.cardinality, 'many-to-many');
 });
+
+test('registry: datetime properties reject unparseable values', () => {
+  const reg = new OntologyRegistry();
+  reg.registerObjectType({
+    name: 'Evt',
+    primaryKey: 'id',
+    schemaVersion: 1,
+    properties: { id: { type: 'string', required: true }, at: { type: 'datetime' } },
+  } as any);
+  assert.equal(reg.validateObject('Evt', { id: 'a', at: '2026-12-28T10:00:00Z' }).valid, true);
+  assert.equal(reg.validateObject('Evt', { id: 'a', at: 1788000000000 }).valid, true);
+  const bad = reg.validateObject('Evt', { id: 'a', at: 'not-a-date' });
+  assert.equal(bad.valid, false);
+  assert.match(bad.errors[0], /not a valid datetime/);
+});
+
+test('registry: number properties reject NaN and Infinity', () => {
+  const reg = new OntologyRegistry();
+  reg.registerObjectType({
+    name: 'Num',
+    primaryKey: 'id',
+    schemaVersion: 1,
+    properties: { id: { type: 'string', required: true }, n: { type: 'number' } },
+  } as any);
+  assert.equal(reg.validateObject('Num', { id: 'a', n: 3.5 }).valid, true);
+  for (const n of [NaN, Infinity, -Infinity]) {
+    const r = reg.validateObject('Num', { id: 'a', n });
+    assert.equal(r.valid, false);
+    assert.match(r.errors[0], /finite number/);
+  }
+});

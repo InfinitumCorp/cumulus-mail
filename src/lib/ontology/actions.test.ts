@@ -276,3 +276,21 @@ test("actions: validateParams rejects unknown, non-object and wrongly typed para
   const wrongType = exec.validateParams(def, { labelId: 42 });
   assert.ok(wrongType.errors.some((e) => /must be a string/.test(e)));
 });
+
+test("actions: mark_read dry-run leaves the message unread and only appends an audit entry", () => {
+  const { exec, store, audit } = setup();
+  const dry = exec.execute({ action: "mark_read", objectId: "m1", principal: owner, dryRun: true });
+  assert.equal(dry.outcome, "dry_run");
+  assert.equal(store.getObject("Message", "m1")!.unread, true);
+  assert.equal(audit.list().length, 1);
+  assert.equal(audit.list()[0].outcome, "dry_run");
+});
+
+test("actions: unknown action or missing object is refused and does not mutate state", () => {
+  const { exec, store } = setup();
+  const noAction = exec.execute({ action: "nope", objectId: "m1", principal: owner });
+  assert.notEqual(noAction.outcome, "committed");
+  const noObject = exec.execute({ action: "mark_read", objectId: "ghost", principal: owner });
+  assert.notEqual(noObject.outcome, "committed");
+  assert.equal(store.getObject("Message", "m1")!.unread, true);
+});

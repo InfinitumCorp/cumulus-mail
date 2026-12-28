@@ -68,3 +68,16 @@ test("policy: Mailbox rows are scoped by their own id and multiple roles union r
   assert.ok(p.readableColumns(both, reg, "Message", msg).has("snippet"));
   assert.ok(!p.readableColumns(agent, reg, "Message", msg).has("snippet"));
 });
+
+test("policy: owner with empty mailboxIds is denied and redact returns null", () => {
+  const p = defaultMailPolicy();
+  const reg = new OntologyRegistry();
+  reg.registerObjectType({
+    name: "Message",
+    primaryKey: "id",
+    properties: { id: { type: "string" }, mailboxId: { type: "string" }, subject: { type: "string" }, unread: { type: "boolean" }, snippet: { type: "string" } },
+  } as never);
+  const owner: Principal = { id: "o", roles: ["owner"], attributes: { mailboxIds: [] } };
+  assert.equal(p.checkAction(owner, "mark_read", "Message", msg, ["unread"]).allowed, false);
+  assert.equal(p.redact(owner, reg, "Message", msg), null);
+});

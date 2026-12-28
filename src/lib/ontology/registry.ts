@@ -126,7 +126,11 @@ export class OntologyRegistry {
           // Accept ISO string or Date object or number timestamp
           if (typeof val !== 'string' && !(val instanceof Date) && typeof val !== 'number') {
             errors.push(`Property '${propName}' must be a datetime representation.`);
+          } else if (Number.isNaN(new Date(val as string | number | Date).getTime())) {
+            errors.push(`Property '${propName}' is not a valid datetime.`);
           }
+        } else if (propDef.type === 'number' && actualType === 'number' && !Number.isFinite(val)) {
+          errors.push(`Property '${propName}' must be a finite number.`);
         } else if (propDef.type !== actualType) {
           errors.push(`Property '${propName}' expected type '${propDef.type}', got '${actualType}'.`);
         }

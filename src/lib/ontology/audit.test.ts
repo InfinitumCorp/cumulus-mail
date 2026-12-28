@@ -39,3 +39,26 @@ test("audit: verifyAuditChain detects tampering and broken links", () => {
   assert.ok(verifyAuditChain(tampered).length > 0);
   assert.ok(verifyAuditChain([entries[1]]).length > 0);
 });
+
+test("audit: file-backed log reloads, keeps chaining, and refuses a tampered file", async () => {
+  const { mkdtempSync, readFileSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "onto-audit-"));
+  const file = join(dir, "audit.jsonl");
+  try {
+    const a = new OntologyAuditLog({ now: fixed, file });
+    a.append({ ...base, actor: "a", action: "x", objectId: "m1" });
+    const head = a.headHash;
+    const b = new OntologyAuditLog({ now: fixed, file });
+    assert.equal(b.length, 1);
+    assert.equal(b.headHash, head);
+    const e2 = b.append({ ...base, actor: "a", action: "x", objectId: "m2" });
+    assert.equal(e2.prevHash, head);
+    assert.equal(new OntologyAuditLog({ file }).verify().ok, true);
+    writeFileSync(file, readFileSync(file, "utf8").replace('"actor":"a"', '"actor":"z"'));
+    assert.throws(() => new OntologyAuditLog({ file }));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

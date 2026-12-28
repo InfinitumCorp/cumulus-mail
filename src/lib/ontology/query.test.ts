@@ -260,3 +260,28 @@ test("query search: ne, prefix and date range (gte/lt) operators", () => {
   assert.deepEqual(ids({ subject: { prefix: "Re:" } }), ["m2"]);
   assert.deepEqual(ids({ receivedAt: { gte: "2026-12-01T10:00:00Z", lt: "2026-12-04T00:00:00Z" } }), ["m2", "m3"]);
 });
+
+test("query search: contains matches substrings and combines with other operators", () => {
+  const q = engine();
+  const ids = (where: Record<string, unknown>) =>
+    q.search(admin, { type: "Message", where: { mailboxId: "mb1", ...where } as never, orderBy: { property: "id" } }).objects.map((o) => o.id);
+  assert.deepEqual(ids({ subject: { contains: "report" } }), ["m1", "m2"]);
+  assert.deepEqual(ids({ subject: { contains: "report" }, folder: "sent" }), ["m2"]);
+  assert.deepEqual(ids({ subject: { contains: "no-such-text" } }), []);
+});
+
+test("query search: gt/lte bounds are exclusive/inclusive and eq/in agree", () => {
+  const q = engine();
+  const ids = (where: Record<string, unknown>) =>
+    q.search(admin, { type: "Message", where: { mailboxId: "mb1", ...where } as never, orderBy: { property: "id" } }).objects.map((o) => o.id);
+  assert.deepEqual(ids({ receivedAt: { gt: "2026-12-01T10:00:00Z" } }), ["m3"]);
+  assert.deepEqual(ids({ receivedAt: { lte: "2026-12-01T10:00:00Z" } }), ["m1", "m2"]);
+  assert.deepEqual(ids({ folder: { eq: "sent" } }), ids({ folder: { in: ["sent"] } }));
+});
+
+test("query paths: a start that equals its target yields no paths and is not truncated", () => {
+  const q = engine();
+  const r = q.paths(admin, { type: "Message", id: "m1" }, { type: "Message", id: "m1" }, { maxDepth: 4 });
+  assert.deepEqual(r.paths, []);
+  assert.equal(r.truncated, false);
+});

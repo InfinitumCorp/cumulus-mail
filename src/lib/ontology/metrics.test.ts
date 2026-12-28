@@ -143,3 +143,9 @@ test("metrics: where filter narrows unread_count to one mailbox", () => {
   const r = engine.compute(store, "Mailbox", "unread_count", { where: { mailboxId: "mb1" } });
   assert.equal(r.value, 2);
 });
+
+test("metrics: bounce_rate grouped by mailbox reports per-mailbox rates", () => {
+  const { store, engine } = fixture();
+  const r = engine.compute(store, "Message", "bounce_rate", { groupBy: "mailboxId" });
+  assert.deepEqual(r.groups?.map((g) => [g.key, g.value]), [["mb1", 0], ["mb2", 100]]);
+});
