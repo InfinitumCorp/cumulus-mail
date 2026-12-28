@@ -251,3 +251,12 @@ test("search pagination: offset/limit slice with stable total", () => {
   assert.equal(page.total, all.total);
   assert.deepEqual(page.objects.map((o) => o.id), all.objects.slice(1, 3).map((o) => o.id));
 });
+
+test("query search: ne, prefix and date range (gte/lt) operators", () => {
+  const q = engine();
+  const ids = (where: Record<string, unknown>) =>
+    q.search(admin, { type: "Message", where: { mailboxId: "mb1", ...where } as never, orderBy: { property: "id" } }).objects.map((o) => o.id);
+  assert.deepEqual(ids({ folder: { ne: "sent" } }), ["m1", "m3"]);
+  assert.deepEqual(ids({ subject: { prefix: "Re:" } }), ["m2"]);
+  assert.deepEqual(ids({ receivedAt: { gte: "2026-12-01T10:00:00Z", lt: "2026-12-04T00:00:00Z" } }), ["m2", "m3"]);
+});
