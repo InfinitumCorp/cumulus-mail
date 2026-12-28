@@ -278,3 +278,10 @@ test("query search: gt/lte bounds are exclusive/inclusive and eq/in agree", () =
   assert.deepEqual(ids({ receivedAt: { lte: "2026-12-01T10:00:00Z" } }), ["m1", "m2"]);
   assert.deepEqual(ids({ folder: { eq: "sent" } }), ids({ folder: { in: ["sent"] } }));
 });
+
+test("query paths: a start that equals its target yields no paths and is not truncated", () => {
+  const q = engine();
+  const r = q.paths(admin, { type: "Message", id: "m1" }, { type: "Message", id: "m1" }, { maxDepth: 4 });
+  assert.deepEqual(r.paths, []);
+  assert.equal(r.truncated, false);
+});
