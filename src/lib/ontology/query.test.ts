@@ -269,3 +269,12 @@ test("query search: contains matches substrings and combines with other operator
   assert.deepEqual(ids({ subject: { contains: "report" }, folder: "sent" }), ["m2"]);
   assert.deepEqual(ids({ subject: { contains: "no-such-text" } }), []);
 });
+
+test("query search: gt/lte bounds are exclusive/inclusive and eq/in agree", () => {
+  const q = engine();
+  const ids = (where: Record<string, unknown>) =>
+    q.search(admin, { type: "Message", where: { mailboxId: "mb1", ...where } as never, orderBy: { property: "id" } }).objects.map((o) => o.id);
+  assert.deepEqual(ids({ receivedAt: { gt: "2026-12-01T10:00:00Z" } }), ["m3"]);
+  assert.deepEqual(ids({ receivedAt: { lte: "2026-12-01T10:00:00Z" } }), ["m1", "m2"]);
+  assert.deepEqual(ids({ folder: { eq: "sent" } }), ids({ folder: { in: ["sent"] } }));
+});
