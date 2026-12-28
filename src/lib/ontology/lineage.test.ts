@@ -79,3 +79,11 @@ test("lineage: provenance honours maxDepth, is cycle-safe and unknown nodes have
   assert.deepEqual(one[0].via, ["e2"]);
   assert.deepEqual(g.provenance({ type: "X", id: "zzz" }), []);
 });
+
+test("lineage: field-level impact only follows edges carrying that field", () => {
+  const g = new LineageGraph({ now: fixed });
+  g.addEdge({ id: "f1", source: { type: "X", id: "a", field: "subject" }, target: { type: "X", id: "b" }, edgeType: "derived-from" });
+  g.addEdge({ id: "f2", source: { type: "X", id: "a", field: "body" }, target: { type: "X", id: "c" }, edgeType: "derived-from" });
+  assert.deepEqual(g.impactAnalysis({ type: "X", id: "a", field: "subject" }).map((i) => i.node.id), ["b"]);
+  assert.deepEqual(g.impactAnalysis({ type: "X", id: "a" }).map((i) => i.node.id).sort(), ["b", "c"]);
+});
