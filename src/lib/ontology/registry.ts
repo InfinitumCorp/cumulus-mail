@@ -129,6 +129,8 @@ export class OntologyRegistry {
           } else if (Number.isNaN(new Date(val as string | number | Date).getTime())) {
             errors.push(`Property '${propName}' is not a valid datetime.`);
           }
+        } else if (propDef.type === 'number' && actualType === 'number' && !Number.isFinite(val)) {
+          errors.push(`Property '${propName}' must be a finite number.`);
         } else if (propDef.type !== actualType) {
           errors.push(`Property '${propName}' expected type '${propDef.type}', got '${actualType}'.`);
         }
