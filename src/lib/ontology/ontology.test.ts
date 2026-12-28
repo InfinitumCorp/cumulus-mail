@@ -311,3 +311,15 @@ test("store: upsert refuses unregistered types and replaces (not merges) existin
   assert.equal(store.listObjects("Mailbox").filter((r) => r.id === "mbx").length, 1);
   assert.equal(store.getObject("Mailbox", "mbx")?.name, undefined);
 });
+
+test("store: numeric primary keys are stored as strings and returned records are copies", () => {
+  const reg = new OntologyRegistry();
+  reg.registerObjectType({ name: "Num", primaryKey: "id", schemaVersion: 1, properties: { id: { name: "id", type: "number", description: "", required: true }, tag: { name: "tag", type: "string", description: "", required: false } } });
+  const store = new OntologyStore(reg);
+  assert.equal(store.upsertObject("Num", { id: 7, tag: "a" }), "7");
+  const got = store.getObject("Num", "7");
+  assert.ok(got);
+  got.tag = "mutated";
+  assert.equal(store.getObject("Num", "7")?.tag, "a");
+  assert.equal(store.getObject("Num", "8"), undefined);
+});
