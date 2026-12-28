@@ -66,3 +66,16 @@ test("lineage: getUpstream/getDownstream filter by field and unknown edge types 
   assert.deepEqual(g.getUpstream("X", "zzz"), []);
   assert.throws(() => g.addEdge({ ...edge("bad", "a", "b"), edgeType: "nope" as never }), /Unknown lineage edge type/);
 });
+
+test("lineage: provenance honours maxDepth, is cycle-safe and unknown nodes have none", () => {
+  const g = new LineageGraph({ now: fixed });
+  g.addEdge(edge("e1", "a", "b"));
+  g.addEdge(edge("e2", "b", "c"));
+  g.addEdge(edge("e3", "c", "a"));
+  const full = g.provenance({ type: "X", id: "c" }).map((i) => i.node.id).sort();
+  assert.deepEqual(full, ["a", "b"]);
+  const one = g.provenance({ type: "X", id: "c" }, { maxDepth: 1 });
+  assert.deepEqual(one.map((i) => i.node.id), ["b"]);
+  assert.deepEqual(one[0].via, ["e2"]);
+  assert.deepEqual(g.provenance({ type: "X", id: "zzz" }), []);
+});
