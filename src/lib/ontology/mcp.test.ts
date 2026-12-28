@@ -98,3 +98,17 @@ test("mcp: oversized batch and wrong jsonrpc version are rejected; tool schemas 
     assert.equal(t.inputSchema.type, "object");
   }
 });
+
+test("mcp: missing principal is unauthorized, method-not-found and bad arguments are rejected", async () => {
+  const { api } = setup();
+  const unauth = await handleMcpMessage(api, null, rpc(1, "tools/list"));
+  assert.equal(unauth?.error?.code, -32001);
+  const notifyOnly = await handleMcpMessage(api, null, { jsonrpc: "2.0", method: "notifications/initialized" });
+  assert.equal(notifyOnly, null);
+  const unknown = await handleMcpMessage(api, owner, rpc(2, "resources/list"));
+  assert.equal(unknown?.error?.code, -32601);
+  const badArgs = await handleMcpMessage(api, owner, rpc(3, "tools/call", { name: "x", arguments: "nope" }));
+  assert.equal(badArgs?.error?.code, -32602);
+  const noName = await handleMcpMessage(api, owner, rpc(4, "tools/call", {}));
+  assert.equal(noName?.error?.code, -32602);
+});
