@@ -73,7 +73,7 @@ test("adapter: trims/drops blank labels, treats drafts as outbound, drops namele
   assert.equal(m.subject, undefined);
   assert.deepEqual(m.labelIds, ["u2:Work"]);
   assert.deepEqual(snap.labels, [{ id: "u2:Work", mailboxId: "u2", name: "Work" }]);
-  assert.deepEqual(m.to.map((p) => p.email), ["z@y.test"]);
+  assert.deepEqual(m.to!.map((p) => p.email), ["z@y.test"]);
   assert.deepEqual(m.attachments, [{ id: "d1#0", filename: "f.txt", size: 2 }]);
   assert.equal(snap.mailboxes[0]!.name, undefined);
 });
