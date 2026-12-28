@@ -149,3 +149,10 @@ test("metrics: bounce_rate grouped by mailbox reports per-mailbox rates", () => 
   const r = engine.compute(store, "Message", "bounce_rate", { groupBy: "mailboxId" });
   assert.deepEqual(r.groups?.map((g) => [g.key, g.value]), [["mb1", 0], ["mb2", 100]]);
 });
+
+test("metrics: unread_count on an empty store is zero", () => {
+  const store = new OntologyStore(globalOntologyRegistry, { now: () => new Date("2026-12-20T00:00:00Z") });
+  const engine = registerMailMetrics(new MetricEngine(globalOntologyRegistry));
+  const r = engine.compute(store, "Mailbox", "unread_count");
+  assert.equal(r.value, 0);
+});
