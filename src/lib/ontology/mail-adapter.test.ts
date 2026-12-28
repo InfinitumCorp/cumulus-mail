@@ -51,3 +51,29 @@ test("adapter: empty mailbox syncs cleanly and a repeat sync creates no duplicat
   syncMailSnapshot(store, snap);
   assert.deepEqual([store.listObjects("Message").length, store.listLinks("Message-to-Contact").length], before);
 });
+
+test("adapter: trims/drops blank labels, treats drafts as outbound, drops nameless attachments, derives attachment ids", () => {
+  const b = {
+    me: { name: "", email: "alex@example.test" },
+    messages: [
+      {
+        id: "d1", threadId: "t9", folder: "drafts", from: { name: "", email: "alex@example.test" },
+        to: [{ name: "", email: "" }, { name: "", email: "z@y.test" }], cc: [], subject: "",
+        at: "2026-12-22T09:00:00Z", unread: false,
+        labels: ["  Work  ", "   ", ""],
+        attachments: [{ name: "", size: 1 }, { name: "f.txt", size: 2 }],
+      },
+    ],
+  } as unknown as MailboxSnapshot;
+  const snap = mailboxToSyncSnapshot("u2", b);
+  const m = snap.messages[0]!;
+  assert.equal(m.direction, "outbound");
+  assert.equal(m.sentAt, "2026-12-22T09:00:00Z");
+  assert.equal(m.receivedAt, undefined);
+  assert.equal(m.subject, undefined);
+  assert.deepEqual(m.labelIds, ["u2:Work"]);
+  assert.deepEqual(snap.labels, [{ id: "u2:Work", mailboxId: "u2", name: "Work" }]);
+  assert.deepEqual(m.to.map((p) => p.email), ["z@y.test"]);
+  assert.deepEqual(m.attachments, [{ id: "d1#0", filename: "f.txt", size: 2 }]);
+  assert.equal(snap.mailboxes[0]!.name, undefined);
+});
