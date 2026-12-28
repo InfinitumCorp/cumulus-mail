@@ -285,3 +285,12 @@ test("actions: mark_read dry-run leaves the message unread and only appends an a
   assert.equal(audit.list().length, 1);
   assert.equal(audit.list()[0].outcome, "dry_run");
 });
+
+test("actions: unknown action or missing object is refused and does not mutate state", () => {
+  const { exec, store } = setup();
+  const noAction = exec.execute({ action: "nope", objectId: "m1", principal: owner });
+  assert.notEqual(noAction.outcome, "committed");
+  const noObject = exec.execute({ action: "mark_read", objectId: "ghost", principal: owner });
+  assert.notEqual(noObject.outcome, "committed");
+  assert.equal(store.getObject("Message", "m1")!.unread, true);
+});
