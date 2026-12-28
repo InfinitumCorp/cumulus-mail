@@ -302,3 +302,12 @@ test("store: removeLink removes only the matching link and reports misses", () =
   assert.equal(store.removeLink("Message-in-Thread", "m9", "t1"), false);
   assert.deepEqual(store.listLinks("Message-in-Thread").map((l) => l.sourceId), ["m2"]);
 });
+
+test("store: upsert refuses unregistered types and replaces (not merges) existing records", () => {
+  const store = seeded();
+  assert.throws(() => store.upsertObject("Nope", { id: "x" }), OntologyValidationError);
+  store.upsertObject("Mailbox", { id: "mbx", email: "a@example.com", name: "First" });
+  store.upsertObject("Mailbox", { id: "mbx", email: "a@example.com" });
+  assert.equal(store.listObjects("Mailbox").filter((r) => r.id === "mbx").length, 1);
+  assert.equal(store.getObject("Mailbox", "mbx")?.name, undefined);
+});
