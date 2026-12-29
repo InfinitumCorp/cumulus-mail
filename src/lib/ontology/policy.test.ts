@@ -81,3 +81,12 @@ test("policy: owner with empty mailboxIds is denied and redact returns null", ()
   assert.equal(p.checkAction(owner, "mark_read", "Message", msg, ["unread"]).allowed, false);
   assert.equal(p.redact(owner, reg, "Message", msg), null);
 });
+
+test("policy: admin may act on any mailbox", () => {
+  const p = defaultMailPolicy();
+  const agent: Principal = { id: "a", roles: ["agent"], attributes: { mailboxIds: ["mb1"] } };
+  const admin: Principal = { id: "ad", roles: ["admin"] };
+  const other = { ...msg, mailboxId: "mb9" };
+  assert.equal(p.checkAction(admin, "move_to_folder", "Message", other, ["folder"]).allowed, true);
+  assert.equal(p.checkAction(agent, "apply_label", "Message", other, ["link:Message-has-Label"]).allowed, false);
+});
