@@ -166,3 +166,13 @@ test("metrics: response_time skips replies dated before the original and yields 
   const engine = registerMailMetrics(new MetricEngine(globalOntologyRegistry));
   assert.equal(engine.compute(store, "Message", "response_time").value, null);
 });
+
+test("metrics: delivery_rate and bounce_rate are null when no outbound message reached a terminal status", () => {
+  const store = new OntologyStore(globalOntologyRegistry, { now: () => new Date("2026-12-20T00:00:00Z") });
+  const base = { threadId: "t1", mailboxId: "mb1", unread: false };
+  store.upsertObject("Message", { id: "q", ...base, direction: "outbound", deliveryStatus: "queued" });
+  store.upsertObject("Message", { id: "i", ...base, direction: "inbound" });
+  const engine = registerMailMetrics(new MetricEngine(globalOntologyRegistry));
+  assert.equal(engine.compute(store, "Message", "delivery_rate").value, null);
+  assert.equal(engine.compute(store, "Message", "bounce_rate").value, null);
+});
