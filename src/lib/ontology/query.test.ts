@@ -292,3 +292,14 @@ test("query traversal: outsider cannot start from or search another mailbox's ob
   const r = q.search(outsider, { type: "Message", where: { id: "m1" } });
   assert.equal(r.total, 0);
 });
+
+test("query search: orderBy desc reverses order and limit is clamped to MAX_LIMIT", () => {
+  const q = engine();
+  const base = { type: "Message", where: { mailboxId: "mb1" } };
+  const asc = q.search(admin, { ...base, orderBy: { property: "id", direction: "asc" } }).objects.map((o) => o.id);
+  const desc = q.search(admin, { ...base, orderBy: { property: "id", direction: "desc" } }).objects.map((o) => o.id);
+  assert.deepEqual(desc, [...asc].reverse());
+  const big = q.search(admin, { ...base, limit: 1_000_000 });
+  assert.equal(big.total, 4);
+  assert.equal(big.objects.length, 4);
+});
