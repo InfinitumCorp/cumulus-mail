@@ -303,3 +303,13 @@ test("query search: orderBy desc reverses order and limit is clamped to MAX_LIMI
   assert.equal(big.total, 4);
   assert.equal(big.objects.length, 4);
 });
+
+test("query traverse: linkTypes filter restricts hops and truncated stays false when under limit", () => {
+  const q = engine();
+  const r = q.traverse(admin, { type: "Thread", id: "t1" }, { maxDepth: 1, linkTypes: ["Message-in-Thread"] });
+  assert.deepEqual(r.nodes.map((n) => n.id).sort(), ["m1", "m2", "x1"]);
+  assert.ok(r.nodes.every((n) => n.type === "Message" && n.depth === 1));
+  assert.equal(r.truncated, false);
+  const none = q.traverse(admin, { type: "Thread", id: "t1" }, { maxDepth: 2, linkTypes: ["Message-from-Contact"] });
+  assert.deepEqual(none.nodes, []);
+});
