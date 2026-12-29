@@ -156,3 +156,13 @@ test("metrics: unread_count on an empty store is zero", () => {
   const r = engine.compute(store, "Mailbox", "unread_count");
   assert.equal(r.value, 0);
 });
+
+test("metrics: response_time skips replies dated before the original and yields null when none qualify", () => {
+  const store = new OntologyStore(globalOntologyRegistry, { now: () => new Date("2026-12-20T00:00:00Z") });
+  const base = { threadId: "t1", mailboxId: "mb1", unread: false };
+  store.upsertObject("Message", { id: "a", ...base, direction: "inbound", receivedAt: "2026-12-20T10:00:00Z" });
+  // reply timestamp earlier than the message it answers (clock skew): must not produce a negative gap
+  store.upsertObject("Message", { id: "r", ...base, direction: "outbound", inReplyTo: "a", sentAt: "2026-12-20T09:00:00Z" });
+  const engine = registerMailMetrics(new MetricEngine(globalOntologyRegistry));
+  assert.equal(engine.compute(store, "Message", "response_time").value, null);
+});
