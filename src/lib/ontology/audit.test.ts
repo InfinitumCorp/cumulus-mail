@@ -71,3 +71,12 @@ test("audit: verifyAuditChain detects reordered and dropped middle entries", () 
   assert.ok(verifyAuditChain([e1, e3]).length > 0, "dropped middle entry");
   assert.ok(verifyAuditChain([e2, e1, e3]).length > 0, "reordered entries");
 });
+
+test("audit: mutating params after append does not break chain verification", () => {
+  const log = new OntologyAuditLog({ now: fixed });
+  const params = { labels: ["a"] };
+  log.append({ ...base, actor: "a", action: "apply_label", objectId: "m1", params });
+  params.labels.push("evil");
+  assert.equal(log.verify().ok, true);
+  assert.deepEqual(log.list()[0].params, { labels: ["a"] });
+});
