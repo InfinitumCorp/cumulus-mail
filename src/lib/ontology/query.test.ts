@@ -285,3 +285,10 @@ test("query paths: a start that equals its target yields no paths and is not tru
   assert.deepEqual(r.paths, []);
   assert.equal(r.truncated, false);
 });
+
+test("query traversal: outsider cannot start from or search another mailbox's objects", () => {
+  const q = engine();
+  assert.throws(() => q.traverse(outsider, { type: "Message", id: "m1" }, { maxDepth: 2 }), /not found/);
+  const r = q.search(outsider, { type: "Message", where: { id: "m1" } });
+  assert.equal(r.total, 0);
+});
