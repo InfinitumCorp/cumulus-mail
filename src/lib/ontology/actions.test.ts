@@ -294,3 +294,14 @@ test("actions: unknown action or missing object is refused and does not mutate s
   assert.notEqual(noObject.outcome, "committed");
   assert.equal(store.getObject("Message", "m1")!.unread, true);
 });
+
+test("actions: a policy-denied commit by another mailbox's principal changes nothing but is audited", () => {
+  const { exec, store, audit } = setup();
+  const r = exec.execute({ action: "move_to_folder", objectId: "m1", principal: stranger, params: { folder: "trash" } });
+  assert.equal(r.ok, false);
+  assert.notEqual(r.outcome, "committed");
+  assert.equal(store.getObject("Message", "m1")!.folder, "inbox");
+  assert.equal(audit.list().length, 1);
+  assert.equal(audit.list()[0].outcome, r.outcome);
+  assert.deepEqual(verifyAuditChain(audit.list()), []);
+});
