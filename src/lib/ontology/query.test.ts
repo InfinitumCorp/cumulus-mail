@@ -285,3 +285,31 @@ test("query paths: a start that equals its target yields no paths and is not tru
   assert.deepEqual(r.paths, []);
   assert.equal(r.truncated, false);
 });
+
+test("query traversal: outsider cannot start from or search another mailbox's objects", () => {
+  const q = engine();
+  assert.throws(() => q.traverse(outsider, { type: "Message", id: "m1" }, { maxDepth: 2 }), /not found/);
+  const r = q.search(outsider, { type: "Message", where: { id: "m1" } });
+  assert.equal(r.total, 0);
+});
+
+test("query search: orderBy desc reverses order and limit is clamped to MAX_LIMIT", () => {
+  const q = engine();
+  const base = { type: "Message", where: { mailboxId: "mb1" } };
+  const asc = q.search(admin, { ...base, orderBy: { property: "id", direction: "asc" } }).objects.map((o) => o.id);
+  const desc = q.search(admin, { ...base, orderBy: { property: "id", direction: "desc" } }).objects.map((o) => o.id);
+  assert.deepEqual(desc, [...asc].reverse());
+  const big = q.search(admin, { ...base, limit: 1_000_000 });
+  assert.equal(big.total, 4);
+  assert.equal(big.objects.length, 4);
+});
+
+test("query traverse: linkTypes filter restricts hops and truncated stays false when under limit", () => {
+  const q = engine();
+  const r = q.traverse(admin, { type: "Thread", id: "t1" }, { maxDepth: 1, linkTypes: ["Message-in-Thread"] });
+  assert.deepEqual(r.nodes.map((n) => n.id).sort(), ["m1", "m2", "x1"]);
+  assert.ok(r.nodes.every((n) => n.type === "Message" && n.depth === 1));
+  assert.equal(r.truncated, false);
+  const none = q.traverse(admin, { type: "Thread", id: "t1" }, { maxDepth: 2, linkTypes: ["Message-from-Contact"] });
+  assert.deepEqual(none.nodes, []);
+});

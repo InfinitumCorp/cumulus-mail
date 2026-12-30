@@ -79,3 +79,24 @@ test("lineage: provenance honours maxDepth, is cycle-safe and unknown nodes have
   assert.deepEqual(one[0].via, ["e2"]);
   assert.deepEqual(g.provenance({ type: "X", id: "zzz" }), []);
 });
+
+test("lineage: field-level impact only follows edges carrying that field", () => {
+  const g = new LineageGraph({ now: fixed });
+  g.addEdge({ id: "f1", source: { type: "X", id: "a", field: "subject" }, target: { type: "X", id: "b" }, edgeType: "derived-from" });
+  g.addEdge({ id: "f2", source: { type: "X", id: "a", field: "body" }, target: { type: "X", id: "c" }, edgeType: "derived-from" });
+  assert.deepEqual(g.impactAnalysis({ type: "X", id: "a", field: "subject" }).map((i) => i.node.id), ["b"]);
+  assert.deepEqual(g.impactAnalysis({ type: "X", id: "a" }).map((i) => i.node.id).sort(), ["b", "c"]);
+});
+
+test("lineage: explicit timestamps are kept and malformed nodes or fields are rejected", () => {
+  const g = new LineageGraph({ now: fixed });
+  const stored = g.addEdge({ ...edge("e1", "a", "b"), timestamp: "2020-05-05T00:00:00.000Z" });
+  assert.equal(stored.timestamp, "2020-05-05T00:00:00.000Z");
+  assert.throws(() => g.addEdge({ ...edge("e2", "", "b") }), /non-empty type and id/);
+  assert.throws(
+    () => g.addEdge({ ...edge("e3", "a", "b"), target: { type: "X", id: "b", field: "" } }),
+    /field must be a non-empty string/,
+  );
+  assert.throws(() => g.impactAnalysis({ type: "", id: "a" }), /non-empty type and id/);
+  assert.equal(g.listEdges().length, 1);
+});

@@ -149,3 +149,30 @@ test("metrics: bounce_rate grouped by mailbox reports per-mailbox rates", () => 
   const r = engine.compute(store, "Message", "bounce_rate", { groupBy: "mailboxId" });
   assert.deepEqual(r.groups?.map((g) => [g.key, g.value]), [["mb1", 0], ["mb2", 100]]);
 });
+
+test("metrics: unread_count on an empty store is zero", () => {
+  const store = new OntologyStore(globalOntologyRegistry, { now: () => new Date("2026-12-20T00:00:00Z") });
+  const engine = registerMailMetrics(new MetricEngine(globalOntologyRegistry));
+  const r = engine.compute(store, "Mailbox", "unread_count");
+  assert.equal(r.value, 0);
+});
+
+test("metrics: response_time skips replies dated before the original and yields null when none qualify", () => {
+  const store = new OntologyStore(globalOntologyRegistry, { now: () => new Date("2026-12-20T00:00:00Z") });
+  const base = { threadId: "t1", mailboxId: "mb1", unread: false };
+  store.upsertObject("Message", { id: "a", ...base, direction: "inbound", receivedAt: "2026-12-20T10:00:00Z" });
+  // reply timestamp earlier than the message it answers (clock skew): must not produce a negative gap
+  store.upsertObject("Message", { id: "r", ...base, direction: "outbound", inReplyTo: "a", sentAt: "2026-12-20T09:00:00Z" });
+  const engine = registerMailMetrics(new MetricEngine(globalOntologyRegistry));
+  assert.equal(engine.compute(store, "Message", "response_time").value, null);
+});
+
+test("metrics: delivery_rate and bounce_rate are null when no outbound message reached a terminal status", () => {
+  const store = new OntologyStore(globalOntologyRegistry, { now: () => new Date("2026-12-20T00:00:00Z") });
+  const base = { threadId: "t1", mailboxId: "mb1", unread: false };
+  store.upsertObject("Message", { id: "q", ...base, direction: "outbound", deliveryStatus: "queued" });
+  store.upsertObject("Message", { id: "i", ...base, direction: "inbound" });
+  const engine = registerMailMetrics(new MetricEngine(globalOntologyRegistry));
+  assert.equal(engine.compute(store, "Message", "delivery_rate").value, null);
+  assert.equal(engine.compute(store, "Message", "bounce_rate").value, null);
+});

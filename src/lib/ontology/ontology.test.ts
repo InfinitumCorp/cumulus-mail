@@ -336,3 +336,24 @@ test("store: neighbours of unknown objects/types are empty and returned neighbou
   assert.notEqual(store.getObject("Thread", "t1")?.subject, "mutated");
   assert.deepEqual(store.neighbours("Message", "m1", { direction: "out" }).length, 1);
 });
+
+test("store: addLink rejects unregistered link types and missing endpoints without mutating", () => {
+  const store = new OntologyStore(globalOntologyRegistry);
+  store.upsertObject("Thread", { id: "t1", subject: "S" });
+  assert.throws(() => store.addLink("No-Such-Link", "m1", "t1"), OntologyValidationError);
+  assert.throws(() => store.addLink("Message-in-Thread", "ghost", "t1"), OntologyValidationError);
+  assert.equal(store.listLinks().length, 0);
+});
+
+test("store: removeLink returns false for unknown link and listLinks returns copies", () => {
+  const store = new OntologyStore(globalOntologyRegistry);
+  const base = { id: "rl-mb", email: "a@example.com", paused: false };
+  store.upsertObject("Mailbox", base);
+  store.upsertObject("Label", { id: "rl-l", name: "x", mailboxId: "rl-mb" });
+  store.addLink("Mailbox-has-Label", "rl-mb", "rl-l");
+  assert.equal(store.removeLink("Mailbox-has-Label", "rl-mb", "nope"), false);
+  store.listLinks()[0].targetId = "mutated";
+  assert.equal(store.listLinks()[0].targetId, "rl-l");
+  assert.equal(store.removeLink("Mailbox-has-Label", "rl-mb", "rl-l"), true);
+  assert.equal(store.listLinks().length, 0);
+});

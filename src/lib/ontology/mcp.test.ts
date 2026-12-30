@@ -126,3 +126,14 @@ test("mcp: action tool binding cannot be switched through arguments", async () =
   assert.equal(m?.folder, "inbox");
   assert.equal(m?.unread, true);
 });
+
+test("mcp: aggregate tool computes the governed unread_count and respects mailbox scope", async () => {
+  const { api } = setup();
+  const call = async (p: Principal) =>
+    (await handleMcpMessage(api, p, rpc(1, "tools/call", { name: "ontology_aggregate", arguments: { type: "Mailbox", metric: "unread_count" } })))?.result as any;
+  const mine = await call(owner);
+  assert.notEqual(mine.isError, true);
+  assert.equal(JSON.stringify(JSON.parse(mine.content[0].text)).includes("1"), true);
+  const theirs = JSON.parse((await call(outsider)).content[0].text);
+  assert.equal(JSON.stringify(theirs).includes("\"value\":1"), false);
+});

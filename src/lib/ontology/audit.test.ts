@@ -62,3 +62,21 @@ test("audit: file-backed log reloads, keeps chaining, and refuses a tampered fil
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("audit: verifyAuditChain detects reordered and dropped middle entries", () => {
+  const log = new OntologyAuditLog({ now: fixed });
+  for (const id of ["m1", "m2", "m3"]) log.append({ ...base, actor: "a", action: "x", objectId: id });
+  const [e1, e2, e3] = log.list();
+  assert.deepEqual(verifyAuditChain([e1, e2, e3]), []);
+  assert.ok(verifyAuditChain([e1, e3]).length > 0, "dropped middle entry");
+  assert.ok(verifyAuditChain([e2, e1, e3]).length > 0, "reordered entries");
+});
+
+test("audit: mutating params after append does not break chain verification", () => {
+  const log = new OntologyAuditLog({ now: fixed });
+  const params = { labels: ["a"] };
+  log.append({ ...base, actor: "a", action: "apply_label", objectId: "m1", params });
+  params.labels.push("evil");
+  assert.equal(log.verify().ok, true);
+  assert.deepEqual(log.list()[0].params, { labels: ["a"] });
+});
