@@ -131,7 +131,7 @@ export function Sidebar({
     { id: "mail", label: "Mail" },
     { id: "calendar", label: "Calendar" },
     { id: "contacts", label: "Contacts" },
-    { id: "tasks", label: "Architect", count: openTasks },
+    { id: "tasks", label: "Conductor", count: openTasks },
     { id: "drive", label: "Drive" },
     { id: "docs", label: "Docs" },
     { id: "sheets", label: "Sheets" },
@@ -260,7 +260,7 @@ export function Sidebar({
             : view === "contacts"
               ? "People already in this mailbox. External addresses leave the encrypted channel."
               : view === "tasks"
-                ? "Architect keeps the task. It does not send the mail."
+                ? "Conductor keeps the task. It does not send the mail."
                 : view === "drive"
                   ? "Files stored with this mailbox, sealed like attachments and counted in the same quota."
                   : view === "docs"

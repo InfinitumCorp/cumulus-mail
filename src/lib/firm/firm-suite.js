@@ -22,7 +22,8 @@ export const PRODUCTS = {
   firm: { wordmark: `FIRM${TM}`, token: "FIRM", network: "Solana (CPO) → Ethereum" },
   firmament: { wordmark: `Firmament Network${TM}`, token: "FIRM", network: "Solana (CPO) → Ethereum" },
   scalvs: { wordmark: `SCALVS.ai${TM}`, token: "SCLV", network: "Base" },
-  architect: { wordmark: `:\\ARCHITECT\\${TM}`, token: "ARCT", network: "Base" },
+  conductor: { wordmark: `/CNDCTR/${TM}`, token: "ARCT", network: "Base" },
+  architect: { wordmark: `/CNDCTR/${TM}`, token: "ARCT", network: "Base" }, // legacy id
   spectre: { wordmark: `+SPCTR${TM}`, token: "SPCTR", network: "Base" },
   metatron: { wordmark: `METATRON¹⁰⁰${TM}`, token: "MTRN", network: "Base", url: "https://mttrn.app" },
   fabric: { wordmark: `FABRIC${TM}`, token: "FAB", network: "Solana" },

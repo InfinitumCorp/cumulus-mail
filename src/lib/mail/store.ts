@@ -7,7 +7,7 @@ import {
   SEED_CONTACTS,
   SEED_MESSAGES,
   SEED_TASKS,
-  type ArchitectTask,
+  type ConductorTask,
   type Contact,
   type FolderId,
   type MailMessage,
@@ -31,7 +31,7 @@ type MailStore = MailboxSnapshot & {
   saveMessage: (message: MailMessage) => void;
   addAlias: (alias: string) => void;
   saveBrief: (key: string, text: string) => void;
-  addTask: (task: ArchitectTask) => void;
+  addTask: (task: ConductorTask) => void;
   toggleTask: (id: string) => void;
   addContact: (contact: Contact) => void;
   saveContact: (contact: Contact) => void;

@@ -231,7 +231,7 @@ function Opened({
         ) : null}
         <button type="button" className="inline-flex h-11 items-center gap-2 px-3 text-sm hover:text-accent" onClick={onTask}>
           <ListTodo className="size-4" />
-          Architect
+          Conductor
         </button>
         {onSpam && message.from.email.toLowerCase() !== meEmail.toLowerCase() ? (
           message.folder === "quarantine" ? (
