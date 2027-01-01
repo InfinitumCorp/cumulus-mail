@@ -1,5 +1,5 @@
 import { assertStillNewest, type SaveTag } from "./save-seq.ts";
-import type { ArchitectTask, Attachment, Contact, GeoAnnotation, MailMessage, MailRule, MessageExtra, Person } from "./model.ts";
+import type { ConductorTask, Attachment, Contact, GeoAnnotation, MailMessage, MailRule, MessageExtra, Person } from "./model.ts";
 import { assertTenantId } from "../storage/adapter.ts";
 import { syncUidsForMailbox } from "./bridge/uids.ts";
 import { mailDomain } from "./domain.ts";
@@ -697,7 +697,7 @@ export async function readProfile(db: MailQuery, tenantId: string): Promise<Mail
   };
 }
 
-export type { ArchitectTask, Contact, MailRule };
+export type { ConductorTask, Contact, MailRule };
 
 function parseSettings(tenantId: string, stored: string | null): MailSettings {
   if (!stored) return defaultSettings();

@@ -15,7 +15,7 @@ import { addressAllowed, expectedTxt, MAX_DOMAINS, THEMES, type MailSettings, ty
 import { cleanDomain } from "@/lib/mail/routing";
 import { localWhenLabel } from "@/lib/mail/logic";
 import { useViewerTimeZone } from "@/lib/viewer-time-zone";
-import { ME, type CalEvent, type ArchitectTask, type Contact, type CustomFolder, type MailRule, type RuleAction } from "@/lib/mail/model";
+import { ME, type CalEvent, type ConductorTask, type Contact, type CustomFolder, type MailRule, type RuleAction } from "@/lib/mail/model";
 import { parseSieve } from "@/lib/mail/sieve";
 import { planUsage } from "@/lib/mail/plans";
 import type { MailProfile } from "@/lib/mail/snapshot";
@@ -172,15 +172,15 @@ export function ContactsPanel({
   );
 }
 
-export function TasksPanel({ tasks, onToggle }: { tasks: ArchitectTask[]; onToggle: (id: string) => void }) {
+export function TasksPanel({ tasks, onToggle }: { tasks: ConductorTask[]; onToggle: (id: string) => void }) {
   const open = tasks.filter((task) => !task.done);
   const done = tasks.filter((task) => task.done);
   return (
     <div className="aux-pane overflow-y-auto">
       <div className="mx-auto w-full max-w-3xl px-5 py-8 md:px-8">
-        <p className="font-mono text-xs uppercase tracking-wide text-muted">:\ARCHITECT\</p>
+        <p className="font-mono text-xs uppercase tracking-wide text-muted">/CNDCTR/</p>
         <h2 className="mt-3 text-4xl tracking-tight">Waiting on you</h2>
-        <p className="mt-3 max-w-lg text-muted">A task is a promise you already made in mail. Architect keeps score. It does not send.</p>
+        <p className="mt-3 max-w-lg text-muted">A task is a promise you already made in mail. Conductor keeps score. It does not send.</p>
         <ul className="mt-8">
           {open.length === 0 ? <li className="border-t border-line py-6 text-sm text-muted">Nothing is waiting.</li> : null}
           {[...open, ...done].map((task) => (

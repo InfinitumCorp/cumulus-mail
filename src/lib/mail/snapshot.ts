@@ -1,5 +1,5 @@
 import type {
-  ArchitectTask,
+  ConductorTask,
   Contact,
   FolderId,
   MailMessage,
@@ -28,7 +28,7 @@ export type MailboxSnapshot = {
   messages: MailMessage[];
   aliases: string[];
   briefs: Record<string, string>;
-  tasks: ArchitectTask[];
+  tasks: ConductorTask[];
   contacts: Contact[];
   signature: string;
   rules: MailRule[];
