@@ -330,3 +330,16 @@ test("query search: rejects non-integer, NaN, null and string limit/offset value
   }
   assert.throws(() => q.traverse(admin, { type: "Message", id: "m1" }, { limit: Number.NaN }), OntologyQueryError);
 });
+
+test("query traverse: direction filter separates outbound from inbound hops", () => {
+  const q = engine();
+  const start = { type: "Message", id: "m1" };
+  const out = q.traverse(admin, start, { maxDepth: 1, direction: "out" });
+  assert.ok(out.nodes.length > 0);
+  assert.ok(out.nodes.some((n) => n.id === "t1"));
+  assert.ok(out.nodes.every((n) => n.id !== "m2" && n.id !== "x1"));
+  const inbound = q.traverse(admin, start, { maxDepth: 1, direction: "in" });
+  assert.ok(!inbound.nodes.some((n) => n.id === "t1"));
+  const both = q.traverse(admin, start, { maxDepth: 1 });
+  assert.equal(both.nodes.length, out.nodes.length + inbound.nodes.length);
+});
