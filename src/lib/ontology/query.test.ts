@@ -321,3 +321,12 @@ test("query search: inherited Object.prototype names are not treated as properti
     assert.throws(() => q.search(admin, { type: "Message", orderBy: { property: name } }), OntologyQueryError, name);
   }
 });
+
+test("query search: rejects non-integer, NaN, null and string limit/offset values", () => {
+  const q = engine();
+  for (const bad of [1.5, Number.NaN, Infinity, null, "5"]) {
+    assert.throws(() => q.search(admin, { type: "Message", limit: bad as never }), OntologyQueryError, `limit ${String(bad)}`);
+    assert.throws(() => q.search(admin, { type: "Message", offset: bad as never }), OntologyQueryError, `offset ${String(bad)}`);
+  }
+  assert.throws(() => q.traverse(admin, { type: "Message", id: "m1" }, { limit: Number.NaN }), OntologyQueryError);
+});
