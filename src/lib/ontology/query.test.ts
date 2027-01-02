@@ -313,3 +313,11 @@ test("query traverse: linkTypes filter restricts hops and truncated stays false 
   const none = q.traverse(admin, { type: "Thread", id: "t1" }, { maxDepth: 2, linkTypes: ["Message-from-Contact"] });
   assert.deepEqual(none.nodes, []);
 });
+
+test("query search: inherited Object.prototype names are not treated as properties", () => {
+  const q = engine(new OntologyStore(globalOntologyRegistry, { now: fixedNow }));
+  for (const name of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+    assert.throws(() => q.search(admin, { type: "Message", where: { [name]: { exists: true } } }), OntologyQueryError, name);
+    assert.throws(() => q.search(admin, { type: "Message", orderBy: { property: name } }), OntologyQueryError, name);
+  }
+});
