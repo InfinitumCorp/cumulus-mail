@@ -305,3 +305,14 @@ test("actions: a policy-denied commit by another mailbox's principal changes not
   assert.equal(audit.list()[0].outcome, r.outcome);
   assert.deepEqual(verifyAuditChain(audit.list()), []);
 });
+
+test("actions: a __proto__ params key is refused and pollutes nothing", () => {
+  const { exec, store } = setup();
+  const params = JSON.parse('{"read":true,"__proto__":{"polluted":true}}');
+  const r = exec.execute({ action: "mark_read", objectId: "m1", principal: owner, params });
+  assert.equal(r.ok, false);
+  assert.equal(r.outcome, "invalid");
+  assert.match(r.reasons.join(), /unknown parameter '__proto__'/);
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+  assert.equal(store.getObject("Message", "m1")!.unread, true);
+});

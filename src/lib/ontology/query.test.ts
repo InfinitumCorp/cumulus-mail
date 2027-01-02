@@ -313,3 +313,33 @@ test("query traverse: linkTypes filter restricts hops and truncated stays false 
   const none = q.traverse(admin, { type: "Thread", id: "t1" }, { maxDepth: 2, linkTypes: ["Message-from-Contact"] });
   assert.deepEqual(none.nodes, []);
 });
+
+test("query search: inherited Object.prototype names are not treated as properties", () => {
+  const q = engine(new OntologyStore(globalOntologyRegistry, { now: fixedNow }));
+  for (const name of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+    assert.throws(() => q.search(admin, { type: "Message", where: { [name]: { exists: true } } }), OntologyQueryError, name);
+    assert.throws(() => q.search(admin, { type: "Message", orderBy: { property: name } }), OntologyQueryError, name);
+  }
+});
+
+test("query search: rejects non-integer, NaN, null and string limit/offset values", () => {
+  const q = engine();
+  for (const bad of [1.5, Number.NaN, Infinity, null, "5"]) {
+    assert.throws(() => q.search(admin, { type: "Message", limit: bad as never }), OntologyQueryError, `limit ${String(bad)}`);
+    assert.throws(() => q.search(admin, { type: "Message", offset: bad as never }), OntologyQueryError, `offset ${String(bad)}`);
+  }
+  assert.throws(() => q.traverse(admin, { type: "Message", id: "m1" }, { limit: Number.NaN }), OntologyQueryError);
+});
+
+test("query traverse: direction filter separates outbound from inbound hops", () => {
+  const q = engine();
+  const start = { type: "Message", id: "m1" };
+  const out = q.traverse(admin, start, { maxDepth: 1, direction: "out" });
+  assert.ok(out.nodes.length > 0);
+  assert.ok(out.nodes.some((n) => n.id === "t1"));
+  assert.ok(out.nodes.every((n) => n.id !== "m2" && n.id !== "x1"));
+  const inbound = q.traverse(admin, start, { maxDepth: 1, direction: "in" });
+  assert.ok(!inbound.nodes.some((n) => n.id === "t1"));
+  const both = q.traverse(admin, start, { maxDepth: 1 });
+  assert.equal(both.nodes.length, out.nodes.length + inbound.nodes.length);
+});
